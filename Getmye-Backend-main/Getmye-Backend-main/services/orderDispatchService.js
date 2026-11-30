@@ -116,7 +116,7 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
           }
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     if (!deliveryPersons || deliveryPersons.length === 0) {
       return [];
@@ -334,54 +334,9 @@ async function assignNextClosestPartner(orderDoc, originLat, originLng) {
     orderDoc.order_id
   );
 
-  // If no candidates found with exclusions, handle looping!
-  if (candidates.length === 0) {
-    // 1. Try looping back to partners who only timed out (giving them another chance)
-    if ((orderDoc.timed_out_partners || []).length > 0) {
-      console.log(`🔄 [Order Dispatch] Order ${orderDoc.order_id}: Resetting timed-out partners to continue dispatch loop...`);
-      orderDoc.timed_out_partners = [];
-      candidates = await findAvailablePartners(
-        refLat,
-        refLng,
-        orderDoc.declined_partners || [],
-        orderDoc.order_id
-      );
-    }
-
-    // 2. If still no candidates and all available partners declined, restart loop from nearest partner!
-    if (candidates.length === 0 && (orderDoc.declined_partners || []).length > 0) {
-      console.log(`🔄 [Order Dispatch] Order ${orderDoc.order_id}: All available partners declined. Looping back to nearest partner!`);
-      orderDoc.declined_partners = [];
-      orderDoc.timed_out_partners = [];
-      candidates = await findAvailablePartners(
-        refLat,
-        refLng,
-        [],
-        orderDoc.order_id
-      );
-    }
-
-    // 3. Ultimate fallback: If proximity filtering returned 0 but online delivery persons exist in Kumbakonam,
-    // dispatch to any online delivery partner so the order is never dropped!
-    if (candidates.length === 0) {
-      const anyOnlinePartner = await DeliveryPerson.findOne({
-        dp_status: { $regex: /^online$/i }
-      }).select('DP_id name mobile_number').lean();
-
-      if (anyOnlinePartner) {
-        console.log(`📍 [Order Dispatch] Order ${orderDoc.order_id}: Using online partner fallback -> ${anyOnlinePartner.DP_id}`);
-        candidates.push({
-          partner_id: anyOnlinePartner.DP_id,
-          name: anyOnlinePartner.name || 'Delivery Partner',
-          phone: anyOnlinePartner.mobile_number || '',
-          latitude: KUMBAKONAM_GEOFENCE.center.latitude,
-          longitude: KUMBAKONAM_GEOFENCE.center.longitude,
-          distance_km: 1.0
-        });
-      }
-    }
-  }
-
+  // If no candidates found with exclusions:
+  // All online delivery partners have already been offered this order (full cycle completed),
+  // or zero partners are online/available. Do not loop infinitely or force-assign to busy/declined partners.
   const timeoutSeconds = orderDoc.assignment_timeout_seconds || 120;
   const now = new Date();
 
@@ -405,7 +360,7 @@ async function assignNextClosestPartner(orderDoc, originLat, originLng) {
     console.log(`📍 [Order Dispatch] Order ${orderDoc.order_id} routed to closest partner: ${nextPartner.partner_id} (${nextPartner.distance_km} km away). 2-minute timer expires at ${orderDoc.assignment_expires_at.toISOString()}`);
     return nextPartner;
   } else {
-    console.log(`⚠️ [Order Dispatch] Order ${orderDoc.order_id}: No available partners registered or online right now.`);
+    console.log(`⚠️ [Order Dispatch] Order ${orderDoc.order_id}: No available partners registered or online right now (or full cycle of candidates completed).`);
     orderDoc.current_assigned_partner_id = null;
     orderDoc.assignment_expires_at = null;
     return null;
@@ -460,7 +415,50 @@ async function checkAndReassignExpiredOrders() {
         }
 
         // Reassign to next closest partner relative to CUSTOMER LOCATION
-        await assignNextClosestPartner(order, order.customer_latitude, order.customer_longitude);
+        const nextPartner = await assignNextClosestPartner(order, order.customer_latitude, order.customer_longitude);
+        if (!nextPartner) {
+          // Full cycle ended or no partners available!
+          const stats = await getPartnerAvailabilityStats();
+          const hadAttempts = (order.declined_partners && order.declined_partners.length > 0) ||
+                              (order.timed_out_partners && order.timed_out_partners.length > 0);
+          const elapsedSec = (now.getTime() - new Date(order.created_at || now).getTime()) / 1000;
+
+          if (stats.zero_online || stats.all_busy || hadAttempts || elapsedSec >= 15) {
+            console.log(`🛑 [Order Dispatch] Order ${order.order_id}: Full cycle complete or no partners online. Auto-cancelling with no_partner_available...`);
+            order.status = 'cancelled';
+            order.cancel_reason = 'no_partner_available';
+            order.current_assigned_partner_id = null;
+            order.assignment_expires_at = null;
+            order.cancelled_at = now;
+            order.cancelled_by = 'system_no_partner';
+
+            // Auto-register waiting customer so they get notified when partner is available
+            try {
+              await WaitingCustomer.findOneAndUpdate(
+                {
+                  $or: [
+                    ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                    ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                  ],
+                  notified: false
+                },
+                {
+                  user_id: order.user_id || '',
+                  customer_name: order.customer_name || 'Customer',
+                  customer_phone: order.customer_phone || '',
+                  reason: stats.zero_online ? 'zero_online' : (stats.all_busy ? 'all_busy' : 'no_partner_accepted'),
+                  order_id: order.order_id,
+                  requested_at: new Date(),
+                  notified: false
+                },
+                { upsert: true, new: true, setDefaultsOnInsert: true }
+              );
+              console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order.order_id}`);
+            } catch (wErr) {
+              console.warn(`Error auto-registering waiting customer for order ${order.order_id}:`, wErr.message);
+            }
+          }
+        }
         await order.save();
         reassignedCount++;
       } catch (orderSaveErr) {
@@ -486,16 +484,31 @@ async function getPartnerAvailabilityStats() {
       dp_status: { $regex: /^online$/i }
     }).select('DP_id mobile_number').lean();
 
+    // Check LiveLocation to exclude partners explicitly offline
+    const offlineLiveLocs = await LiveLocation.find({ is_online: false }).select('partner_id').lean();
+    const offlinePartners = new Set();
+    for (const loc of offlineLiveLocs) {
+      if (loc.partner_id) {
+        offlinePartners.add(loc.partner_id.toString().trim().toLowerCase());
+        const canon = toCanonicalId(loc.partner_id);
+        if (canon) offlinePartners.add(canon);
+      }
+    }
+
     const onlineLiveLocs = await LiveLocation.find({ is_online: true }).select('partner_id').lean();
     const onlinePartnersMap = new Map();
 
     for (const dp of onlineDPs) {
+      const idLower = dp.DP_id.toString().trim().toLowerCase();
       const canon = toCanonicalId(dp.DP_id);
-      if (canon) onlinePartnersMap.set(canon, dp);
+      if (!offlinePartners.has(idLower) && (!canon || !offlinePartners.has(canon))) {
+        onlinePartnersMap.set(canon || idLower, dp);
+      }
     }
     for (const loc of onlineLiveLocs) {
+      const idLower = loc.partner_id.toString().trim().toLowerCase();
       const canon = toCanonicalId(loc.partner_id);
-      if (canon && !onlinePartnersMap.has(canon)) {
+      if (canon && !onlinePartnersMap.has(canon) && !offlinePartners.has(idLower)) {
         onlinePartnersMap.set(canon, { DP_id: loc.partner_id });
       }
     }
@@ -593,7 +606,7 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
  * @returns {number} Delivery fee in rupees (rounded to nearest rupee)
  */
 function calculateDeliveryFee(distanceKm) {
-  const BASE_FARE_RS   = 20;   // ₹20 flat for first 1 km
+  const BASE_FARE_RS = 20;   // ₹20 flat for first 1 km
   const BASE_DISTANCE_KM = 1;  // First 1 km covered by base fare
   const PER_KM_RATE_RS = 8;    // ₹8 per km after first km
 
