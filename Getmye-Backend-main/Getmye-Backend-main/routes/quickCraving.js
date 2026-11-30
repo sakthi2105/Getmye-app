@@ -3,6 +3,7 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const QuickCraving = require('../models/QuickCraving');
 const Counter = require('../models/Counter');
+const { convertToWebp } = require('../utils/imageConverter');
 
 // Helper to generate custom sequence ID e.g. CRV-001
 async function getNextSequence(name, prefix = 'CRV-', pad = 3) {
@@ -223,6 +224,7 @@ router.post('/upload', async (req, res) => {
     }
 
     const cravingId = await getNextSequence('quick_craving_id', 'CRV-', 3);
+    const converted = await convertToWebp({ image_base64, image_url });
 
     const newCraving = new QuickCraving({
       craving_id: cravingId,
@@ -233,8 +235,8 @@ router.post('/upload', async (req, res) => {
       cuisine: cuisine ? String(cuisine).trim() : 'Special Food',
       icon: icon || (isVeg === true ? '🥗' : '🍗'),
       isVeg: isVeg === true || String(isVeg).toLowerCase() === 'true',
-      image_base64: image_base64 || null,
-      image_url: image_url || null,
+      image_base64: converted.image_base64,
+      image_url: converted.image_url,
       fallback_asset: fallback_asset || 'assets/banner_biryani_crushing.jpg',
       order_index: order_index != null ? Number(order_index) : 0,
       is_active: is_active !== false
@@ -263,6 +265,15 @@ router.put('/:id', async (req, res) => {
 
     if (updates.isVeg !== undefined) {
       updates.isVeg = updates.isVeg === true || String(updates.isVeg).toLowerCase() === 'true';
+    }
+
+    if (updates.image_base64 !== undefined || updates.image_url !== undefined) {
+      const converted = await convertToWebp({
+        image_base64: updates.image_base64,
+        image_url: updates.image_url
+      });
+      updates.image_base64 = converted.image_base64;
+      updates.image_url = converted.image_url;
     }
 
     const updated = await QuickCraving.findOneAndUpdate(

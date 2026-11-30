@@ -368,6 +368,15 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
     if (mounted) setState(() => isLoadingSliding = false);
   }
 
+  String _detectMimeType(String? fileName) {
+    final lower = (fileName ?? '').toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.bmp')) return 'image/bmp';
+    return 'image/jpeg';
+  }
+
   Future<void> _pickSlidingImage(ImageSource source) async {
     try {
       final file = await _imagePicker.pickImage(
@@ -379,9 +388,10 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
       if (file != null) {
         final bytes = await file.readAsBytes();
         final base64Str = base64Encode(bytes);
+        final mime = _detectMimeType(file.name);
         setState(() {
           _slidingPickedBytes = bytes;
-          _slidingPickedBase64 = 'data:image/jpeg;base64,$base64Str';
+          _slidingPickedBase64 = 'data:$mime;base64,$base64Str';
           _slidingPickedName = file.name;
           _slidingPreviewImage = null;
         });
@@ -596,9 +606,10 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
       if (file != null) {
         final bytes = await file.readAsBytes();
         final base64Str = base64Encode(bytes);
+        final mime = _detectMimeType(file.name);
         setState(() {
           _cravingPickedBytes = bytes;
-          _cravingPickedBase64 = 'data:image/jpeg;base64,$base64Str';
+          _cravingPickedBase64 = 'data:$mime;base64,$base64Str';
           _cravingPickedName = file.name;
           _cravingPreviewImage = null;
         });
@@ -986,7 +997,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
     }
   }
 
-  static const int _maxAllowedImageBytes = 500 * 1024; // 500 KB size limit
+  static const int _maxAllowedImageBytes = 5 * 1024 * 1024; // 5 MB pre-conversion limit (backend converts to WebP)
 
   Future<void> _pickImage(ImageSource source) async {
     try {
@@ -999,13 +1010,13 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
       if (file != null) {
         final bytes = await file.readAsBytes();
         
-        // Strict file size limit validation (500 KB)
+        // Strict file size limit validation (5 MB)
         if (bytes.lengthInBytes > _maxAllowedImageBytes) {
-          final sizeKb = (bytes.lengthInBytes / 1024).toStringAsFixed(0);
+          final sizeMb = (bytes.lengthInBytes / (1024 * 1024)).toStringAsFixed(1);
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('Image is too large ($sizeKb KB). Maximum allowed size is 500 KB.'),
+                content: Text('Image is too large ($sizeMb MB). Maximum allowed size is 5 MB.'),
                 backgroundColor: AdminColors.danger,
                 duration: const Duration(seconds: 4),
               ),
@@ -1015,9 +1026,10 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
         }
 
         final base64Str = base64Encode(bytes);
+        final mime = _detectMimeType(file.name);
         setState(() {
           _pickedImageBytes = bytes;
-          _pickedBase64 = 'data:image/jpeg;base64,$base64Str';
+          _pickedBase64 = 'data:$mime;base64,$base64Str';
           _pickedImageName = file.name;
           _previewImage = null;
         });

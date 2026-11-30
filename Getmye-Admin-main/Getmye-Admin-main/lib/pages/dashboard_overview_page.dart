@@ -20,6 +20,8 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
   Map<String, dynamic>? activeBanner;
   bool isLoading = true;
   bool isServerConnected = false;
+  bool _showMonthlyTrend = false; // false = Last 7 Days, true = Last 6 Months
+  bool _showRevenueMetric = true; // true = Revenue (₹), false = Orders count
 
   @override
   void initState() {
@@ -225,6 +227,10 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 24),
+
+                  // Deep-Dive Orders & Sales Analytics (Today / Weekly / Monthly / All-Time + Charts)
+                  _buildSalesAnalyticsSection(),
                   const SizedBox(height: 24),
 
                   // Quick Action Hub
@@ -979,6 +985,410 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
             child: const Text('Change Offer', style: TextStyle(fontSize: 12)),
           ),
         ],
+      ),
+    );
+  }
+
+  String _formatCompactAmount(num value) {
+    final v = value.toDouble();
+    if (v >= 100000) return '${(v / 100000).toStringAsFixed(1)}L';
+    if (v >= 1000) return '${(v / 1000).toStringAsFixed(1)}k';
+    return v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(0);
+  }
+
+  int _intVal(String key, [int fallback = 0]) {
+    final raw = overviewStats?[key];
+    if (raw == null) return fallback;
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw.toString()) ?? fallback;
+  }
+
+  num _numVal(String key, [num fallback = 0]) {
+    final raw = overviewStats?[key];
+    if (raw == null) return fallback;
+    if (raw is num) return raw;
+    return num.tryParse(raw.toString()) ?? fallback;
+  }
+
+  Widget _buildSalesAnalyticsSection() {
+    final List<dynamic> weeklyDaily =
+        (overviewStats?['weekly_daily_breakdown'] is List) ? overviewStats!['weekly_daily_breakdown'] as List<dynamic> : [];
+    final List<dynamic> monthlyTrend =
+        (overviewStats?['monthly_trend_breakdown'] is List) ? overviewStats!['monthly_trend_breakdown'] as List<dynamic> : [];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Orders & Sales Analytics',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+            ),
+            TextButton.icon(
+              onPressed: () => widget.onNavigateToTab(4),
+              icon: const Icon(Icons.open_in_new_rounded, size: 14),
+              label: const Text('View All Orders', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // 4 Period Comparison Cards: Today | This Week | This Month | All-Time
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 700;
+            final cardWidth = isWide ? (constraints.maxWidth - 36) / 4 : (constraints.maxWidth - 12) / 2;
+            return Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                _buildPeriodStatTile(
+                  width: cardWidth,
+                  label: 'Today (IST)',
+                  orders: _intVal('today_orders'),
+                  revenue: _numVal('today_revenue'),
+                  delivered: _intVal('today_delivered_orders'),
+                  cancelled: _intVal('today_cancelled_orders'),
+                  offerOrders: _intVal('today_offer_orders'),
+                  avgOrderValue: _numVal('today_avg_order_value'),
+                  accentColor: AdminColors.primary,
+                  tintColor: AdminColors.primaryLight,
+                  icon: Icons.today_rounded,
+                ),
+                _buildPeriodStatTile(
+                  width: cardWidth,
+                  label: 'This Week',
+                  orders: _intVal('weekly_orders'),
+                  revenue: _numVal('weekly_revenue'),
+                  delivered: _intVal('weekly_delivered_orders'),
+                  cancelled: _intVal('weekly_cancelled_orders'),
+                  offerOrders: _intVal('weekly_offer_orders'),
+                  avgOrderValue: _numVal('weekly_avg_order_value'),
+                  accentColor: const Color(0xFF2563EB),
+                  tintColor: const Color(0xFFEFF6FF),
+                  icon: Icons.date_range_rounded,
+                ),
+                _buildPeriodStatTile(
+                  width: cardWidth,
+                  label: 'This Month',
+                  orders: _intVal('monthly_orders'),
+                  revenue: _numVal('monthly_revenue'),
+                  delivered: _intVal('monthly_delivered_orders'),
+                  cancelled: _intVal('monthly_cancelled_orders'),
+                  offerOrders: _intVal('monthly_offer_orders'),
+                  avgOrderValue: _numVal('monthly_avg_order_value'),
+                  accentColor: const Color(0xFF7C3AED),
+                  tintColor: const Color(0xFFF5F3FF),
+                  icon: Icons.calendar_month_rounded,
+                ),
+                _buildPeriodStatTile(
+                  width: cardWidth,
+                  label: 'All-Time',
+                  orders: _intVal('total_orders_all_time'),
+                  revenue: _numVal('total_revenue_all_time'),
+                  delivered: _intVal('completed_orders'),
+                  cancelled: _intVal('cancelled_orders'),
+                  offerOrders: _intVal('all_time_offer_orders'),
+                  avgOrderValue: _numVal('all_time_avg_order_value'),
+                  accentColor: const Color(0xFF0F766E),
+                  tintColor: const Color(0xFFF0FDFA),
+                  icon: Icons.insights_rounded,
+                ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 14),
+
+        // Interactive Weekly (7-Day) / Monthly (6-Month) Bar Chart
+        _buildTrendChartCard(
+          weeklyDaily: weeklyDaily,
+          monthlyTrend: monthlyTrend,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPeriodStatTile({
+    required double width,
+    required String label,
+    required int orders,
+    required num revenue,
+    required int delivered,
+    required int cancelled,
+    required int offerOrders,
+    required num avgOrderValue,
+    required Color accentColor,
+    required Color tintColor,
+    required IconData icon,
+  }) {
+    final regularOrders = (orders - offerOrders) < 0 ? 0 : (orders - offerOrders);
+    final revStr = revenue == revenue.roundToDouble() ? revenue.toInt().toString() : revenue.toStringAsFixed(0);
+
+    return Container(
+      width: width.clamp(160.0, 460.0),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AdminColors.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x05000000), blurRadius: 8, offset: Offset(0, 3)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(color: tintColor, borderRadius: BorderRadius.circular(8)),
+                child: Icon(icon, size: 16, color: accentColor),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '₹$revStr',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: accentColor, letterSpacing: -0.5),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '$orders orders  •  Avg ₹${avgOrderValue.round()}',
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AdminColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: AdminColors.borderLight),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _miniMetricPill('Delivered', '$delivered', const Color(0xFF15803D), const Color(0xFFDCFCE7)),
+              _miniMetricPill('Cancelled', '$cancelled', const Color(0xFFB91C1C), const Color(0xFFFEE2E2)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Offer: $offerOrders  •  Regular: $regularOrders',
+            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AdminColors.textMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniMetricPill(String label, String value, Color textColor, Color bgColor) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(color: bgColor, borderRadius: BorderRadius.circular(6)),
+      child: Text(
+        '$label: $value',
+        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: textColor),
+      ),
+    );
+  }
+
+  Widget _buildTrendChartCard({
+    required List<dynamic> weeklyDaily,
+    required List<dynamic> monthlyTrend,
+  }) {
+    final items = _showMonthlyTrend ? monthlyTrend : weeklyDaily;
+    double maxValue = 0;
+    for (final item in items) {
+      if (item is Map) {
+        final num val = _showRevenueMetric
+            ? (num.tryParse(item['revenue']?.toString() ?? '0') ?? 0)
+            : (num.tryParse(item['orders']?.toString() ?? '0') ?? 0);
+        if (val.toDouble() > maxValue) maxValue = val.toDouble();
+      }
+    }
+    if (maxValue <= 0) maxValue = 1;
+
+    final Color barColor = _showMonthlyTrend ? const Color(0xFF7C3AED) : const Color(0xFF2563EB);
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AdminColors.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x05000000), blurRadius: 10, offset: Offset(0, 4)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _showMonthlyTrend ? 'Monthly Performance (Last 6 Months)' : 'Weekly Performance (Last 7 Days)',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _showRevenueMetric ? 'Gross Sales Revenue (₹) breakdown' : 'Total non-cancelled Orders breakdown',
+                    style: const TextStyle(fontSize: 11, color: AdminColors.textSecondary),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildToggleChip(
+                    label: '7 Days',
+                    selected: !_showMonthlyTrend,
+                    color: const Color(0xFF2563EB),
+                    onTap: () => setState(() => _showMonthlyTrend = false),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildToggleChip(
+                    label: '6 Months',
+                    selected: _showMonthlyTrend,
+                    color: const Color(0xFF7C3AED),
+                    onTap: () => setState(() => _showMonthlyTrend = true),
+                  ),
+                  const SizedBox(width: 12),
+                  _buildToggleChip(
+                    label: 'Sales ₹',
+                    selected: _showRevenueMetric,
+                    color: AdminColors.primaryDark,
+                    onTap: () => setState(() => _showRevenueMetric = true),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildToggleChip(
+                    label: 'Orders',
+                    selected: !_showRevenueMetric,
+                    color: AdminColors.primaryDark,
+                    onTap: () => setState(() => _showRevenueMetric = false),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          if (items.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: Text(
+                  'No trend data available yet.',
+                  style: TextStyle(fontSize: 12, color: AdminColors.textMuted),
+                ),
+              ),
+            )
+          else
+            SizedBox(
+              height: 170,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: items.map((raw) {
+                  final item = raw is Map ? raw : <String, dynamic>{};
+                  final label = (item['label'] ?? '').toString();
+                  final ordersCount = int.tryParse(item['orders']?.toString() ?? '0') ?? 0;
+                  final revenueVal = num.tryParse(item['revenue']?.toString() ?? '0') ?? 0;
+                  final num metricVal = _showRevenueMetric ? revenueVal : ordersCount;
+                  final double ratio = (metricVal.toDouble() / maxValue).clamp(0.0, 1.0);
+                  final double barHeight = metricVal > 0 ? (10 + ratio * 100) : 4;
+                  final String topText = _showRevenueMetric
+                      ? '₹${_formatCompactAmount(revenueVal)}'
+                      : '$ordersCount';
+                  final String subText = _showRevenueMetric
+                      ? '$ordersCount ord'
+                      : '₹${_formatCompactAmount(revenueVal)}';
+
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Text(
+                            topText,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: metricVal > 0 ? AdminColors.textPrimary : AdminColors.textMuted,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 4),
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 280),
+                            height: barHeight,
+                            width: 26,
+                            decoration: BoxDecoration(
+                              color: metricVal > 0 ? barColor : AdminColors.border,
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(6), bottom: Radius.circular(3)),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            label,
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AdminColors.textSecondary),
+                            maxLines: 1,
+                          ),
+                          Text(
+                            subText,
+                            style: const TextStyle(fontSize: 9.5, color: AdminColors.textMuted),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildToggleChip({
+    required String label,
+    required bool selected,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? color : AdminColors.borderLight,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : AdminColors.textSecondary,
+          ),
+        ),
       ),
     );
   }

@@ -21,6 +21,7 @@
     "multer": "^2.0.1",
     "nodemailer": "^10.0.16",
     "otp-generator": "^4.0.1",
+    "sharp": "^0.35.6",
     "twilio": "^5.7.1"
   },
   "description": ""

@@ -3,6 +3,7 @@ const router = express.Router();
 const OfferBanner = require('../models/OfferBanner');
 const SlidingBanner = require('../models/SlidingBanner');
 const { getNextSequence } = require('../models/Counter');
+const { convertToWebp } = require('../utils/imageConverter');
 
 // Default fallback offer if nothing has been uploaded yet
 const DEFAULT_OFFER = {
@@ -105,6 +106,7 @@ router.post('/upload', async (req, res) => {
     } = req.body;
 
     const bannerId = await getNextSequence('banner_id', 'BNR-', 4);
+    const converted = await convertToWebp({ image_base64, image_url });
 
     // If setting active, deactivate existing active banners
     const activeState = is_active !== false;
@@ -120,8 +122,8 @@ router.post('/upload', async (req, res) => {
       offer_price: (offer_price != null && offer_price !== '' && !isNaN(Number(offer_price))) ? Number(offer_price) : 65,
       stock_remaining: (stock_remaining != null && stock_remaining !== '' && !isNaN(Number(stock_remaining))) ? Number(stock_remaining) : 75,
       total_stock: (total_stock != null && total_stock !== '' && !isNaN(Number(total_stock))) ? Number(total_stock) : 100,
-      image_base64: image_base64 || null,
-      image_url: image_url || null,
+      image_base64: converted.image_base64,
+      image_url: converted.image_url,
       is_active: activeState
     });
 
@@ -234,6 +236,7 @@ router.post('/sliding/upload', async (req, res) => {
     } = req.body;
 
     const bannerId = await getNextSequence('sliding_banner_id', 'SLD-', 3);
+    const converted = await convertToWebp({ image_base64, image_url });
 
     const priceOffer = (offer_price != null && offer_price !== '' && !isNaN(Number(offer_price))) ? Number(offer_price) : 49;
     const priceBudget = (budget != null && budget !== '' && !isNaN(Number(budget))) ? Number(budget) : priceOffer;
@@ -247,8 +250,8 @@ router.post('/sliding/upload', async (req, res) => {
       original_price: priceOrig,
       offer_price: priceOffer,
       budget: priceBudget,
-      image_base64: image_base64 || null,
-      image_url: image_url || null,
+      image_base64: converted.image_base64,
+      image_url: converted.image_url,
       fallback_asset: fallback_asset || 'assets/banner_biryani_crushing.jpg',
       order_index: order_index != null ? Number(order_index) : 0,
       is_active: is_active !== false
@@ -290,6 +293,15 @@ router.put('/sliding/:id', async (req, res) => {
     if (updates.original_price != null) updates.original_price = Number(updates.original_price);
     if (updates.budget != null) updates.budget = Number(updates.budget);
     if (updates.order_index != null) updates.order_index = Number(updates.order_index);
+
+    if (updates.image_base64 !== undefined || updates.image_url !== undefined) {
+      const converted = await convertToWebp({
+        image_base64: updates.image_base64,
+        image_url: updates.image_url
+      });
+      updates.image_base64 = converted.image_base64;
+      updates.image_url = converted.image_url;
+    }
 
     const updated = await SlidingBanner.findOneAndUpdate(
       filter,

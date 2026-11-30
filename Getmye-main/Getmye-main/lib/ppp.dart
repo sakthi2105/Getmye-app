@@ -1168,15 +1168,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           final remaining = banner['stock_remaining'] != null ? int.tryParse(banner['stock_remaining'].toString()) : null;
           final total = banner['total_stock'] != null ? int.tryParse(banner['total_stock'].toString()) : null;
 
-          Uint8List? decodedBytes;
-          if (base64 != null && base64.isNotEmpty) {
-            try {
-              final clean = base64.contains(',') ? base64.split(',')[1] : base64;
-              decodedBytes = base64Decode(clean);
-            } catch (_) {}
+          final bool imageBase64Changed = base64 != _adminBannerBase64;
+          Uint8List? decodedBytes = _cachedAdminBannerBytes;
+          if (imageBase64Changed || (base64 != null && base64.isNotEmpty && decodedBytes == null)) {
+            decodedBytes = null;
+            if (base64 != null && base64.isNotEmpty) {
+              try {
+                final clean = base64.contains(',') ? base64.split(',')[1] : base64;
+                decodedBytes = base64Decode(clean);
+              } catch (_) {}
+            }
+          } else if (base64 == null || base64.isEmpty) {
+            decodedBytes = null;
           }
 
-          if (mounted) {
+          final bool hasAnyChange =
+              imageBase64Changed ||
+              url != _adminBannerUrl ||
+              title != _adminBannerTitle ||
+              badge != _adminBannerBadge ||
+              (offerPrice != null && offerPrice != _selectedOfferUnitPrice) ||
+              (origPrice != null && origPrice != _selectedOfferOriginalPrice) ||
+              (remaining != null && remaining != _remainingBiryaniCount) ||
+              (total != null && total != _totalBiryaniCount);
+
+          if (mounted && hasAnyChange) {
             setState(() {
               _adminBannerBase64 = base64;
               _cachedAdminBannerBytes = decodedBytes;
@@ -1190,29 +1206,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             });
           }
 
-          // Cache in local storage for instant flicker-free load on next app launch
-          try {
-            final prefs = await SharedPreferences.getInstance();
-            if (base64 != null && base64.isNotEmpty) {
-              await prefs.setString('cached_banner_base64', base64);
-            } else {
-              await prefs.remove('cached_banner_base64');
-            }
-            if (url != null && url.isNotEmpty) {
-              await prefs.setString('cached_banner_url', url);
-            } else {
-              await prefs.remove('cached_banner_url');
-            }
-            if (title != null) await prefs.setString('cached_banner_title', title);
-            if (badge != null) await prefs.setString('cached_banner_badge', badge);
-            if (offerPrice != null) await prefs.setInt('cached_banner_offer_price', offerPrice);
-            if (origPrice != null) await prefs.setInt('cached_banner_orig_price', origPrice);
-            if (remaining != null) {
-              await prefs.setInt('cached_banner_stock_remaining', remaining);
-              await prefs.setInt('remaining_biryani_count', remaining);
-            }
-            if (total != null) await prefs.setInt('cached_banner_total_stock', total);
-          } catch (_) {}
+          // Cache in local storage only when banner data changed
+          if (hasAnyChange) {
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              if (base64 != null && base64.isNotEmpty) {
+                await prefs.setString('cached_banner_base64', base64);
+              } else {
+                await prefs.remove('cached_banner_base64');
+              }
+              if (url != null && url.isNotEmpty) {
+                await prefs.setString('cached_banner_url', url);
+              } else {
+                await prefs.remove('cached_banner_url');
+              }
+              if (title != null) await prefs.setString('cached_banner_title', title);
+              if (badge != null) await prefs.setString('cached_banner_badge', badge);
+              if (offerPrice != null) await prefs.setInt('cached_banner_offer_price', offerPrice);
+              if (origPrice != null) await prefs.setInt('cached_banner_orig_price', origPrice);
+              if (remaining != null) {
+                await prefs.setInt('cached_banner_stock_remaining', remaining);
+                await prefs.setInt('remaining_biryani_count', remaining);
+              }
+              if (total != null) await prefs.setInt('cached_banner_total_stock', total);
+            } catch (_) {}
+          }
         }
       }
     } catch (_) {}
@@ -4053,6 +4071,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         fit: BoxFit.cover,
         alignment: Alignment.center,
         filterQuality: FilterQuality.high,
+        gaplessPlayback: true,
         errorBuilder: (_, __, ___) => _buildBannerPlaceholder(),
       );
     }
@@ -4062,6 +4081,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         fit: BoxFit.cover,
         alignment: Alignment.center,
         filterQuality: FilterQuality.high,
+        gaplessPlayback: true,
         loadingBuilder: (context, child, loadingProgress) {
           if (loadingProgress == null) return child;
           return _buildBannerPlaceholder();

@@ -1516,46 +1516,195 @@ router.get('/admin/all', async (req, res) => {
   }
 });
 
-// GET /api/order/admin/overview - Real-time statistics for Admin Dashboard
+// GET /api/order/admin/overview - Real-time statistics for Admin Dashboard (IST-aligned)
 router.get('/admin/overview', async (req, res) => {
   try {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+    // Compute IST (+05:30) day, week (Monday start), month (1st of month), and 6-month windows
+    const now = new Date();
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const nowIst = new Date(now.getTime() + istOffsetMs);
+
+    const istYear = nowIst.getUTCFullYear();
+    const istMonth = nowIst.getUTCMonth();
+    const istDate = nowIst.getUTCDate();
+    const istDayOfWeek = nowIst.getUTCDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+
+    // Helper: IST midnight (00:00:00.000 +05:30) converted to UTC Date
+    const istMidnightUtc = (y, m, d) => new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - istOffsetMs);
+
+    const startOfToday = istMidnightUtc(istYear, istMonth, istDate);
+    // Current week starts on Monday in IST
+    const daysSinceMonday = (istDayOfWeek + 6) % 7;
+    const startOfWeek = istMidnightUtc(istYear, istMonth, istDate - daysSinceMonday);
+    // Rolling last 7 days (including today) for daily chart
+    const startOfLast7Days = istMidnightUtc(istYear, istMonth, istDate - 6);
+    // Current calendar month in IST
+    const startOfMonth = istMidnightUtc(istYear, istMonth, 1);
+    // Last 6 months (including current month)
+    const startOf6Months = istMidnightUtc(istYear, istMonth - 5, 1);
 
     // Active fleet heartbeat cutoff: 30 minutes
     const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
 
+    const activeStatusList = ['pending', 'accepted', 'queued_accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'];
+
+    // Single aggregation for period KPIs (Today, This Week, This Month, All-Time)
     const [
-      totalOrdersToday,
-      todayRemainingOrders,
-      todayDeliveredOrders,
-      todayCancelledOrders,
-      totalOrdersAllTime,
-      pendingOrders,
-      activeOrders,
-      completedOrders,
-      cancelledOrders,
+      periodStatsAgg,
+      daily7Agg,
+      monthly6Agg,
       pendingKYCCount,
       liveOnlineLocations
     ] = await Promise.all([
-      Order.countDocuments({ created_at: { $gte: startOfToday } }),
-      Order.countDocuments({
-        created_at: { $gte: startOfToday },
-        status: { $in: ['pending', 'accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
-      }),
-      Order.countDocuments({ created_at: { $gte: startOfToday }, status: 'delivered' }),
-      Order.countDocuments({ created_at: { $gte: startOfToday }, status: 'cancelled' }),
-      Order.countDocuments({ status: { $ne: 'cancelled' } }),
-      Order.countDocuments({ status: 'pending' }),
-      Order.countDocuments({ status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] } }),
-      Order.countDocuments({ status: 'delivered' }),
-      Order.countDocuments({ status: 'cancelled' }),
+      Order.aggregate([
+        {
+          $facet: {
+            today: [
+              { $match: { created_at: { $gte: startOfToday } } },
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: 1 },
+                  non_cancelled: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, 1, 0] } },
+                  remaining: { $sum: { $cond: [{ $in: ['$status', activeStatusList] }, 1, 0] } },
+                  delivered: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+                  cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+                  offer_orders: { $sum: { $cond: [{ $and: [{ $ne: ['$status', 'cancelled'] }, { $eq: ['$is_welcome_offer', true] }] }, 1, 0] } },
+                  revenue: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, { $ifNull: ['$grand_total', 0] }, 0] } }
+                }
+              }
+            ],
+            week: [
+              { $match: { created_at: { $gte: startOfWeek } } },
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: 1 },
+                  non_cancelled: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, 1, 0] } },
+                  delivered: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+                  cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+                  offer_orders: { $sum: { $cond: [{ $and: [{ $ne: ['$status', 'cancelled'] }, { $eq: ['$is_welcome_offer', true] }] }, 1, 0] } },
+                  revenue: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, { $ifNull: ['$grand_total', 0] }, 0] } }
+                }
+              }
+            ],
+            month: [
+              { $match: { created_at: { $gte: startOfMonth } } },
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: 1 },
+                  non_cancelled: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, 1, 0] } },
+                  delivered: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+                  cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+                  offer_orders: { $sum: { $cond: [{ $and: [{ $ne: ['$status', 'cancelled'] }, { $eq: ['$is_welcome_offer', true] }] }, 1, 0] } },
+                  revenue: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, { $ifNull: ['$grand_total', 0] }, 0] } }
+                }
+              }
+            ],
+            all_time: [
+              {
+                $group: {
+                  _id: null,
+                  non_cancelled: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, 1, 0] } },
+                  pending: { $sum: { $cond: [{ $eq: ['$status', 'pending'] }, 1, 0] } },
+                  active: { $sum: { $cond: [{ $in: ['$status', ['accepted', 'queued_accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit']] }, 1, 0] } },
+                  delivered: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+                  cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+                  offer_orders: { $sum: { $cond: [{ $and: [{ $ne: ['$status', 'cancelled'] }, { $eq: ['$is_welcome_offer', true] }] }, 1, 0] } },
+                  revenue: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, { $ifNull: ['$grand_total', 0] }, 0] } }
+                }
+              }
+            ]
+          }
+        }
+      ]),
+      // Last 7 days daily breakdown (IST)
+      Order.aggregate([
+        { $match: { created_at: { $gte: startOfLast7Days } } },
+        {
+          $group: {
+            _id: {
+              $dateToString: { format: '%Y-%m-%d', date: '$created_at', timezone: 'Asia/Kolkata' }
+            },
+            orders: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, 1, 0] } },
+            delivered: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+            cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+            revenue: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, { $ifNull: ['$grand_total', 0] }, 0] } }
+          }
+        },
+        { $sort: { _id: 1 } }
+      ]),
+      // Last 6 months monthly breakdown (IST)
+      Order.aggregate([
+        { $match: { created_at: { $gte: startOf6Months } } },
+        {
+          $group: {
+            _id: {
+              $dateToString: { format: '%Y-%m', date: '$created_at', timezone: 'Asia/Kolkata' }
+            },
+            orders: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, 1, 0] } },
+            delivered: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+            cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+            revenue: { $sum: { $cond: [{ $ne: ['$status', 'cancelled'] }, { $ifNull: ['$grand_total', 0] }, 0] } }
+          }
+        },
+        { $sort: { _id: 1 } }
+      ]),
       DeliveryPerson.countDocuments({ know_your_partner_status: 'pending' }),
       LiveLocation.find({
         is_online: true,
         last_updated: { $gte: thirtyMinutesAgo }
       }).select('partner_id').lean()
     ]);
+
+    const facet = (periodStatsAgg && periodStatsAgg[0]) || {};
+    const tStats = (facet.today && facet.today[0]) || {};
+    const wStats = (facet.week && facet.week[0]) || {};
+    const mStats = (facet.month && facet.month[0]) || {};
+    const aStats = (facet.all_time && facet.all_time[0]) || {};
+
+    // Build complete 7-day array (filling 0s for days with no orders)
+    const dailyMap = {};
+    for (const row of daily7Agg || []) {
+      dailyMap[row._id] = row;
+    }
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const weeklyDailyBreakdown = [];
+    for (let i = 6; i >= 0; i--) {
+      const dIst = new Date(Date.UTC(istYear, istMonth, istDate - i));
+      const key = dIst.toISOString().slice(0, 10);
+      const row = dailyMap[key] || {};
+      weeklyDailyBreakdown.push({
+        date: key,
+        label: i === 0 ? 'Today' : dayNames[dIst.getUTCDay()],
+        orders: row.orders || 0,
+        delivered: row.delivered || 0,
+        cancelled: row.cancelled || 0,
+        revenue: Math.round((row.revenue || 0) * 100) / 100
+      });
+    }
+
+    // Build complete 6-month array (filling 0s for months with no orders)
+    const monthMap = {};
+    for (const row of monthly6Agg || []) {
+      monthMap[row._id] = row;
+    }
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const monthlyTrendBreakdown = [];
+    for (let i = 5; i >= 0; i--) {
+      const mIst = new Date(Date.UTC(istYear, istMonth - i, 1));
+      const key = `${mIst.getUTCFullYear()}-${String(mIst.getUTCMonth() + 1).padStart(2, '0')}`;
+      const row = monthMap[key] || {};
+      monthlyTrendBreakdown.push({
+        month: key,
+        label: monthNames[mIst.getUTCMonth()],
+        orders: row.orders || 0,
+        delivered: row.delivered || 0,
+        cancelled: row.cancelled || 0,
+        revenue: Math.round((row.revenue || 0) * 100) / 100
+      });
+    }
 
     // Accurate active fleet: ONLY count partners who sent a live heartbeat AND have approved KYC
     const activePartnerIds = (liveOnlineLocations || []).map(l => l.partner_id).filter(Boolean);
@@ -1571,33 +1720,60 @@ router.get('/admin/overview', async (req, res) => {
       });
     }
 
-    // Aggregate today's gross revenue
-    const revenueAgg = await Order.aggregate([
-      { $match: { created_at: { $gte: startOfToday }, status: { $ne: 'cancelled' } } },
-      { $group: { _id: null, total: { $sum: '$grand_total' } } }
-    ]);
-    const todayRevenue = (revenueAgg[0] && revenueAgg[0].total) ? revenueAgg[0].total : 0;
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const avgVal = (rev, cnt) => (cnt > 0 ? Math.round(rev / cnt) : 0);
 
-    // Aggregate all-time gross revenue
-    const totalRevenueAgg = await Order.aggregate([
-      { $match: { status: { $ne: 'cancelled' } } },
-      { $group: { _id: null, total: { $sum: '$grand_total' } } }
-    ]);
-    const totalRevenueAllTime = (totalRevenueAgg[0] && totalRevenueAgg[0].total) ? totalRevenueAgg[0].total : 0;
+    const todayOrders = tStats.total || 0;
+    const todayNonCancelled = tStats.non_cancelled || 0;
+    const todayRevenue = round2(tStats.revenue);
+
+    const weeklyOrders = wStats.non_cancelled || 0;
+    const weeklyRevenue = round2(wStats.revenue);
+
+    const monthlyOrders = mStats.non_cancelled || 0;
+    const monthlyRevenue = round2(mStats.revenue);
+
+    const totalOrdersAllTime = aStats.non_cancelled || 0;
+    const totalRevenueAllTime = round2(aStats.revenue);
 
     res.json({
       success: true,
-      today_orders: totalOrdersToday,
-      today_remaining_orders: todayRemainingOrders,
-      today_delivered_orders: todayDeliveredOrders,
-      today_cancelled_orders: todayCancelledOrders,
-      total_orders_all_time: totalOrdersAllTime,
-      pending_orders: pendingOrders,
-      active_orders: activeOrders,
-      completed_orders: completedOrders,
-      cancelled_orders: cancelledOrders,
+      today_orders: todayOrders,
+      today_remaining_orders: tStats.remaining || 0,
+      today_delivered_orders: tStats.delivered || 0,
+      today_cancelled_orders: tStats.cancelled || 0,
+      today_offer_orders: tStats.offer_orders || 0,
       today_revenue: todayRevenue,
+      today_avg_order_value: avgVal(todayRevenue, todayNonCancelled),
+
+      weekly_orders: weeklyOrders,
+      weekly_total_orders: wStats.total || 0,
+      weekly_delivered_orders: wStats.delivered || 0,
+      weekly_cancelled_orders: wStats.cancelled || 0,
+      weekly_offer_orders: wStats.offer_orders || 0,
+      weekly_revenue: weeklyRevenue,
+      weekly_avg_order_value: avgVal(weeklyRevenue, weeklyOrders),
+
+      monthly_orders: monthlyOrders,
+      monthly_total_orders: mStats.total || 0,
+      monthly_delivered_orders: mStats.delivered || 0,
+      monthly_cancelled_orders: mStats.cancelled || 0,
+      monthly_offer_orders: mStats.offer_orders || 0,
+      monthly_revenue: monthlyRevenue,
+      monthly_avg_order_value: avgVal(monthlyRevenue, monthlyOrders),
+
+      total_orders_all_time: totalOrdersAllTime,
+      pending_orders: aStats.pending || 0,
+      active_orders: aStats.active || 0,
+      completed_orders: aStats.delivered || 0,
+      cancelled_orders: aStats.cancelled || 0,
+      all_time_offer_orders: aStats.offer_orders || 0,
       total_revenue_all_time: totalRevenueAllTime,
+      all_time_avg_order_value: avgVal(totalRevenueAllTime, totalOrdersAllTime),
+
+      weekly_daily_breakdown: weeklyDailyBreakdown,
+      monthly_trend_breakdown: monthlyTrendBreakdown,
+
       online_partners: onlinePartners,
       pending_kyc: pendingKYCCount
     });
