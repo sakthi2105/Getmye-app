@@ -1667,8 +1667,18 @@ router.get('/notifications/:user_id', async (req, res) => {
     const { user_id } = req.params;
     const includeAll = req.query.all === 'true';
 
+    const rawId = (user_id || '').toString().trim();
+    const cleanDigits = rawId.replace(/\D/g, '');
+    const idVariants = [rawId];
+    if (cleanDigits.length >= 10) {
+      idVariants.push(cleanDigits);
+      idVariants.push(cleanDigits.slice(-10));
+      idVariants.push(`+91${cleanDigits.slice(-10)}`);
+      idVariants.push(`+91 ${cleanDigits.slice(-10)}`);
+    }
+
     const query = {
-      recipient_id: user_id,
+      recipient_id: { $in: idVariants },
       recipient_type: 'customer',
     };
     if (!includeAll) {
@@ -1680,7 +1690,7 @@ router.get('/notifications/:user_id', async (req, res) => {
       .limit(includeAll ? 50 : 10);
 
     const unreadCount = await Notification.countDocuments({
-      recipient_id: user_id,
+      recipient_id: { $in: idVariants },
       recipient_type: 'customer',
       is_read: false,
     });
@@ -1701,8 +1711,19 @@ router.delete('/notifications/clear/:user_id', async (req, res) => {
   try {
     const Notification = require('../models/Notification');
     const { user_id } = req.params;
+
+    const rawId = (user_id || '').toString().trim();
+    const cleanDigits = rawId.replace(/\D/g, '');
+    const idVariants = [rawId];
+    if (cleanDigits.length >= 10) {
+      idVariants.push(cleanDigits);
+      idVariants.push(cleanDigits.slice(-10));
+      idVariants.push(`+91${cleanDigits.slice(-10)}`);
+      idVariants.push(`+91 ${cleanDigits.slice(-10)}`);
+    }
+
     await Notification.deleteMany({
-      recipient_id: user_id,
+      recipient_id: { $in: idVariants },
       recipient_type: 'customer',
     });
     res.json({ success: true, message: 'All notifications cleared' });

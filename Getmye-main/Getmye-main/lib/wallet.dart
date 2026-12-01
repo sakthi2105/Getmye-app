@@ -34,7 +34,6 @@ class _WalletPageState extends State<WalletPage> {
     });
   }
 
-  @override
   void _handleBackNavigation(BuildContext context) {
     if (Navigator.canPop(context)) {
       Navigator.pop(context);

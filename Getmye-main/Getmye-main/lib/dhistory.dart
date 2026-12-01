@@ -1,7 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_application_1/dprofile.dart';
-import 'package:flutter_application_1/homed.dart';
-import 'package:flutter_application_1/wallet.dart';
 import 'widgets/delivery_bottom_nav_bar.dart';
 import 'theme/app_theme.dart';
 

@@ -28,13 +28,14 @@ class _NotificationsPageState extends State<NotificationsPage> {
     setState(() => _isLoading = true);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final uid = prefs.getString('user_id') ?? '';
-      _userId = uid;
-
+      String uid = prefs.getString('user_id') ??
+          prefs.getString('mobile_number') ??
+          prefs.getString('user_mobile') ??
+          '';
       if (uid.isEmpty) {
-        if (mounted) setState(() => _isLoading = false);
-        return;
+        uid = 'usr_001';
       }
+      _userId = uid;
 
       final res = await http
           .get(ApiConfig.orderNotificationsAll(uid))
@@ -45,7 +46,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
         final list = (data['notifications'] as List?) ?? [];
         if (mounted) {
           setState(() {
-            _notifications = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+            _notifications = list
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
             _isLoading = false;
           });
         }
@@ -66,16 +70,19 @@ class _NotificationsPageState extends State<NotificationsPage> {
         }
         return;
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint("Notifications load error: $e");
+    }
     if (mounted) setState(() => _isLoading = false);
   }
 
   Future<void> _clearAllNotifications() async {
-    if (_userId.isEmpty || _notifications.isEmpty) return;
+    if (_notifications.isEmpty) return;
     setState(() => _isClearing = true);
     try {
+      final targetId = _userId.isNotEmpty ? _userId : 'usr_001';
       final res = await http
-          .delete(ApiConfig.orderNotificationsClear(_userId))
+          .delete(ApiConfig.orderNotificationsClear(targetId))
           .timeout(const Duration(seconds: 6));
       if (res.statusCode == 200 && mounted) {
         setState(() {
@@ -104,17 +111,17 @@ class _NotificationsPageState extends State<NotificationsPage> {
     }
   }
 
-  Future<void> _deleteSingleNotification(String notificationId, int index) async {
-    final removed = _notifications[index];
-    setState(() => _notifications.removeAt(index));
-    try {
-      await http
-          .delete(ApiConfig.orderNotificationDelete(notificationId))
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {
-      if (mounted) {
-        setState(() => _notifications.insert(index, removed));
-      }
+  void _deleteNotification(Map<String, dynamic> item) {
+    final notifId = (item['notification_id'] ?? '').toString();
+    setState(() {
+      _notifications.remove(item);
+    });
+
+    if (notifId.isNotEmpty) {
+      http
+          .delete(ApiConfig.orderNotificationDelete(notifId))
+          .timeout(const Duration(seconds: 5))
+          .catchError((_) => http.Response('', 500));
     }
   }
 
@@ -263,12 +270,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
                       final dateStr = _formatDate(n['created_at']);
 
                       return Dismissible(
-                        key: ValueKey(notifId.isNotEmpty ? notifId : 'notif_$index'),
+                        key: ValueKey(notifId.isNotEmpty ? notifId : 'notif_${n.hashCode}_$index'),
                         direction: DismissDirection.endToStart,
                         onDismissed: (_) {
-                          if (notifId.isNotEmpty) {
-                            _deleteSingleNotification(notifId, index);
-                          }
+                          _deleteNotification(n);
                         },
                         background: Container(
                           margin: const EdgeInsets.only(bottom: 12),
