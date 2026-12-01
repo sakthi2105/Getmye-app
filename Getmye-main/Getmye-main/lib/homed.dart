@@ -801,13 +801,16 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       orderQuantity = (parsedBudget / 65).round();
     }
 
-    // ⏳ Proximity-Based 2-Minute Acceptance Window
-    int totalRemainingSeconds = 120;
+    // ⏳ Proximity-Based Acceptance Window (25 seconds per partner)
+    final int maxWindowSeconds =
+        int.tryParse(order['assignment_timeout_seconds']?.toString() ?? '') ??
+        25;
+    int totalRemainingSeconds = maxWindowSeconds;
     if (order['assignment_expires_at'] != null) {
       final exp = DateTime.tryParse(order['assignment_expires_at'].toString());
       if (exp != null) {
-        final diff = exp.difference(DateTime.now()).inSeconds;
-        if (diff > 0 && diff <= 120) totalRemainingSeconds = diff;
+        final diff = exp.toLocal().difference(DateTime.now()).inSeconds;
+        if (diff > 0 && diff <= maxWindowSeconds) totalRemainingSeconds = diff;
       }
     }
 
@@ -940,7 +943,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                     ),
                     const SizedBox(height: 12),
 
-                    // ⏳ Proximity-Based 2-Minute Live Acceptance Timer
+                    // ⏳ Proximity-Based Live Acceptance Timer
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -990,10 +993,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           ClipRRect(
                             borderRadius: BorderRadius.circular(6),
                             child: LinearProgressIndicator(
-                              value: (secondsLeft / 120.0).clamp(0.0, 1.0),
+                              value: (secondsLeft / maxWindowSeconds).clamp(0.0, 1.0),
                               backgroundColor: const Color(0xFFFDE68A),
                               valueColor: AlwaysStoppedAnimation<Color>(
-                                secondsLeft < 30 ? const Color(0xFFEF4444) : const Color(0xFFD97706),
+                                secondsLeft < 8 ? const Color(0xFFEF4444) : const Color(0xFFD97706),
                               ),
                               minHeight: 4,
                             ),

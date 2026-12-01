@@ -847,9 +847,16 @@ router.post('/decline', async (req, res) => {
     // Immediately route and reassign to the next closest available partner to CUSTOMER LOCATION
     const nextPartner = await assignNextClosestPartner(order, order.customer_latitude, order.customer_longitude);
     if (!nextPartner) {
-      console.log(`🛑 [Order Dispatch] Order ${order_id}: All available partners declined (full cycle complete). Auto-cancelling with no_partner_available...`);
+      let cancelReasonCode = 'no_partner_available';
+      try {
+        const stats = await getPartnerAvailabilityStats();
+        if (stats.zero_online) cancelReasonCode = 'zero_online';
+        else if (stats.all_busy) cancelReasonCode = 'all_busy';
+      } catch (_) {}
+
+      console.log(`🛑 [Order Dispatch] Order ${order_id}: All available partners declined (${cancelReasonCode}). Auto-cancelling...`);
       order.status = 'cancelled';
-      order.cancel_reason = 'no_partner_available';
+      order.cancel_reason = cancelReasonCode;
       order.current_assigned_partner_id = null;
       order.assignment_expires_at = null;
       order.cancelled_at = new Date();
@@ -870,7 +877,7 @@ router.post('/decline', async (req, res) => {
             user_id: order.user_id || '',
             customer_name: order.customer_name || 'Customer',
             customer_phone: order.customer_phone || '',
-            reason: 'no_partner_accepted',
+            reason: cancelReasonCode,
             order_id: order.order_id,
             requested_at: new Date(),
             notified: false
@@ -1248,25 +1255,24 @@ router.post('/cancel', async (req, res) => {
     existing.cancel_reason = cancel_reason || defaultReason;
     existing.cancelled_by = cancelled_by || 'customer';
     existing.cancelled_at = new Date();
+    if (cancelled_by === 'system_no_partner') {
+      existing.current_assigned_partner_id = null;
+      existing.assignment_expires_at = null;
+    }
     await existing.save();
 
     console.log(`❌ Order ${order_id} cancelled by ${cancelled_by || 'customer'}: ${cancel_reason || defaultReason}`);
 
     // Free the delivery partner or activate their next queued order
     try {
-      const partnerIdToFree = existing.partner_id || existing.current_assigned_partner_id;
+      const partnerIdToFree = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
       if (partnerIdToFree) {
         const activatedNext = await activateNextQueuedOrder(partnerIdToFree, existing.order_id);
         if (!activatedNext) {
           const LiveLocation = require('../models/LiveLocation');
           await LiveLocation.updateMany(
-            { partner_id: partnerIdToFree },
-            { status: 'idle', order_id: null, is_online: true }
-          );
-          const DeliveryPerson = require('../models/DeliveryPerson');
-          await DeliveryPerson.findOneAndUpdate(
-            { DP_id: partnerIdToFree },
-            { dp_status: 'online' }
+            { partner_id: partnerIdToFree, is_online: true },
+            { status: 'idle', order_id: null }
           );
         }
       }

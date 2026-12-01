@@ -109,7 +109,7 @@ const OrderSchema = new mongoose.Schema({
   },
   assignment_timeout_seconds: {
     type: Number,
-    default: 120
+    default: 25
   },
   declined_partners: {
     type: [String],

@@ -656,12 +656,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _checkAppScheduleStatus();
     _startStoreCountdownTimer();
     _startShopAdAutoSlide();
-<<<<<<< HEAD
     _startCustomerNotificationPolling();
-=======
     _startRegularBannerAutoSlide();
     _checkFirstTimeOfferStatus();
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkAndPromptLocationService();
     });
@@ -676,11 +673,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadActiveSlidingBanners();
       _loadActiveQuickCravings();
       _checkAppScheduleStatus();
-<<<<<<< HEAD
       _checkCustomerNotifications();
-=======
       _checkFirstTimeOfferStatus();
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
     }
   }
 
@@ -1969,79 +1963,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-<<<<<<< HEAD
-  void _applyBannerOffer(Map<String, dynamic> banner) {
-    if (showDeliveryDetails) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("You already have an active order in progress!"),
-          backgroundColor: Color(0xFFD97706),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-    setState(() {
-      _showOrderForm = true;
-      _itemController.text = banner['item'] as String;
-      final qty = int.tryParse(_quantityController.text.trim()) ?? 1;
-      _quantityController.text = qty.toString();
-      _selectedOfferUnitPrice =
-          int.tryParse(banner['offerPrice'] as String? ?? '65') ?? 65;
-      _budgetController.text = (_selectedOfferUnitPrice * qty).toString();
-    });
-    final origPrice = banner['originalPrice'] as String? ?? '';
-    final String priceText =
-        origPrice.isNotEmpty
-            ? "Original: ₹$origPrice → Offer: ₹${banner['offerPrice']}"
-            : "Offer: ₹${banner['offerPrice']}";
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(
-              Icons.check_circle_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text("${banner['title']} deal applied! $priceText"),
-            ),
-          ],
-        ),
-        backgroundColor: AppColors.primary,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        duration: const Duration(seconds: 3),
-      ),
-    );
-    _scrollToOrderForm();
-  }
-
-  void _scrollToOrderForm() {
-    Future.delayed(const Duration(milliseconds: 150), () {
-      final ctx = _orderFormCardKey.currentContext;
-      if (ctx != null) {
-        Scrollable.ensureVisible(
-          ctx,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeInOutCubic,
-          alignment: 0.05,
-        );
-      } else if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeInOutCubic,
-        );
-      }
-    });
-  }
-
-=======
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
   Future<void> _callDeliveryPartner([String? phone]) async {
     final targetPhone = phone ?? assignedPartnerPhone;
     if (targetPhone.trim().isEmpty) {
@@ -2906,7 +2827,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         SystemNavigator.pop();
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-<<<<<<< HEAD
         value: const SystemUiOverlayStyle(
           statusBarColor: Colors.transparent,
           statusBarIconBrightness: Brightness.light,
@@ -2914,160 +2834,115 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         child: Scaffold(
           backgroundColor: AppColors.background,
-          body:
-              showDeliveryDetails
-                  ? (hasRiderAccepted
-                      ? SingleChildScrollView(
-                        controller: _scrollController,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Top Blue Location Bar Header (for active order tracking)
-                            _buildWineHeader(context),
-=======
-      value: const SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.light,
-        statusBarBrightness: Brightness.dark,
-      ),
-      child: Scaffold(
-        backgroundColor: AppColors.background,
-        body: showDeliveryDetails
-            ? (hasRiderAccepted
-                ? SingleChildScrollView(
-                    controller: _scrollController,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Top Blue Location Bar Header (for active order tracking)
-                        _buildWineHeader(context, isCompact: true),
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
+          body: showDeliveryDetails
+              ? (hasRiderAccepted
+                  ? SingleChildScrollView(
+                      controller: _scrollController,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Top Blue Location Bar Header (for active order tracking)
+                          _buildWineHeader(context, isCompact: true),
 
-                            // Main Body Content
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 16,
-                              ),
-                              child: Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 520,
-                                  ),
-                                  child: _buildAssignedPartnerContainer(),
+                          // Main Body Content
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 16,
+                            ),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 520,
                                 ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                      : SafeArea(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  // 1. Delivery Partner Card (with Hotel Carousel 1 & SINGLE Cancel Order button inside)
-                                  _buildExpandedContainer(),
-
-                                  const SizedBox(height: 10),
-
-                                  // 2. Featured Partner Kitchens (Hotel Carousel 2 in the space below)
-                                  _buildWaitingHotelsShowcase(),
-                                ],
+                                child: _buildAssignedPartnerContainer(),
                               ),
                             ),
                           ),
-                        ),
-                      ))
-                  : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // 1. Blue background header ONLY for the Location area
-                      _buildWineHeader(context),
+                        ],
+                      ),
+                    )
+                  : SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 520),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                // 1. Delivery Partner Card (with Hotel Carousel 1 & SINGLE Cancel Order button inside)
+                                _buildExpandedContainer(),
 
-                      // 2. Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button (Always visible on Homepage)
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: _buildOffersCarouselBanner(),
+                                const SizedBox(height: 10),
+
+                                // 2. Featured Partner Kitchens (Hotel Carousel 2 in the space below)
+                                _buildWaitingHotelsShowcase(),
+                              ],
                             ),
                           ),
                         ),
                       ),
-<<<<<<< HEAD
-                    ],
-                  ),
-          bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
-        ),
-=======
-                    ),
-                  ))
-            : (!_hasClaimedFirstOffer
-                // -----------------------------------------------------------
-                // 1. FIRST-TIME USER OFFER PAGE (Current UI)
-                // -----------------------------------------------------------
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Blue background header ONLY for the Location area
-                      _buildWineHeader(context, isCompact: true),
-
-                      // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: _buildOffersCarouselBanner(),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
-                // -----------------------------------------------------------
-                // 2. REGULAR USER PAGE (Design from images / backup)
-                // -----------------------------------------------------------
-                : SingleChildScrollView(
-                    controller: _scrollController,
-                    child: Column(
+                    ))
+              : (!_hasClaimedFirstOffer
+                  // -----------------------------------------------------------
+                  // 1. FIRST-TIME USER OFFER PAGE (Current UI)
+                  // -----------------------------------------------------------
+                  ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Header with Location + Auto-sliding Crushing Offers Carousel
-                        _buildWineHeader(context, isCompact: false),
+                        // Blue background header ONLY for the Location area
+                        _buildWineHeader(context, isCompact: true),
 
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // Quick Cravings Suggestions Food Image Buttons
-                                  _buildQuickCravings(),
-                                  const SizedBox(height: 20),
-                                  // Custom Food Order Form Card
-                                  _buildRegularOrderFormCard(),
-                                  const SizedBox(height: 30),
-                                ],
+                        // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: _buildOffersCarouselBanner(),
                               ),
                             ),
                           ),
                         ),
                       ],
-                    ),
-                  )),
-        bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
+                    )
+                  // -----------------------------------------------------------
+                  // 2. REGULAR USER PAGE (Design from images / backup)
+                  // -----------------------------------------------------------
+                  : SingleChildScrollView(
+                      controller: _scrollController,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Header with Location + Auto-sliding Crushing Offers Carousel
+                          _buildWineHeader(context, isCompact: false),
+
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    // Quick Cravings Suggestions Food Image Buttons
+                                    _buildQuickCravings(),
+                                    const SizedBox(height: 20),
+                                    // Custom Food Order Form Card
+                                    _buildRegularOrderFormCard(),
+                                    const SizedBox(height: 30),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )),
+          bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
+        ),
       ),
     );
   }
@@ -3147,15 +3022,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 'assets/G_LOGO.PNG',
                 fit: BoxFit.contain,
               ),
-<<<<<<< HEAD
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.asset('assets/G_LOGO.PNG', fit: BoxFit.contain),
-=======
             ),
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
           ),
         ),
         const SizedBox(width: 10),
@@ -4794,10 +4661,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-<<<<<<< HEAD
-=======
-
-
   // Dynamic Food Image Loader for Quick Cravings (Network, Memory/Base64, or Asset)
   Widget _buildQuickCravingImage(Map<String, dynamic> dish) {
     final img = (dish['image'] ?? '').toString();
@@ -4850,8 +4713,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     return placeholderWidget;
   }
-
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
   // Quick Cravings Suggestions Food Image Buttons
   Widget _buildQuickCravings() {
     final cravings = _filteredCravings;
@@ -4931,234 +4792,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             physics: const BouncingScrollPhysics(),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-<<<<<<< HEAD
-              children:
-                  cravings.map((dish) {
-                    final isSelected =
-                        _itemController.text.trim().toLowerCase() ==
-                        (dish['name'] as String).trim().toLowerCase();
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 14),
-                      child: InkWell(
-                        onTap: () {
-                          setState(() {
-                            _itemController.text = dish['name'] as String;
-                            _budgetController.text = dish['budget'] as String;
-                          });
-                          _scrollToOrderForm();
-                        },
-                        borderRadius: BorderRadius.circular(20),
-                        child: SizedBox(
-                          width: 148,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // 1. Food Image Card with Overlay
-                              Container(
-                                width: 148,
-                                height: 142,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color:
-                                        isSelected
-                                            ? AppColors.primary
-                                            : Colors.transparent,
-                                    width: isSelected ? 2.5 : 0,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.08,
-                                      ),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 4),
-                                    ),
-                                  ],
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(
-                                    isSelected ? 17.5 : 20,
-                                  ),
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      // Food Image
-                                      Image.asset(
-                                        dish['image'] as String,
-                                        fit: BoxFit.cover,
-                                        errorBuilder:
-                                            (_, __, ___) => Container(
-                                              color: AppColors.primaryLight,
-                                              child: Center(
-                                                child: Text(
-                                                  dish['icon'] as String,
-                                                  style: const TextStyle(
-                                                    fontSize: 44,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                      ),
-                                      // Gradient Overlay at bottom for readable text
-                                      Container(
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            begin: Alignment.topCenter,
-                                            end: Alignment.bottomCenter,
-                                            stops: const [0.0, 0.4, 0.72, 1.0],
-                                            colors: [
-                                              Colors.transparent,
-                                              Colors.black.withValues(
-                                                alpha: 0.0,
-                                              ),
-                                              Colors.black.withValues(
-                                                alpha: 0.65,
-                                              ),
-                                              Colors.black.withValues(
-                                                alpha: 0.95,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      // Top-Right: Heart Outline Icon
-                                      Positioned(
-                                        top: 10,
-                                        right: 10,
-                                        child: Container(
-                                          padding: const EdgeInsets.all(5),
-                                          decoration: BoxDecoration(
-                                            color: Colors.black.withValues(
-                                              alpha: 0.25,
-                                            ),
-                                            shape: BoxShape.circle,
-                                          ),
-                                          child: const Icon(
-                                            Icons.favorite_border_rounded,
-                                            color: Colors.white,
-                                            size: 19,
-                                          ),
-                                        ),
-                                      ),
-                                      // Top-Left: Veg / Non-Veg Indicator
-                                      Positioned(
-                                        top: 10,
-                                        left: 10,
-                                        child: Container(
-                                          padding: const EdgeInsets.all(3),
-                                          decoration: BoxDecoration(
-                                            color: Colors.white.withValues(
-                                              alpha: 0.95,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black.withValues(
-                                                  alpha: 0.15,
-                                                ),
-                                                blurRadius: 3,
-                                              ),
-                                            ],
-                                          ),
-                                          child: Icon(
-                                            Icons.circle,
-                                            size: 7,
-                                            color:
-                                                dish['isVeg'] == true
-                                                    ? AppColors.vegGreen
-                                                    : AppColors.nonVegRed,
-                                          ),
-                                        ),
-                                      ),
-                                      // Bottom: ITEMS AT ₹Price
-                                      Positioned(
-                                        left: 12,
-                                        right: 12,
-                                        bottom: 10,
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              "ITEMS",
-                                              style: TextStyle(
-                                                color: Colors.white.withValues(
-                                                  alpha: 0.92,
-                                                ),
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w800,
-                                                letterSpacing: 0.5,
-                                                height: 1.0,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              "AT ₹${dish['budget']}",
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 17,
-                                                fontWeight: FontWeight.w900,
-                                                letterSpacing: -0.3,
-                                                height: 1.1,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-
-                              // 2. Food Name Below Image
-                              Text(
-                                dish['name'] as String,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w800,
-                                  color:
-                                      isSelected
-                                          ? AppColors.primary
-                                          : const Color(0xFF1E293B),
-                                  letterSpacing: -0.2,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-
-                              // 3. Star Rating & Delivery Time Row
-                              Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(2),
-                                    decoration: const BoxDecoration(
-                                      color: Color(0xFF15803D),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(
-                                      Icons.star_rounded,
-                                      size: 11,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Expanded(
-                                    child: Text(
-                                      "${dish['rating']} • ${dish['time']}",
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF334155),
-=======
               children: cravings.map((dish) {
                 final isSelected = _itemController.text.trim().toLowerCase() == (dish['name'] as String).trim().toLowerCase();
                 return Padding(
@@ -5240,25 +4873,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         Icons.circle,
                                         size: 6,
                                         color: dish['isVeg'] == true ? AppColors.vegGreen : AppColors.nonVegRed,
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
                                       ),
                                     ),
                                   ),
                                 ],
                               ),
-<<<<<<< HEAD
-                              const SizedBox(height: 2),
-
-                              // 4. Cuisine / Category
-                              Text(
-                                dish['cuisine'] as String,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: Color(0xFF64748B),
-=======
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -5301,19 +4920,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                   color: Color(0xFF334155),
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
                                 ),
                               ),
                             ],
                           ),
-<<<<<<< HEAD
-                        ),
-=======
                         ],
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
                       ),
-                    );
-                  }).toList(),
+                    ),
+                  ),
+                );
+              }).toList(),
             ),
           ),
       ],
@@ -6592,7 +6208,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final p = await SharedPreferences.getInstance();
               await p.setBool('has_active_order', false);
               await p.setString('active_order_status', 'cancelled');
+              await p.setBool('active_order_partner_accepted', false);
               await p.remove('active_order_id');
+              await _checkFirstTimeOfferStatus(forceServerCheck: true);
               if (mounted) {
                 setState(() {
                   isSearchingRider = false;
@@ -6764,24 +6382,52 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
               final p = await SharedPreferences.getInstance();
               if (pName.isNotEmpty &&
-                  p.getString('active_order_partner_name') != pName)
+                  p.getString('active_order_partner_name') != pName) {
                 await p.setString('active_order_partner_name', pName);
+              }
               if (pPhone.isNotEmpty &&
-                  p.getString('active_order_partner_phone') != pPhone)
+                  p.getString('active_order_partner_phone') != pPhone) {
                 await p.setString('active_order_partner_phone', pPhone);
+              }
               if (pId.isNotEmpty &&
-                  p.getString('active_order_partner_id') != pId)
+                  p.getString('active_order_partner_id') != pId) {
                 await p.setString('active_order_partner_id', pId);
+              }
               if (pPic != null &&
                   pPic.isNotEmpty &&
-                  p.getString('active_order_partner_image') != pPic)
+                  p.getString('active_order_partner_image') != pPic) {
                 await p.setString('active_order_partner_image', pPic);
-              if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp)
+              }
+              if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp) {
                 await p.setString('active_cod_otp', pOtp);
-              if (p.getString('active_order_status') != order['status'])
+              }
+              if (p.getString('active_order_status') != order['status']) {
                 await p.setString('active_order_status', order['status']);
-              if (p.getBool('active_order_partner_accepted') != true)
+              }
+              if (p.getBool('active_order_partner_accepted') != true) {
                 await p.setBool('active_order_partner_accepted', true);
+              }
+
+              final String pr = (order['price_range'] ?? '').toString().trim();
+              final String prStatus =
+                  (order['price_range_status'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+              final String orderType =
+                  (order['order_type'] ?? '').toString().toLowerCase().trim();
+              final bool isWelcomeOffer =
+                  order['is_welcome_offer'] == true ||
+                  orderType == 'welcome_offer';
+              if (!isWelcomeOffer && pr.isNotEmpty && prStatus == 'pending') {
+                _checkAndShowCustomerPriceRangeDialog(
+                  orderId: (order['order_id'] ?? orderId).toString(),
+                  partnerName: pName,
+                  partnerPhone: pPhone,
+                  partnerPhoto: pPic,
+                  priceRange: pr,
+                );
+              }
               final orderBillUrl = (order['bill_image_url'] ?? '').toString();
               List<String> bImages = [];
               if (order['bill_images'] is List) {
@@ -6935,9 +6581,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
             } else {
               // Partner has NOT accepted yet. Check delivery partner availability conditions:
-              // 1. All online delivery partners are busy on deliveries -> immediate alert & cancel
-              // 2. No delivery partner is online -> wait 45s, then alert & cancel
-              // 3. Online delivery partners exist but no one accepted -> wait 5 minutes (300s), then alert & cancel
+              // 1. No delivery partner is online -> wait 4s, then alert & cancel
+              // 2. All online delivery partners are busy on deliveries -> wait ~5s, then alert & cancel
+              // 3. Online delivery partners exist but none assigned -> wait 6s, or max 60s total search timeout
 
               DateTime orderCreatedAt = DateTime.now();
               if (order['created_at'] != null) {
@@ -6962,11 +6608,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   assignedPartner != null && assignedPartner.isNotEmpty;
 
               // 🛑 If order is actively offered to an assigned delivery partner, DO NOT cancel for allBusy or zeroOnline!
-              // The assigned delivery partner has their acceptance window to accept the order!
+              // The assigned delivery partner has their acceptance window (25s) to accept the order!
               if (!hasAssignedPartner) {
                 if (zeroOnline) {
-                  // If zero delivery partners are online, give 5 seconds for radar search animation then show popup!
-                  if (elapsedSec >= 5) {
+                  // If zero delivery partners are online, give 4 seconds for radar search animation then show popup!
+                  if (elapsedSec >= 4) {
                     timer.cancel();
                     await _handleNoDeliveryPartnerAvailable(
                       orderId: orderId,
@@ -6978,7 +6624,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   }
                 } else if (allBusy) {
                   _allBusyHitCount++;
-                  if (_allBusyHitCount >= 3 || elapsedSec >= 10) {
+                  if (_allBusyHitCount >= 2 || elapsedSec >= 5) {
                     timer.cancel();
                     await _handleNoDeliveryPartnerAvailable(
                       orderId: orderId,
@@ -6991,7 +6637,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 } else {
                   _allBusyHitCount = 0;
                   // If not assigned to any partner (all declined, timed out, or outside range)
-                  if (elapsedSec >= 12) {
+                  if (elapsedSec >= 6) {
                     timer.cancel();
                     await _handleNoDeliveryPartnerAvailable(
                       orderId: orderId,
@@ -7006,7 +6652,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _allBusyHitCount = 0;
               }
 
-              if (elapsedSec >= 180) {
+              if (elapsedSec >= 60) {
                 timer.cancel();
                 await _handleNoDeliveryPartnerAvailable(
                   orderId: orderId,
@@ -8867,6 +8513,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       await prefs.remove('active_order_id');
 
                       _searchRiderTimer?.cancel();
+                      await _checkFirstTimeOfferStatus(forceServerCheck: true);
 
                       if (mounted) {
                         setState(() {
@@ -8898,57 +8545,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         );
                       }
-<<<<<<< HEAD
                     },
                   ),
                 ],
               );
             },
           ),
-=======
-                      return;
-                    }
-                  } catch (e) {
-                    debugPrint("Order cancel backend error: $e");
-                  }
-
-                  await prefs.setBool('has_active_order', false);
-                  await prefs.setString('active_order_status', 'cancelled');
-                  await prefs.setBool('active_order_partner_accepted', false);
-                  await prefs.remove('active_order_id');
-
-                  _searchRiderTimer?.cancel();
-                  await _checkFirstTimeOfferStatus(forceServerCheck: true);
-
-                  if (mounted) {
-                    setState(() {
-                      showCancelButtonContainer = false;
-                      showDeliveryDetails = false;
-                      isSearchingRider = false;
-                      hasRiderAccepted = false;
-                    });
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Row(
-                          children: [
-                            const Icon(Icons.cancel_rounded, color: Colors.white, size: 20),
-                            const SizedBox(width: 8),
-                            Expanded(child: Text('Order $curOrderId cancelled: $finalReason')),
-                          ],
-                        ),
-                        backgroundColor: AppColors.danger,
-                        behavior: SnackBarBehavior.floating,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-              ),
-            ],
-          );
-        },
-      ),
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
     );
   }
 }
@@ -9682,8 +9284,6 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
     );
   }
 }
-<<<<<<< HEAD
-=======
 
 // -----------------------------------------------------------------------------
 // Top-Level 1024x571 Aspect-Ratio Lazy Loading Shimmer Skeleton for Sliding Banners
@@ -9802,5 +9402,3 @@ class _SlidingBannerLazyLoaderState extends State<_SlidingBannerLazyLoader>
     );
   }
 }
-
->>>>>>> d73c9537a302b412bb8d15d677b40726b6f83cdf
