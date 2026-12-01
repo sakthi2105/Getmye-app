@@ -25,11 +25,19 @@ const OfferBannerSchema = new mongoose.Schema({
   },
   stock_remaining: {
     type: Number,
-    default: 75
+    default: 25
   },
   total_stock: {
     type: Number,
-    default: 100
+    default: 25
+  },
+  daily_stock_limit: {
+    type: Number,
+    default: 25
+  },
+  stock_date: {
+    type: String,
+    default: null
   },
   image_base64: {
     type: String,

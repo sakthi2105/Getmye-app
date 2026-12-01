@@ -359,10 +359,11 @@ class _PaymentPageState extends State<PaymentPage> {
               if (itemStr.contains('biryani') || itemStr.contains('briyani') || itemStr.contains('biriyani') || itemStr.contains('65')) {
                 final int qty = int.tryParse(order['quantity']?.toString() ?? '') ??
                     int.tryParse(prefs.getString('active_order_quantity') ?? '') ?? 1;
-                final int currentStock = prefs.getInt('remaining_biryani_count') ?? 75;
-                if (currentStock > 1) {
-                  final int newStock = (currentStock - qty).clamp(1, 100);
+                final int currentStock = prefs.getInt('remaining_biryani_count') ?? 25;
+                if (currentStock > 0) {
+                  final int newStock = (currentStock - qty).clamp(0, 100);
                   await prefs.setInt('remaining_biryani_count', newStock);
+                  await prefs.setInt('cached_banner_stock_remaining', newStock);
                 }
               }
             }

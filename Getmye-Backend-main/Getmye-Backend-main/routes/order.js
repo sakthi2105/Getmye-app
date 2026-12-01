@@ -9,6 +9,7 @@ const { getNextSequence } = require('../models/Counter');
 const WaitingCustomer = require('../models/WaitingCustomer');
 const {
   hasCustomerCompletedOrderToday,
+  getActiveOfferBannerForToday,
   decrementOfferStockForCompletedOrder
 } = require('../services/offerService');
 const {
@@ -60,7 +61,7 @@ router.post('/create', async (req, res) => {
         });
       }
 
-      const activeBanner = await OfferBanner.findOne({ is_active: true }).sort({ updated_at: -1 }).lean();
+      const activeBanner = await getActiveOfferBannerForToday();
       if (activeBanner && (Number(activeBanner.stock_remaining) || 0) <= 0) {
         return res.status(400).json({
           success: false,
@@ -1157,7 +1158,7 @@ router.get('/daily-offer-status/:user_id', async (req, res) => {
     const userId = req.params.user_id;
     const mobile = req.query.mobile || '';
     const daily = await hasCustomerCompletedOrderToday(Order, userId, mobile);
-    const activeBanner = await OfferBanner.findOne({ is_active: true }).sort({ updated_at: -1 }).lean();
+    const activeBanner = await getActiveOfferBannerForToday();
 
     res.json({
       success: true,
@@ -1165,6 +1166,7 @@ router.get('/daily-offer-status/:user_id', async (req, res) => {
       ist_date: daily.dateKey,
       seconds_until_midnight_ist: daily.secondsUntilMidnightIst,
       completed_order_id: daily.completedOrderId,
+      stock_date: activeBanner ? (activeBanner.stock_date || daily.dateKey) : daily.dateKey,
       stock_remaining: activeBanner ? Math.max(0, Number(activeBanner.stock_remaining) || 0) : null,
       total_stock: activeBanner ? Math.max(0, Number(activeBanner.total_stock) || 0) : null
     });

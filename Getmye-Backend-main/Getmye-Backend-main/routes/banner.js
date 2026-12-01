@@ -4,6 +4,11 @@ const OfferBanner = require('../models/OfferBanner');
 const SlidingBanner = require('../models/SlidingBanner');
 const { getNextSequence } = require('../models/Counter');
 const { convertToWebp } = require('../utils/imageConverter');
+const {
+  DEFAULT_DAILY_OFFER_STOCK,
+  getISTDayWindow,
+  getActiveOfferBannerForToday
+} = require('../services/offerService');
 
 // Default fallback offer if nothing has been uploaded yet
 const DEFAULT_OFFER = {
@@ -12,8 +17,9 @@ const DEFAULT_OFFER = {
   badge: "TODAY'S SPECIAL",
   original_price: 120,
   offer_price: 65,
-  stock_remaining: 75,
-  total_stock: 100,
+  stock_remaining: DEFAULT_DAILY_OFFER_STOCK,
+  total_stock: DEFAULT_DAILY_OFFER_STOCK,
+  daily_stock_limit: DEFAULT_DAILY_OFFER_STOCK,
   image_base64: null,
   image_url: 'assets/banner_biryani_65_4x5.jpg',
   is_active: true
@@ -68,11 +74,12 @@ const DEFAULT_SLIDING_BANNERS = [
 // GET /api/banner/active - Retrieve current active offer banner for Customer Home
 router.get('/active', async (req, res) => {
   try {
-    const banner = await OfferBanner.findOne({ is_active: true }).sort({ updated_at: -1 }).lean();
+    const banner = await getActiveOfferBannerForToday();
     if (banner) {
       return res.json({ success: true, banner });
     }
-    return res.json({ success: true, banner: DEFAULT_OFFER });
+    const { dateKey } = getISTDayWindow();
+    return res.json({ success: true, banner: { ...DEFAULT_OFFER, stock_date: dateKey } });
   } catch (err) {
     console.error('Error fetching active banner:', err);
     res.status(500).json({ error: 'Failed to fetch active banner', banner: DEFAULT_OFFER });
@@ -114,14 +121,26 @@ router.post('/upload', async (req, res) => {
       await OfferBanner.updateMany({}, { $set: { is_active: false } });
     }
 
+    const { dateKey } = getISTDayWindow();
+    const parsedStockRemaining =
+      (stock_remaining != null && stock_remaining !== '' && !isNaN(Number(stock_remaining)))
+        ? Math.max(0, Number(stock_remaining))
+        : DEFAULT_DAILY_OFFER_STOCK;
+    const parsedTotalStock =
+      (total_stock != null && total_stock !== '' && !isNaN(Number(total_stock)))
+        ? Math.max(0, Number(total_stock))
+        : DEFAULT_DAILY_OFFER_STOCK;
+
     const newBanner = new OfferBanner({
       banner_id: bannerId,
       title: title || 'Special Dum Biriyani Deal',
       badge: badge || "HOT OFFER",
       original_price: (original_price != null && original_price !== '' && !isNaN(Number(original_price))) ? Number(original_price) : 120,
       offer_price: (offer_price != null && offer_price !== '' && !isNaN(Number(offer_price))) ? Number(offer_price) : 65,
-      stock_remaining: (stock_remaining != null && stock_remaining !== '' && !isNaN(Number(stock_remaining))) ? Number(stock_remaining) : 75,
-      total_stock: (total_stock != null && total_stock !== '' && !isNaN(Number(total_stock))) ? Number(total_stock) : 100,
+      stock_remaining: parsedStockRemaining,
+      total_stock: parsedTotalStock,
+      daily_stock_limit: DEFAULT_DAILY_OFFER_STOCK,
+      stock_date: dateKey,
       image_base64: converted.image_base64,
       image_url: converted.image_url,
       is_active: activeState
@@ -147,7 +166,8 @@ router.put('/stock', async (req, res) => {
       return res.status(400).json({ error: 'stock_remaining or total_stock is required' });
     }
 
-    const updateFields = {};
+    const { dateKey } = getISTDayWindow();
+    const updateFields = { stock_date: dateKey };
     if (stock_remaining != null && !isNaN(Number(stock_remaining))) {
       updateFields.stock_remaining = Math.max(0, Number(stock_remaining));
     }

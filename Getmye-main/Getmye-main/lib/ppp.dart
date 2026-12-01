@@ -482,6 +482,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     _remainingBiryaniCount = max(0, srvStock);
                   });
                   await prefs.setInt('remaining_biryani_count', _remainingBiryaniCount);
+                  await prefs.setInt('cached_banner_stock_remaining', _remainingBiryaniCount);
+                  await prefs.setString('cached_banner_stock_date', serverDate);
                 }
               }
               if (data['total_stock'] != null) {
@@ -627,8 +629,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late PageController _shopAdPageController;
   int _currentShopAdIndex = 0;
   Timer? _shopAdTimer;
-  int _remainingBiryaniCount = 75;
-  int _totalBiryaniCount = 100;
+  static const int _dailyOfferRefreshCount = 25;
+  int _remainingBiryaniCount = _dailyOfferRefreshCount;
+  int _totalBiryaniCount = _dailyOfferRefreshCount;
   int _selectedOfferUnitPrice = 65;
   int _selectedOfferOriginalPrice = 120;
   String? _adminBannerBase64;
@@ -1106,6 +1109,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _loadRemainingBiryaniStock() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final todayKey = _todayIstDateKey();
+      final savedStockDate = prefs.getString('cached_banner_stock_date') ?? '';
+      if (savedStockDate != todayKey) {
+        // New IST day (12:00 AM+): refresh holding count back to 25
+        await prefs.setInt('remaining_biryani_count', _dailyOfferRefreshCount);
+        await prefs.setInt('cached_banner_stock_remaining', _dailyOfferRefreshCount);
+        await prefs.setString('cached_banner_stock_date', todayKey);
+        if (mounted) {
+          setState(() {
+            _remainingBiryaniCount = _dailyOfferRefreshCount;
+            _totalBiryaniCount = _dailyOfferRefreshCount;
+          });
+        }
+        return;
+      }
       final count = prefs.getInt('remaining_biryani_count');
       if (count != null && mounted) {
         setState(() {
@@ -1119,14 +1137,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _loadCachedOfferBanner() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final todayKey = _todayIstDateKey();
+      final savedStockDate = prefs.getString('cached_banner_stock_date') ?? '';
+      final bool isSameIstDay = (savedStockDate == todayKey);
+
       final base64 = prefs.getString('cached_banner_base64');
       final url = prefs.getString('cached_banner_url');
       final title = prefs.getString('cached_banner_title');
       final badge = prefs.getString('cached_banner_badge');
       final offerPrice = prefs.getInt('cached_banner_offer_price');
       final origPrice = prefs.getInt('cached_banner_orig_price');
-      final remaining = prefs.getInt('cached_banner_stock_remaining');
-      final total = prefs.getInt('cached_banner_total_stock');
+      final remaining = isSameIstDay
+          ? prefs.getInt('cached_banner_stock_remaining')
+          : _dailyOfferRefreshCount;
+      final total = isSameIstDay
+          ? prefs.getInt('cached_banner_total_stock')
+          : _dailyOfferRefreshCount;
 
       if (mounted && (base64 != null || url != null)) {
         Uint8List? decodedBytes;
@@ -1167,6 +1193,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           final origPrice = banner['original_price'] != null ? int.tryParse(banner['original_price'].toString()) : null;
           final remaining = banner['stock_remaining'] != null ? int.tryParse(banner['stock_remaining'].toString()) : null;
           final total = banner['total_stock'] != null ? int.tryParse(banner['total_stock'].toString()) : null;
+          final stockDate = (banner['stock_date'] ?? _todayIstDateKey()).toString();
 
           final bool imageBase64Changed = base64 != _adminBannerBase64;
           Uint8List? decodedBytes = _cachedAdminBannerBytes;
@@ -1227,6 +1254,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (remaining != null) {
                 await prefs.setInt('cached_banner_stock_remaining', remaining);
                 await prefs.setInt('remaining_biryani_count', remaining);
+                await prefs.setString('cached_banner_stock_date', stockDate);
               }
               if (total != null) await prefs.setInt('cached_banner_total_stock', total);
             } catch (_) {}
@@ -1610,6 +1638,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final currentIstDate = _todayIstDateKey();
       if (_lastCheckedIstDate.isNotEmpty && _lastCheckedIstDate != currentIstDate) {
         _lastCheckedIstDate = currentIstDate;
+        setState(() {
+          _remainingBiryaniCount = _dailyOfferRefreshCount;
+          _totalBiryaniCount = _dailyOfferRefreshCount;
+        });
+        SharedPreferences.getInstance().then((prefs) async {
+          await prefs.setInt('remaining_biryani_count', _dailyOfferRefreshCount);
+          await prefs.setInt('cached_banner_stock_remaining', _dailyOfferRefreshCount);
+          await prefs.setString('cached_banner_stock_date', currentIstDate);
+        });
         _checkFirstTimeOfferStatus(forceServerCheck: true);
         _loadActiveOfferBanner();
       }
@@ -6357,6 +6394,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     _remainingBiryaniCount = max(0, _remainingBiryaniCount - qty);
                   });
                   await p.setInt('remaining_biryani_count', _remainingBiryaniCount);
+                  await p.setInt('cached_banner_stock_remaining', _remainingBiryaniCount);
+                  await p.setString('cached_banner_stock_date', _todayIstDateKey());
                 }
               }
               _loadActiveOfferBanner();

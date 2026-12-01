@@ -1,5 +1,7 @@
 const OfferBanner = require('../models/OfferBanner');
 
+const DEFAULT_DAILY_OFFER_STOCK = 25;
+
 /**
  * Returns today's Indian Standard Time (IST, UTC+05:30) date key and UTC window,
  * plus seconds remaining until next 12:00 AM IST midnight.
@@ -121,6 +123,54 @@ async function hasCustomerCompletedOrderToday(OrderModel, userId, mobile) {
 }
 
 /**
+ * Returns the active OfferBanner, automatically refreshing its stock_remaining
+ * back to daily_stock_limit (default 25) when the IST date rolls over at 12:00 AM IST.
+ * Between 12:00 AM and 11:59 PM IST on the same date, the remaining stock count
+ * for that date is preserved and returned.
+ */
+async function getActiveOfferBannerForToday() {
+  const { dateKey } = getISTDayWindow();
+  const activeBanner = await OfferBanner.findOne({ is_active: true }).sort({ updated_at: -1 }).lean();
+  if (!activeBanner) {
+    return null;
+  }
+
+  if (activeBanner.stock_date === dateKey) {
+    return activeBanner;
+  }
+
+  const dailyLimit =
+    Number.isFinite(Number(activeBanner.daily_stock_limit)) && Number(activeBanner.daily_stock_limit) > 0
+      ? Number(activeBanner.daily_stock_limit)
+      : DEFAULT_DAILY_OFFER_STOCK;
+
+  // Atomic conditional update so concurrent requests at 12:00 AM IST only reset once
+  const resetBanner = await OfferBanner.findOneAndUpdate(
+    {
+      _id: activeBanner._id,
+      stock_date: { $ne: dateKey }
+    },
+    {
+      $set: {
+        stock_remaining: dailyLimit,
+        total_stock: dailyLimit,
+        daily_stock_limit: dailyLimit,
+        stock_date: dateKey
+      }
+    },
+    { returnDocument: 'after' }
+  ).lean();
+
+  if (resetBanner) {
+    console.log(`🔄 [Offer Stock] New IST day (${dateKey}). Refreshed banner ${resetBanner.banner_id} holding count to ${resetBanner.stock_remaining}`);
+    return resetBanner;
+  }
+
+  // Another concurrent request already updated stock_date to today
+  return await OfferBanner.findById(activeBanner._id).lean();
+}
+
+/**
  * Atomically decrements the active OfferBanner's stock_remaining once when a
  * welcome/daily offer order reaches 'delivered' or 'completed'.
  * Uses offer_stock_decremented on Order to guarantee idempotency across endpoints.
@@ -148,7 +198,7 @@ async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
   }
 
   const qty = Math.max(1, parseInt(claimedOrder.quantity, 10) || 1);
-  const activeBanner = await OfferBanner.findOne({ is_active: true }).sort({ updated_at: -1 });
+  const activeBanner = await getActiveOfferBannerForToday();
   if (!activeBanner) {
     return null;
   }
@@ -177,8 +227,10 @@ async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
 }
 
 module.exports = {
+  DEFAULT_DAILY_OFFER_STOCK,
   getISTDayWindow,
   isWelcomeOfferOrderDoc,
   hasCustomerCompletedOrderToday,
+  getActiveOfferBannerForToday,
   decrementOfferStockForCompletedOrder
 };
