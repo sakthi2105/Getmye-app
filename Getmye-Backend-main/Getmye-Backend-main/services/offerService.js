@@ -75,7 +75,7 @@ function buildCustomerFilter(userId, mobile) {
     }
   }
 
-  if (orList.length === 0 && cleanUserId) {
+  if (orList.length === 0 && cleanUserId && cleanUserId !== 'usr_001' && cleanUserId !== 'guest') {
     orList.push({ user_id: cleanUserId });
   }
   return orList.length > 0 ? { $or: orList } : null;
@@ -98,14 +98,18 @@ async function hasCustomerCompletedOrderToday(OrderModel, userId, mobile) {
   }
 
   const completedOrder = await OrderModel.findOne({
-    ...customerFilter,
-    status: { $in: ['delivered', 'completed'] },
-    $or: [
-      { delivered_at: { $gte: startOfDayUtc, $lte: endOfDayUtc } },
+    $and: [
+      customerFilter,
+      { status: { $in: ['delivered', 'completed'] } },
       {
-        $and: [
-          { $or: [{ delivered_at: null }, { delivered_at: { $exists: false } }] },
-          { created_at: { $gte: startOfDayUtc, $lte: endOfDayUtc } }
+        $or: [
+          { delivered_at: { $gte: startOfDayUtc, $lte: endOfDayUtc } },
+          {
+            $and: [
+              { $or: [{ delivered_at: null }, { delivered_at: { $exists: false } }] },
+              { created_at: { $gte: startOfDayUtc, $lte: endOfDayUtc } }
+            ]
+          }
         ]
       }
     ]

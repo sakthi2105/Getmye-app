@@ -299,6 +299,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isCheckingLocation = false;
   bool _showOrderForm = false;
   bool _hasClaimedFirstOffer = false;
+  bool _isOfferStatusResolved = false;
   String _lastCheckedIstDate = '';
 
   // Promotional Banner Carousel Controller & Timer (Regular User Home Page)
@@ -450,7 +451,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final mobile = prefs.getString('mobile_number') ?? prefs.getString('user_mobile') ?? '';
       final queryId = (userId.isNotEmpty && userId != 'usr_001' && userId != 'guest') ? userId : mobile;
 
-      if ((!claimed || forceServerCheck) && (queryId.isNotEmpty || mobile.isNotEmpty)) {
+      if (queryId.isNotEmpty || mobile.isNotEmpty) {
         bool serverResolved = false;
         try {
           final res = await http
@@ -466,11 +467,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final serverDate = (data['ist_date'] ?? todayKey).toString();
               _lastCheckedIstDate = serverDate;
               final bool hasCompletedToday = data['has_claimed_today'] == true;
+              debugPrint(
+                '[DailyOfferStatus] userId=$userId mobile=$mobile savedClaimDate=$savedClaimDate '
+                'serverDate=$serverDate hasClaimedToday=$hasCompletedToday completedOrderId=${data['completed_order_id']}',
+              );
               if (hasCompletedToday) {
                 claimed = true;
                 await prefs.setString('claimed_offer_ist_date', serverDate);
                 await prefs.setBool('has_claimed_first_offer', true);
-              } else if (forceServerCheck || savedClaimDate != serverDate) {
+              } else {
                 claimed = false;
                 await prefs.remove('claimed_offer_ist_date');
                 await prefs.setBool('has_claimed_first_offer', false);
@@ -517,7 +522,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 claimed = true;
                 await prefs.setString('claimed_offer_ist_date', todayKey);
                 await prefs.setBool('has_claimed_first_offer', true);
-              } else if (forceServerCheck) {
+              } else {
                 claimed = false;
                 await prefs.remove('claimed_offer_ist_date');
                 await prefs.setBool('has_claimed_first_offer', false);
@@ -529,9 +534,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _hasClaimedFirstOffer = claimed;
+          _isOfferStatusResolved = true;
         });
       }
-    } catch (_) {}
+    } catch (_) {
+      if (mounted && !_isOfferStatusResolved) {
+        setState(() {
+          _isOfferStatusResolved = true;
+        });
+      }
+    }
   }
 
   void _toggleFirstTimeOfferForTesting() async {
@@ -2687,7 +2699,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     ),
                   ))
-            : (!_hasClaimedFirstOffer
+            : (!_isOfferStatusResolved
+                ? const Center(
+                    child: CircularProgressIndicator(
+                      color: AppColors.primary,
+                    ),
+                  )
+                : (!_hasClaimedFirstOffer
                 // -----------------------------------------------------------
                 // 1. FIRST-TIME USER OFFER PAGE (Current UI)
                 // -----------------------------------------------------------
@@ -2742,7 +2760,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
-                  )),
+                  ))),
         bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
       ),
     ),

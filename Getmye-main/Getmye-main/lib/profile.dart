@@ -474,6 +474,8 @@ class _ProfilePageState extends State<ProfilePage> {
                 await prefs.remove('has_active_order');
                 await prefs.remove('active_order_partner_name');
                 await prefs.remove('active_order_customer_name');
+                await prefs.remove('claimed_offer_ist_date');
+                await prefs.remove('has_claimed_first_offer');
                 if (!mounted) return;
                 dialogNav.pop();
                 nav.pushAndRemoveUntil(
