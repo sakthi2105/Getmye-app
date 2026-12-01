@@ -93,9 +93,10 @@ router.post('/create', async (req, res) => {
 
     const orderId = await getNextSequence('order_id', 'ORD-', 4);
     const finalOtp = (cod_otp || (Math.floor(1000 + Math.random() * 9000))).toString();
-    const finalTip = (req.body.tip_amount != null && !isNaN(Number(req.body.tip_amount)) && Number(req.body.tip_amount) >= 10)
-      ? Number(req.body.tip_amount)
-      : 10;
+    const parsedTip = Number(req.body.tip_amount);
+    const finalTip = (req.body.tip_amount != null && !isNaN(parsedTip) && parsedTip >= 0)
+      ? parsedTip
+      : 0;
     const finalBudget = Number(budget) || 0;
     const finalQuantity = Math.max(1, parseInt(quantity, 10) || 1);
 
@@ -803,6 +804,7 @@ router.post('/checklist/update', async (req, res) => {
     if (Array.isArray(items)) {
       order.items = items.map(it => ({
         name: (it.name || 'Food Item').toString(),
+        hotel_name: (it.hotel_name || it.hotelName || it.hotel || '').toString().trim(),
         quantity: Math.max(1, parseInt(it.quantity) || 1),
         price: Math.max(0, parseFloat(it.price) || 0),
         is_collected: Boolean(it.is_collected ?? it.isCollected)

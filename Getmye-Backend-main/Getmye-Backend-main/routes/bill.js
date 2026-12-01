@@ -43,6 +43,7 @@ router.post('/submit', async (req, res) => {
 
     const processedItems = (items || []).map(item => ({
       name: item.name || 'Item',
+      hotel_name: (item.hotel_name || item.hotelName || item.hotel || '').toString().trim(),
       quantity: Number(item.quantity) || 1,
       price: Number(item.price) || 0,
       total: Number(item.total) !== undefined && !isNaN(Number(item.total)) && Number(item.total) > 0
@@ -76,9 +77,12 @@ router.post('/submit', async (req, res) => {
         });
       }
     }
-    const effectiveTip = (Number(tip_amount) && Number(tip_amount) >= 10)
-      ? Number(tip_amount)
-      : (existingOrder && existingOrder.tip_amount && existingOrder.tip_amount >= 10 ? existingOrder.tip_amount : 10);
+    const parsedTip = Number(tip_amount);
+    const hasValidReqTip = tip_amount !== undefined && tip_amount !== null && !isNaN(parsedTip) && parsedTip >= 0;
+    const existingTip = (existingOrder && existingOrder.tip_amount != null && !isNaN(Number(existingOrder.tip_amount)) && Number(existingOrder.tip_amount) >= 0)
+      ? Number(existingOrder.tip_amount)
+      : 0;
+    const effectiveTip = hasValidReqTip ? parsedTip : existingTip;
     const finalItemTotal = Number(item_total) || 0;
 
     // ✅ DELIVERY FEE: Auto-calculate from partner GPS (hotel) → customer location at Send Bill moment
@@ -152,6 +156,7 @@ router.post('/submit', async (req, res) => {
       bill_images: imagesList,
       items: processedItems.map(it => ({
         name: it.name,
+        hotel_name: it.hotel_name || '',
         quantity: it.quantity,
         price: it.price,
         is_collected: true
@@ -237,7 +242,10 @@ router.post('/tip', async (req, res) => {
     if (!order_id) {
       return res.status(400).json({ error: 'order_id is required' });
     }
-    const tip = Math.max(10, Number(tip_amount) || 10);
+    const parsedTip = Number(tip_amount);
+    const tip = (tip_amount !== undefined && tip_amount !== null && !isNaN(parsedTip) && parsedTip >= 0)
+      ? parsedTip
+      : 0;
     const bill = await Bill.findOne({ order_id }).sort({ created_at: -1 });
     let foodPrice = 0;
     let delFee = 0;

@@ -239,6 +239,7 @@ const OrderSchema = new mongoose.Schema({
   items: [
     {
       name: { type: String, required: true },
+      hotel_name: { type: String, default: '' },
       quantity: { type: Number, default: 1 },
       price: { type: Number, default: 0 },
       is_collected: { type: Boolean, default: false }
