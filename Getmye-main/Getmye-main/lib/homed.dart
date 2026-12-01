@@ -2940,6 +2940,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
             quantity: q,
             price: p,
             isCollected: it['isCollected'] as bool? ?? it['is_collected'] as bool? ?? false,
+            hotelName: (it['hotel_name'] ?? it['hotelName'] ?? it['hotel'] ?? '').toString().trim(),
           );
         }
         return BillItem(name: it.toString(), quantity: itemQty, price: unitPrice);

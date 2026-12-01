@@ -64,7 +64,7 @@ class _PaymentPageState extends State<PaymentPage> {
   bool isBillConfirmed = false;
   double itemTotal = 0.0;
   double deliveryEarnings = 0.0; // Delivery charges removed as requested
-  double tipAmount = 10.0;
+  double tipAmount = 0.0;
   String? uploadedBillImageUrl;
   List<String> uploadedBillImages = [];
   Timer? _pollTimer;
@@ -195,6 +195,40 @@ class _PaymentPageState extends State<PaymentPage> {
 
   double get totalAmount => itemTotal + deliveryEarnings + tipAmount;
 
+  Future<void> _updateTipAmount(double newTip) async {
+    final sanitizedTip = newTip < 0 ? 0.0 : newTip;
+    setState(() => tipAmount = sanitizedTip);
+    final prefs = await SharedPreferences.getInstance();
+    final targetOrderId = orderId.isNotEmpty
+        ? orderId
+        : (prefs.getString('active_order_id') ?? '');
+    if (targetOrderId.isNotEmpty) {
+      await prefs.setDouble('order_${targetOrderId}_tip', sanitizedTip);
+    }
+    final newTotal = itemTotal + deliveryEarnings + sanitizedTip;
+    if (targetOrderId.isEmpty) return;
+    try {
+      await http.post(
+        ApiConfig.billTip,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'order_id': targetOrderId,
+          'tip_amount': sanitizedTip,
+        }),
+      );
+      await http.post(
+        ApiConfig.orderUpdateStatus,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'order_id': targetOrderId,
+          'grand_total': newTotal,
+          'tip_amount': sanitizedTip,
+          'item_total': itemTotal,
+        }),
+      );
+    } catch (_) {}
+  }
+
 
 
   @override
@@ -238,7 +272,7 @@ class _PaymentPageState extends State<PaymentPage> {
     } else if (savedBillImg != null && savedBillImg.isNotEmpty) {
       initialImgs = [savedBillImg];
     }
-    final savedTip = effectiveCurrentId.isNotEmpty ? (prefs.getDouble('order_${effectiveCurrentId}_tip') ?? 10.0) : 10.0;
+    final savedTip = effectiveCurrentId.isNotEmpty ? (prefs.getDouble('order_${effectiveCurrentId}_tip') ?? 0.0) : 0.0;
 
     final activeStatus = prefs.getString('active_order_status');
     final isDone = activeStatus == 'delivered' || activeStatus == 'completed';
@@ -266,7 +300,7 @@ class _PaymentPageState extends State<PaymentPage> {
         isOnlinePaid = onlinePaid;
         uploadedBillImageUrl = savedBillImg ?? (initialImgs.isNotEmpty ? initialImgs.first : null);
         uploadedBillImages = initialImgs;
-        tipAmount = savedTip > 0 ? savedTip : 10.0;
+        tipAmount = savedTip >= 0 ? savedTip : 0.0;
       });
       _fetchRoadRoute();
     }
@@ -433,6 +467,7 @@ class _PaymentPageState extends State<PaymentPage> {
           if (rawChecklist is List && rawChecklist.isNotEmpty) {
             parsedChecklist = rawChecklist.map((e) => {
               'name': (e['name'] ?? 'Item').toString(),
+              'hotel': (e['hotel_name'] ?? e['hotelName'] ?? e['hotel'] ?? '').toString(),
               'quantity': (e['quantity'] as num?)?.toInt() ?? 1,
               'price': (e['price'] as num?)?.toDouble() ?? 0.0,
               'is_collected': e['is_collected'] == true,
@@ -581,17 +616,20 @@ class _PaymentPageState extends State<PaymentPage> {
         if (bill != null) {
           final List rawItems = bill['items'] ?? [];
           final double subTot = (bill['item_total'] as num?)?.toDouble() ?? 120.0;
-          final double tip = (bill['tip_amount'] as num?)?.toDouble() ?? 10.0;
-          final savedTip = prefs.getDouble('order_${currentOrderId}_tip') ?? tipAmount;
-          final effectiveTip = savedTip > 0 ? savedTip : (tip > 0 ? tip : 10.0);
+          final double tip = (bill['tip_amount'] as num?)?.toDouble() ?? 0.0;
+          final double? savedTip = prefs.getDouble('order_${currentOrderId}_tip');
+          final double effectiveTip = savedTip ?? (tip >= 0 ? tip : 0.0);
           final String shop = bill['shop_name'] ?? 'Restaurant';
           final String? billImg = bill['bill_image_url'] ?? orderBillImg ?? prefs.getString('order_${currentOrderId}_bill_image');
 
-          final parsedItems = rawItems.map((e) => {
-            'name': e['name'] ?? 'Item',
-            'hotel': shop,
-            'price': (e['price'] as num?)?.toDouble() ?? 0.0,
-            'quantity': (e['quantity'] as num?)?.toInt() ?? 1,
+          final parsedItems = rawItems.map((e) {
+            final itemHotel = (e['hotel_name'] ?? e['hotelName'] ?? e['hotel'] ?? '').toString().trim();
+            return {
+              'name': e['name'] ?? 'Item',
+              'hotel': itemHotel.isNotEmpty ? itemHotel : shop,
+              'price': (e['price'] as num?)?.toDouble() ?? 0.0,
+              'quantity': (e['quantity'] as num?)?.toInt() ?? 1,
+            };
           }).toList();
 
           List<String> billParsedImgs = [];
@@ -608,8 +646,7 @@ class _PaymentPageState extends State<PaymentPage> {
           final bool isBillPhase = (orderStatus == 'bill_sent' || orderStatus == 'in_transit' || orderStatus == 'delivered' || isBillConfirmed || isBillSent);
           final bool shouldConfirmBill = isBillPhase || (bill != null);
 
-          final bool billItemsChanged = billItems.length != parsedItems.length ||
-              (parsedItems.isNotEmpty && (billItems.isEmpty || billItems.first['name'] != parsedItems.first['name'] || billItems.first['price'] != parsedItems.first['price']));
+          final bool billItemsChanged = jsonEncode(billItems) != jsonEncode(parsedItems);
           final bool totalChanged = itemTotal != subTot || tipAmount != effectiveTip;
           final bool billImagesChanged = effectiveImgs.length != uploadedBillImages.length ||
               (effectiveImgs.isNotEmpty && uploadedBillImages.isNotEmpty && effectiveImgs.first != uploadedBillImages.first);
@@ -3012,6 +3049,7 @@ class _PaymentPageState extends State<PaymentPage> {
             final item = entry.value;
             final bool isCollected = item['is_collected'] == true;
             final String name = item['name'] ?? 'Item';
+            final String hotel = (item['hotel'] ?? item['hotel_name'] ?? '').toString().trim();
             final int qty = (item['quantity'] as num?)?.toInt() ?? 1;
             final double price = (item['price'] as num?)?.toDouble() ?? 0.0;
 
@@ -3057,6 +3095,11 @@ class _PaymentPageState extends State<PaymentPage> {
                             color: isCollected ? const Color(0xFF14532D) : AppColors.textPrimary,
                           ),
                         ),
+                        if (hotel.isNotEmpty)
+                          Text(
+                            hotel,
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primaryDark),
+                          ),
                         if (price > 0)
                           Text(
                             "₹${price.toStringAsFixed(0)} each",
@@ -3396,7 +3439,44 @@ class _PaymentPageState extends State<PaymentPage> {
                 _buildRow("Delivery Charges", "FREE (₹0)"),
                 if (tipAmount > 0) ...[
                   const SizedBox(height: 6),
-                  _buildRow("Rider Tip (Mandatory)", "₹ ${tipAmount.toStringAsFixed(0)}", isTip: true),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        "Rider Tip (Optional)",
+                        style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            "₹ ${tipAmount.toStringAsFixed(0)}",
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primaryDark,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          InkWell(
+                            onTap: () => _updateTipAmount(0.0),
+                            borderRadius: BorderRadius.circular(6),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Text(
+                                "Remove",
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.redAccent,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ],
                 const SizedBox(height: 12),
                 const Divider(height: 1),
@@ -3590,15 +3670,43 @@ class _PaymentPageState extends State<PaymentPage> {
                 const SizedBox(height: 16),
 
                 // Tip Chips
-                const Text("Rider Tip (Mandatory):", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text("Rider Tip (Optional):", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
+                    if (tipAmount > 0)
+                      InkWell(
+                        onTap: () => _updateTipAmount(0.0),
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.close_rounded, size: 14, color: Colors.redAccent),
+                              SizedBox(width: 3),
+                              Text(
+                                "Remove Tip",
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.redAccent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
-                  children: [10.0, 20.0, 30.0, 50.0].map((t) {
+                  children: [0.0, 10.0, 20.0, 30.0, 50.0].map((t) {
                     final isSelected = tipAmount == t;
                     return ChoiceChip(
-                      label: Text("₹${t.toInt()}"),
+                      label: Text(t == 0.0 ? "No Tip" : "₹${t.toInt()}"),
                       selected: isSelected,
                       selectedColor: AppColors.primaryLight,
                       backgroundColor: AppColors.background,
@@ -3610,32 +3718,9 @@ class _PaymentPageState extends State<PaymentPage> {
                       side: BorderSide(color: isSelected ? AppColors.primary : AppColors.border),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       onSelected: (val) async {
-                        // Rider tip is mandatory - cannot unselect to 0. Minimum is 10.0
-                        final newTip = val ? t : (tipAmount > 0 ? tipAmount : 10.0);
-                        setState(() => tipAmount = newTip);
-                        final prefs = await SharedPreferences.getInstance();
-                        await prefs.setDouble('order_${orderId}_tip', newTip);
-                        final newTotal = itemTotal + deliveryEarnings + newTip;
-                        try {
-                          await http.post(
-                            ApiConfig.billTip,
-                            headers: {'Content-Type': 'application/json'},
-                            body: jsonEncode({
-                              'order_id': orderId,
-                              'tip_amount': newTip,
-                            }),
-                          );
-                          await http.post(
-                            ApiConfig.orderUpdateStatus,
-                            headers: {'Content-Type': 'application/json'},
-                            body: jsonEncode({
-                              'order_id': orderId,
-                              'grand_total': newTotal,
-                              'tip_amount': newTip,
-                              'item_total': itemTotal,
-                            }),
-                          );
-                        } catch (_) {}
+                        // Rider tip is optional - selecting "No Tip" or unselecting a tip sets it to 0.0
+                        final newTip = (t == 0.0 || !val) ? 0.0 : t;
+                        await _updateTipAmount(newTip);
                       },
                     );
                   }).toList(),
@@ -3933,13 +4018,17 @@ class _PaymentPageState extends State<PaymentPage> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
-              Text(hotel, style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
-            ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
+                if (hotel.trim().isNotEmpty)
+                  Text(hotel, style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           Text("₹ ${price.toStringAsFixed(0)}", style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
         ],
       ),

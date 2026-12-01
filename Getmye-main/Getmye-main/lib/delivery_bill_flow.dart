@@ -26,12 +26,14 @@ class BillItem {
   int quantity;
   double price;
   bool isCollected;
+  String hotelName;
 
   BillItem({
     required this.name,
     required this.quantity,
     required this.price,
     this.isCollected = false,
+    this.hotelName = '',
   });
 
   double get total => quantity * price;
@@ -41,13 +43,15 @@ class BillItem {
         'quantity': quantity,
         'price': price,
         'isCollected': isCollected,
+        'hotel_name': hotelName,
       };
 
   factory BillItem.fromJson(Map<String, dynamic> json) => BillItem(
         name: json['name'] as String? ?? 'Item',
         quantity: (json['quantity'] as num?)?.toInt() ?? 1,
         price: (json['price'] as num?)?.toDouble() ?? 0.0,
-        isCollected: json['isCollected'] as bool? ?? true,
+        isCollected: json['isCollected'] as bool? ?? json['is_collected'] as bool? ?? true,
+        hotelName: (json['hotel_name'] ?? json['hotelName'] ?? json['hotel'] ?? '').toString().trim(),
       );
 }
 
@@ -358,6 +362,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                   quantity: q,
                   price: p,
                   isCollected: it['isCollected'] as bool? ?? it['is_collected'] as bool? ?? false,
+                  hotelName: (it['hotel_name'] ?? it['hotelName'] ?? it['hotel'] ?? '').toString().trim(),
                 );
               }
               return BillItem(name: it.toString(), quantity: itemQty, price: unitPrice);
@@ -1246,6 +1251,16 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   Timer? _statusCheckTimer;
   bool _isCheckingStatus = false;
   bool _isShowingCancelledDialog = false;
+  List<Map<String, String>> _hotelOptions = List<Map<String, String>>.from(_defaultHotelOptions);
+  bool _isLoadingHotels = false;
+
+  static const List<Map<String, String>> _defaultHotelOptions = [
+    {'name': 'Hotel Saravana Bhavan', 'area': 'Kumbakonam'},
+    {'name': 'Hotel A2B', 'area': 'Kumbakonam'},
+    {'name': 'Hotel Aryaas', 'area': 'Kumbakonam'},
+    {'name': 'Hotel Sri Balaji Bhavan', 'area': 'Kumbakonam'},
+    {'name': 'Hotel Rayas', 'area': 'Kumbakonam'},
+  ];
 
   @override
   void initState() {
@@ -1318,9 +1333,43 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
 
     _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) => _checkOrderCancelled());
     _checkOrderCancelled();
+    _loadHotelOptions();
     _syncChecklistToBackend();
     _loadSavedBillImage();
     _retrieveLostData();
+  }
+
+  Future<void> _loadHotelOptions({VoidCallback? onUpdated}) async {
+    if (_isLoadingHotels) return;
+    _isLoadingHotels = true;
+    try {
+      final res = await http.get(ApiConfig.preferredHotelsActive).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['success'] == true && data['hotels'] is List) {
+          final List<Map<String, String>> parsed = [];
+          final Set<String> seen = {};
+          for (final raw in (data['hotels'] as List)) {
+            if (raw is Map) {
+              final name = (raw['name'] ?? '').toString().trim();
+              final area = (raw['area'] ?? '').toString().trim();
+              if (name.isNotEmpty && seen.add(name.toLowerCase())) {
+                parsed.add({'name': name, 'area': area});
+              }
+            }
+          }
+          if (parsed.isNotEmpty && mounted) {
+            setState(() {
+              _hotelOptions = parsed;
+            });
+            onUpdated?.call();
+          }
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isLoadingHotels = false;
+    }
   }
 
   @override
@@ -1338,6 +1387,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
           'order_id': _order.orderId,
           'items': _items.map((i) => {
             'name': i.name,
+            'hotel_name': i.hotelName,
             'quantity': i.quantity,
             'price': i.price,
             'is_collected': i.isCollected,
@@ -1524,15 +1574,31 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   }
 
   void _showAddFoodDialog() {
+    const String otherHotelValue = '__OTHER_HOTEL__';
     final nameController = TextEditingController();
     final priceController = TextEditingController();
+    final customHotelController = TextEditingController();
+    String? selectedHotelOption;
     int qty = 1;
     String? dialogError;
+    bool requestedRefresh = false;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
+          if (!requestedRefresh) {
+            requestedRefresh = true;
+            _loadHotelOptions(onUpdated: () {
+              if (ctx.mounted) {
+                setDialogState(() {});
+              }
+            });
+          }
+
+          final List<Map<String, String>> hotels =
+              _hotelOptions.isNotEmpty ? _hotelOptions : _defaultHotelOptions;
+
           return Dialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
@@ -1591,7 +1657,99 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                   ),
                   const SizedBox(height: 14),
 
-                  // 2. Price Input & Quantity Counter Row
+                  // 2. Hotel Name Dropdown + "Other" Option
+                  const Text("Hotel Name *", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedHotelOption,
+                    isExpanded: true,
+                    menuMaxHeight: 300,
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.primaryDark),
+                    hint: const Text(
+                      "Choose hotel name",
+                      style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.storefront_rounded, size: 18, color: AppColors.primary),
+                      filled: true,
+                      fillColor: const Color(0xFFF8FAFC),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
+                      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
+                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary, width: 1.8)),
+                    ),
+                    items: [
+                      ...hotels.map((hotel) {
+                        final hName = hotel['name'] ?? '';
+                        final hArea = hotel['area'] ?? '';
+                        return DropdownMenuItem<String>(
+                          value: hName,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  hArea.isNotEmpty ? "$hName ($hArea)" : hName,
+                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                      const DropdownMenuItem<String>(
+                        value: otherHotelValue,
+                        child: Row(
+                          children: [
+                            Icon(Icons.edit_note_rounded, size: 18, color: AppColors.primaryDark),
+                            SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                "Other (Type Hotel Name)",
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      setDialogState(() {
+                        selectedHotelOption = val;
+                        dialogError = null;
+                        if (val != otherHotelValue) {
+                          customHotelController.clear();
+                        }
+                      });
+                    },
+                  ),
+
+                  if (selectedHotelOption == otherHotelValue) ...[
+                    const SizedBox(height: 12),
+                    const Text("Enter Other Hotel Name *", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: customHotelController,
+                      textCapitalization: TextCapitalization.words,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        hintText: "Type hotel / restaurant name",
+                        hintStyle: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                        prefixIcon: const Icon(Icons.apartment_rounded, size: 18, color: AppColors.primary),
+                        filled: true,
+                        fillColor: const Color(0xFFF8FAFC),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
+                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
+                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary, width: 1.8)),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+
+                  // 3. Price Input & Quantity Counter Row
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1704,9 +1862,20 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                           onPressed: () {
                             final name = nameController.text.trim();
                             final price = double.tryParse(priceController.text.trim()) ?? 0.0;
+                            final String hotelName = selectedHotelOption == otherHotelValue
+                                ? customHotelController.text.trim()
+                                : (selectedHotelOption ?? '').trim();
 
                             if (name.isEmpty) {
                               setDialogState(() => dialogError = "Please enter food name");
+                              return;
+                            }
+                            if (selectedHotelOption == null) {
+                              setDialogState(() => dialogError = "Please choose hotel name");
+                              return;
+                            }
+                            if (hotelName.isEmpty) {
+                              setDialogState(() => dialogError = "Please enter hotel name");
                               return;
                             }
                             if (price <= 0) {
@@ -1715,14 +1884,20 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                             }
 
                             setState(() {
-                              _items.add(BillItem(name: name, quantity: qty, price: price, isCollected: true));
+                              _items.add(BillItem(
+                                name: name,
+                                quantity: qty,
+                                price: price,
+                                isCollected: true,
+                                hotelName: hotelName,
+                              ));
                             });
                             _syncChecklistToBackend();
                             Navigator.pop(ctx);
 
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text("Added '$name' (Qty: $qty) to bill ✓"),
+                                content: Text("Added '$name' ($hotelName, Qty: $qty) to bill ✓"),
                                 backgroundColor: const Color(0xFF16A34A),
                                 duration: const Duration(seconds: 2),
                               ),
@@ -1771,6 +1946,14 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
 
     try {
       final currentPartnerId = prefs.getString('active_order_partner_id') ?? prefs.getString('d_id') ?? prefs.getString('partner_id') ?? 'DP001';
+      final distinctHotels = _items
+          .map((i) => i.hotelName.trim())
+          .where((h) => h.isNotEmpty)
+          .toSet()
+          .toList();
+      final resolvedShopName = distinctHotels.isNotEmpty
+          ? distinctHotels.join(', ')
+          : (_order.restaurantName.isNotEmpty ? _order.restaurantName : 'Restaurant');
       await http.post(
         ApiConfig.billSubmit,
         headers: {'Content-Type': 'application/json'},
@@ -1778,9 +1961,10 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
           'order_id': _order.orderId,
           'partner_id': currentPartnerId,
           'user_id': 'usr_001',
-          'shop_name': _order.restaurantName.isNotEmpty ? _order.restaurantName : 'Restaurant',
+          'shop_name': resolvedShopName,
           'items': _items.map((i) => {
             'name': i.name,
+            'hotel_name': i.hotelName,
             'quantity': i.quantity,
             'price': i.price,
             'total': i.total,
@@ -2012,9 +2196,31 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                   return CheckboxListTile(
                     activeColor: AppColors.primaryDark,
                     title: Text(item.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                    subtitle: Text(
-                      "${item.quantity} × ₹${item.price.toStringAsFixed(0)}",
-                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          "${item.quantity} × ₹${item.price.toStringAsFixed(0)}",
+                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                        ),
+                        if (item.hotelName.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              const Icon(Icons.storefront_rounded, size: 13, color: AppColors.primaryDark),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  item.hotelName,
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primaryDark),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
                     ),
                     value: item.isCollected,
                     onChanged: (val) {
@@ -2256,6 +2462,22 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                               children: [
                                 Text(item.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
                                 Text("Qty: ${item.quantity} × ₹${item.price.toStringAsFixed(0)}", style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                                if (item.hotelName.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    children: [
+                                      const Icon(Icons.storefront_rounded, size: 13, color: AppColors.primaryDark),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: Text(
+                                          item.hotelName,
+                                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primaryDark),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ],
                             ),
                           ),
@@ -2267,6 +2489,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                               setState(() {
                                 _items.removeAt(index);
                               });
+                              _syncChecklistToBackend();
                             },
                           ),
                         ],
@@ -4541,9 +4764,19 @@ class _CustomerBillViewPageState extends State<CustomerBillViewPage> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Expanded(
-                              child: Text(
-                                "${item.quantity}× ${item.name}",
-                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    "${item.quantity}× ${item.name}",
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                                  ),
+                                  if (item.hotelName.isNotEmpty)
+                                    Text(
+                                      item.hotelName,
+                                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                                    ),
+                                ],
                               ),
                             ),
                             Text(
