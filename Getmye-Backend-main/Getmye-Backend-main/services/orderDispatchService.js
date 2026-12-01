@@ -126,7 +126,7 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
           }
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     if (!deliveryPersons || deliveryPersons.length === 0) {
       return [];
@@ -188,12 +188,23 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
       }
     }
 
-    // 3. Fetch live locations — only online partners
-    // ✅ FIX 1: Filter at DB level (is_online: true) instead of fetching ALL documents.
+    // 3. Fetch live locations — online partners + explicit offline guard
+    // ✅ FIX 1: Filter at DB level (is_online: true) and separately track is_online: false.
     // ✅ FIX 2: GPS freshness window reduced from 25 min → 5 min.
-    const liveLocations = await LiveLocation.find({
-      is_online: true  // was find({}) — now only fetches online partners
-    }).lean();
+    const [liveLocations, offlineLiveLocs] = await Promise.all([
+      LiveLocation.find({ is_online: true }).lean(),
+      LiveLocation.find({ is_online: false }).select('partner_id').lean()
+    ]);
+
+    const offlinePartnerIds = new Set();
+    for (const offLoc of offlineLiveLocs) {
+      if (offLoc.partner_id) {
+        offlinePartnerIds.add(offLoc.partner_id.toString().trim().toLowerCase());
+        const canon = toCanonicalId(offLoc.partner_id);
+        if (canon) offlinePartnerIds.add(canon);
+      }
+    }
+
     const liveLocMap = new Map();
     for (const loc of liveLocations) {
       if (loc.partner_id) {
@@ -230,7 +241,10 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
       }
 
       // 🛑 LOCATION & ONLINE CHECK:
-      // If partner is explicitly offline in LiveLocation, skip
+      // If partner is explicitly offline in LiveLocation, skip even if DeliveryPerson.dp_status is stale
+      if (offlinePartnerIds.has(dpIdLower) || (canonId && offlinePartnerIds.has(canonId))) {
+        continue;
+      }
       const loc = liveLocMap.get(dpIdLower) || (canonId ? liveLocMap.get(canonId) : null);
       if (loc && loc.is_online === false) {
         continue;
@@ -322,9 +336,8 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
 
 /**
  * Assigns or reassigns an order to the next closest available delivery partner.
- * Sets a 2-minute (120 seconds) acceptance window.
+ * Sets a 25-second acceptance window per partner.
  * Strictly assigns to ONE partner at a time.
- * If all partners decline or time out, loops back from the beginning.
  */
 async function assignNextClosestPartner(orderDoc, originLat, originLng) {
   if (!orderDoc) return null;
@@ -361,57 +374,10 @@ async function assignNextClosestPartner(orderDoc, originLat, originLng) {
     ringsToUse
   );
 
-  // If no candidates found with exclusions, handle looping!
-  if (candidates.length === 0) {
-    // 1. Try looping back to partners who only timed out (giving them another chance)
-    if ((orderDoc.timed_out_partners || []).length > 0) {
-      console.log(`🔄 [Order Dispatch] Order ${orderDoc.order_id}: Resetting timed-out partners to continue dispatch loop...`);
-      orderDoc.timed_out_partners = [];
-      candidates = await findAvailablePartners(
-        refLat,
-        refLng,
-        orderDoc.declined_partners || [],
-        orderDoc.order_id,
-        ringsToUse
-      );
-    }
-
-    // 2. If still no candidates and all available partners declined, restart loop from nearest partner!
-    if (candidates.length === 0 && (orderDoc.declined_partners || []).length > 0) {
-      console.log(`🔄 [Order Dispatch] Order ${orderDoc.order_id}: All available partners declined. Looping back to nearest partner!`);
-      orderDoc.declined_partners = [];
-      orderDoc.timed_out_partners = [];
-      candidates = await findAvailablePartners(
-        refLat,
-        refLng,
-        [],
-        orderDoc.order_id,
-        ringsToUse
-      );
-    }
-
-    // 3. Ultimate fallback: If proximity filtering returned 0 but online delivery persons exist in Kumbakonam,
-    // dispatch to any online delivery partner so the order is never dropped!
-    if (candidates.length === 0) {
-      const anyOnlinePartner = await DeliveryPerson.findOne({
-        dp_status: { $regex: /^online$/i }
-      }).select('DP_id name mobile_number').lean();
-
-      if (anyOnlinePartner) {
-        console.log(`📍 [Order Dispatch] Order ${orderDoc.order_id}: Using online partner fallback -> ${anyOnlinePartner.DP_id}`);
-        candidates.push({
-          partner_id: anyOnlinePartner.DP_id,
-          name: anyOnlinePartner.name || 'Delivery Partner',
-          phone: anyOnlinePartner.mobile_number || '',
-          latitude: isWelcomeOffer ? MAHAMAHAM_KULAM_CENTER.latitude : KUMBAKONAM_GEOFENCE.center.latitude,
-          longitude: isWelcomeOffer ? MAHAMAHAM_KULAM_CENTER.longitude : KUMBAKONAM_GEOFENCE.center.longitude,
-          distance_km: 1.0
-        });
-      }
-    }
-  }
-
-  const timeoutSeconds = orderDoc.assignment_timeout_seconds || 120;
+  // If no candidates found with exclusions:
+  // All online/eligible delivery partners have already been offered this order (single/all declined or timed out),
+  // or zero partners are online/free right now. Never loop back or force-assign to busy/declined partners.
+  const timeoutSeconds = orderDoc.assignment_timeout_seconds || 25;
   const now = new Date();
 
   if (candidates.length > 0) {
@@ -431,10 +397,10 @@ async function assignNextClosestPartner(orderDoc, originLat, originLng) {
       status: 'offered'
     });
 
-    console.log(`📍 [Order Dispatch] Order ${orderDoc.order_id} routed to closest partner: ${nextPartner.partner_id} (${nextPartner.distance_km} km away). 2-minute timer expires at ${orderDoc.assignment_expires_at.toISOString()}`);
+    console.log(`📍 [Order Dispatch] Order ${orderDoc.order_id} routed to closest partner: ${nextPartner.partner_id} (${nextPartner.distance_km} km away). ${timeoutSeconds}s timer expires at ${orderDoc.assignment_expires_at.toISOString()}`);
     return nextPartner;
   } else {
-    console.log(`⚠️ [Order Dispatch] Order ${orderDoc.order_id}: No available partners registered or online right now.`);
+    console.log(`⚠️ [Order Dispatch] Order ${orderDoc.order_id}: No available partners registered or online right now (or full cycle of candidates completed).`);
     orderDoc.current_assigned_partner_id = null;
     orderDoc.assignment_expires_at = null;
     return null;
@@ -445,7 +411,7 @@ let isReassigningExpired = false;
 
 /**
  * Check all pending orders and automatically reassign any order where the
- * currently assigned partner failed to accept within 2 minutes.
+ * currently assigned partner failed to accept within their timeout window.
  */
 async function checkAndReassignExpiredOrders() {
   if (isReassigningExpired) return 0;
@@ -467,7 +433,7 @@ async function checkAndReassignExpiredOrders() {
       try {
         const timedOutPartnerId = order.current_assigned_partner_id;
         if (timedOutPartnerId) {
-          console.log(`⏰ [Order Dispatch] Order ${order.order_id} offer to partner ${timedOutPartnerId} timed out (> 2 minutes without accept). Reassigning to next closest partner...`);
+          console.log(`⏰ [Order Dispatch] Order ${order.order_id} offer to partner ${timedOutPartnerId} timed out without accept. Reassigning to next closest partner...`);
 
           // Record timeout in timed_out_partners and assignment_history
           if (!order.timed_out_partners) order.timed_out_partners = [];
@@ -488,15 +454,60 @@ async function checkAndReassignExpiredOrders() {
           console.log(`⏳ [Order Dispatch] Order ${order.order_id} has no assigned partner. Attempting to route to nearest available partner...`);
         }
 
-        // Reassign to next closest partner
-        // If welcome offer, reassign relative to Mahamaham Kulam Center!
+        // Reassign to next closest partner (welcome offer uses Mahamaham Kulam center)
         const isOffer = order.is_welcome_offer === true ||
           order.order_type === 'welcome_offer' ||
           (order.item_name && /welcome\s*offer|crushing\s*offer/i.test(order.item_name));
         const reassignLat = isOffer ? MAHAMAHAM_KULAM_CENTER.latitude : order.customer_latitude;
         const reassignLng = isOffer ? MAHAMAHAM_KULAM_CENTER.longitude : order.customer_longitude;
 
-        await assignNextClosestPartner(order, reassignLat, reassignLng);
+        const nextPartner = await assignNextClosestPartner(order, reassignLat, reassignLng);
+        if (!nextPartner) {
+          // Full cycle ended or no partners available!
+          const stats = await getPartnerAvailabilityStats();
+          const hadAttempts = (order.declined_partners && order.declined_partners.length > 0) ||
+                              (order.timed_out_partners && order.timed_out_partners.length > 0);
+          const elapsedSec = (now.getTime() - new Date(order.created_at || now).getTime()) / 1000;
+
+          if (stats.zero_online || stats.all_busy || hadAttempts || elapsedSec >= 15) {
+            const cancelReasonCode = stats.zero_online
+              ? 'zero_online'
+              : (stats.all_busy ? 'all_busy' : 'no_partner_available');
+            console.log(`🛑 [Order Dispatch] Order ${order.order_id}: No available partners (${cancelReasonCode}). Auto-cancelling...`);
+            order.status = 'cancelled';
+            order.cancel_reason = cancelReasonCode;
+            order.current_assigned_partner_id = null;
+            order.assignment_expires_at = null;
+            order.cancelled_at = now;
+            order.cancelled_by = 'system_no_partner';
+
+            // Auto-register waiting customer so they get notified when partner is available
+            try {
+              await WaitingCustomer.findOneAndUpdate(
+                {
+                  $or: [
+                    ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                    ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                  ],
+                  notified: false
+                },
+                {
+                  user_id: order.user_id || '',
+                  customer_name: order.customer_name || 'Customer',
+                  customer_phone: order.customer_phone || '',
+                  reason: cancelReasonCode,
+                  order_id: order.order_id,
+                  requested_at: new Date(),
+                  notified: false
+                },
+                { upsert: true, new: true, setDefaultsOnInsert: true }
+              );
+              console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order.order_id}`);
+            } catch (wErr) {
+              console.warn(`Error auto-registering waiting customer for order ${order.order_id}:`, wErr.message);
+            }
+          }
+        }
         await order.save();
         reassignedCount++;
       } catch (orderSaveErr) {
@@ -522,16 +533,31 @@ async function getPartnerAvailabilityStats() {
       dp_status: { $regex: /^online$/i }
     }).select('DP_id mobile_number').lean();
 
+    // Check LiveLocation to exclude partners explicitly offline
+    const offlineLiveLocs = await LiveLocation.find({ is_online: false }).select('partner_id').lean();
+    const offlinePartners = new Set();
+    for (const loc of offlineLiveLocs) {
+      if (loc.partner_id) {
+        offlinePartners.add(loc.partner_id.toString().trim().toLowerCase());
+        const canon = toCanonicalId(loc.partner_id);
+        if (canon) offlinePartners.add(canon);
+      }
+    }
+
     const onlineLiveLocs = await LiveLocation.find({ is_online: true }).select('partner_id').lean();
     const onlinePartnersMap = new Map();
 
     for (const dp of onlineDPs) {
+      const idLower = dp.DP_id.toString().trim().toLowerCase();
       const canon = toCanonicalId(dp.DP_id);
-      if (canon) onlinePartnersMap.set(canon, dp);
+      if (!offlinePartners.has(idLower) && (!canon || !offlinePartners.has(canon))) {
+        onlinePartnersMap.set(canon || idLower, dp);
+      }
     }
     for (const loc of onlineLiveLocs) {
+      const idLower = loc.partner_id.toString().trim().toLowerCase();
       const canon = toCanonicalId(loc.partner_id);
-      if (canon && !onlinePartnersMap.has(canon)) {
+      if (canon && !onlinePartnersMap.has(canon) && !offlinePartners.has(idLower)) {
         onlinePartnersMap.set(canon, { DP_id: loc.partner_id });
       }
     }
@@ -629,7 +655,7 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
  * @returns {number} Delivery fee in rupees (rounded to nearest rupee)
  */
 function calculateDeliveryFee(distanceKm) {
-  const BASE_FARE_RS   = 20;   // ₹20 flat for first 1 km
+  const BASE_FARE_RS = 20;   // ₹20 flat for first 1 km
   const BASE_DISTANCE_KM = 1;  // First 1 km covered by base fare
   const PER_KM_RATE_RS = 8;    // ₹8 per km after first km
 

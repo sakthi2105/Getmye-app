@@ -313,7 +313,7 @@ async function enrichOrderWithPartner(orderObj, req) {
           { DP_id: new RegExp(`^dp_?0*${numPart}$`, 'i') }
         ]
       }).select('DP_id name mobile_number').lean();
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // If not matched, try LiveLocation
@@ -331,7 +331,7 @@ async function enrichOrderWithPartner(orderObj, req) {
           ]
         }).select('DP_id name mobile_number').lean();
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   if (dp) {
@@ -445,7 +445,7 @@ router.post('/accept', async (req, res) => {
     });
     if (existing && existing.status === 'cancelled') {
       const isSystemTimeout = existing.cancelled_by === 'system_no_rider' ||
-          (existing.cancel_reason && existing.cancel_reason.includes('busy with ongoing deliveries'));
+        (existing.cancel_reason && existing.cancel_reason.includes('busy with ongoing deliveries'));
       const isWithinGrace = existing.cancelled_at && (Date.now() - new Date(existing.cancelled_at).getTime() < 180000); // 3 minutes grace
 
       if (isSystemTimeout && isWithinGrace) {
@@ -542,7 +542,7 @@ router.post('/accept', async (req, res) => {
         { partner_id: resolvedPartnerId },
         { status: 'delivering', order_id: order.order_id }
       );
-    } catch (_) {}
+    } catch (_) { }
 
     // Save notification in DB for customer
     try {
@@ -648,7 +648,7 @@ router.post('/price-range/respond', async (req, res) => {
             { partner_id: currentPartnerId },
             { status: 'idle', order_id: null }
           );
-        } catch (_) {}
+        } catch (_) { }
       }
 
       order.partner_id = null;
@@ -688,7 +688,7 @@ router.post('/price-range/respond', async (req, res) => {
             { partner_id: currentPartnerId },
             { status: 'idle', order_id: null }
           );
-        } catch (_) {}
+        } catch (_) { }
       }
 
       order.status = 'cancelled';
@@ -752,7 +752,7 @@ router.post('/price-range/respond', async (req, res) => {
               order.delivery_fee = fee;
               order.delivery_fee_distance_km = distanceKm;
               order.delivery_fee_locked_at = new Date();
-              order.partner_hotel_latitude  = pLat;
+              order.partner_hotel_latitude = pLat;
               order.partner_hotel_longitude = pLng;
               order.grand_total = (order.item_total || 0) + (order.tip_amount || 0) + fee;
 
@@ -863,7 +863,7 @@ router.post('/decline', async (req, res) => {
       if (dpDoc && dpDoc.DP_id && !isPartnerInList(dpDoc.DP_id, order.declined_partners)) {
         order.declined_partners.push(dpDoc.DP_id);
       }
-    } catch (_) {}
+    } catch (_) { }
     order.declined_by = pId;
     order.decline_reason = decline_reason || 'Partner declined';
 
@@ -881,13 +881,56 @@ router.post('/decline', async (req, res) => {
 
     // Immediately route and reassign to the next closest available partner to CUSTOMER LOCATION
     const nextPartner = await assignNextClosestPartner(order, order.customer_latitude, order.customer_longitude);
+    if (!nextPartner) {
+      let cancelReasonCode = 'no_partner_available';
+      try {
+        const stats = await getPartnerAvailabilityStats();
+        if (stats.zero_online) cancelReasonCode = 'zero_online';
+        else if (stats.all_busy) cancelReasonCode = 'all_busy';
+      } catch (_) {}
+
+      console.log(`🛑 [Order Dispatch] Order ${order_id}: All available partners declined (${cancelReasonCode}). Auto-cancelling...`);
+      order.status = 'cancelled';
+      order.cancel_reason = cancelReasonCode;
+      order.current_assigned_partner_id = null;
+      order.assignment_expires_at = null;
+      order.cancelled_at = new Date();
+      order.cancelled_by = 'system_no_partner';
+
+      // Auto-register waiting customer so customer is notified when a partner comes online
+      try {
+        const WaitingCustomer = require('../models/WaitingCustomer');
+        await WaitingCustomer.findOneAndUpdate(
+          {
+            $or: [
+              ...(order.user_id ? [{ user_id: order.user_id }] : []),
+              ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+            ],
+            notified: false
+          },
+          {
+            user_id: order.user_id || '',
+            customer_name: order.customer_name || 'Customer',
+            customer_phone: order.customer_phone || '',
+            reason: cancelReasonCode,
+            order_id: order.order_id,
+            requested_at: new Date(),
+            notified: false
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
+      } catch (wErr) {
+        console.warn(`Error auto-registering waiting customer on decline for order ${order_id}:`, wErr.message);
+      }
+    }
     await order.save();
 
-    console.log(`🚴 Order ${order_id} declined by ${pId}. Automatically reassigned to next closest partner to customer: ${nextPartner ? nextPartner.partner_id : 'None available'}`);
+    console.log(`🚴 Order ${order_id} declined by ${pId}. Next assignment: ${nextPartner ? nextPartner.partner_id : 'No partners available (order cancelled)'}`);
 
     res.json({
       success: true,
-      message: 'Order declined successfully and routed to next closest partner',
+      message: nextPartner ? 'Order declined successfully and routed to next closest partner' : 'All available delivery partners declined. No delivery partners available right now.',
       reassigned_to: nextPartner ? nextPartner.partner_id : null,
       order
     });
@@ -919,7 +962,7 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
           { partner_id: partnerId },
           { status: 'purchasing', order_id: queuedOrder.order_id }
         );
-      } catch (_) {}
+      } catch (_) { }
 
       // Notification for Customer 2: live tracking is now active
       try {
@@ -1090,7 +1133,7 @@ router.post('/verify-delivery-otp', async (req, res) => {
           );
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // Create notifications for BOTH customer and delivery partner in DB
     try {
@@ -1124,7 +1167,7 @@ router.post('/verify-delivery-otp', async (req, res) => {
     // Notify any waiting customers who couldn't get a delivery partner earlier
     try {
       notifyWaitingCustomersThatPartnerIsAvailable().catch(e => console.warn('Notification trigger warn:', e.message));
-    } catch (_) {}
+    } catch (_) { }
 
     res.json({ success: true, message: 'OTP verified successfully! Order delivered.', order });
   } catch (err) {
@@ -1249,7 +1292,7 @@ router.post('/cancel', async (req, res) => {
       return res.status(400).json({ error: 'Order is already delivered and cannot be cancelled.' });
     }
     if (existing.status === 'cancelled') {
-      return res.status(400).json({ error: 'Order is already cancelled.' });
+      return res.json({ success: true, message: 'Order is already cancelled', order: existing });
     }
 
     // Backend validation: Delivery partner can ONLY cancel after waiting required minutes at customer location
@@ -1282,25 +1325,24 @@ router.post('/cancel', async (req, res) => {
     existing.cancel_reason = cancel_reason || defaultReason;
     existing.cancelled_by = cancelled_by || 'customer';
     existing.cancelled_at = new Date();
+    if (cancelled_by === 'system_no_partner') {
+      existing.current_assigned_partner_id = null;
+      existing.assignment_expires_at = null;
+    }
     await existing.save();
 
     console.log(`❌ Order ${order_id} cancelled by ${cancelled_by || 'customer'}: ${cancel_reason || defaultReason}`);
 
     // Free the delivery partner or activate their next queued order
     try {
-      const partnerIdToFree = existing.partner_id || existing.current_assigned_partner_id;
+      const partnerIdToFree = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
       if (partnerIdToFree) {
         const activatedNext = await activateNextQueuedOrder(partnerIdToFree, existing.order_id);
         if (!activatedNext) {
           const LiveLocation = require('../models/LiveLocation');
           await LiveLocation.updateMany(
-            { partner_id: partnerIdToFree },
-            { status: 'idle', order_id: null, is_online: true }
-          );
-          const DeliveryPerson = require('../models/DeliveryPerson');
-          await DeliveryPerson.findOneAndUpdate(
-            { DP_id: partnerIdToFree },
-            { dp_status: 'online' }
+            { partner_id: partnerIdToFree, is_online: true },
+            { status: 'idle', order_id: null }
           );
         }
       }
@@ -1415,7 +1457,7 @@ const handleGetOrder = async (req, res) => {
     let partnerStats = null;
     try {
       partnerStats = await getPartnerAvailabilityStats();
-    } catch (_) {}
+    } catch (_) { }
     res.json({ success: true, order: enrichedOrder, partner_stats: partnerStats });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch order' });

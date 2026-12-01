@@ -156,26 +156,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           await p.remove('active_order_partner_phone');
           await p.remove('active_order_partner_id');
 
-          if (mounted) {
-            setState(() {
-              isSearchingRider = false;
-              hasRiderAccepted = false;
-              showDeliveryDetails = false;
-              showCancelButtonContainer = false;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text("Order stopped and cancelled."),
-                backgroundColor: Color(0xFFDC2626),
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-          }
-        },
-        onDeclined: () {
-          _isShowingPriceRangeDialog = false;
-        },
-      ),
+              if (mounted) {
+                setState(() {
+                  isSearchingRider = false;
+                  hasRiderAccepted = false;
+                  showDeliveryDetails = false;
+                  showCancelButtonContainer = false;
+                });
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text("Order stopped and cancelled."),
+                    backgroundColor: Color(0xFFDC2626),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
+            },
+            onDeclined: () {
+              _isShowingPriceRangeDialog = false;
+            },
+          ),
     ).then((_) {
       _isShowingPriceRangeDialog = false;
     });
@@ -207,9 +207,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return "$km km away • ~$mins mins";
     }
   }
+
   Timer? _searchRiderTimer;
   Timer? _riderTrackingTimer;
   Timer? _inOrderChatTimer;
+  Timer? _customerNotificationTimer;
+  bool _isCheckingCustomerNotifs = false;
   bool _isPollingRider = false;
   bool _isFetchingChat = false;
   bool _isFetchingRiderLoc = false;
@@ -217,7 +220,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   GoogleMapController? _trackingMapController;
   LatLng _customerLocation = const LatLng(10.9601, 79.3845);
   LatLng _riderLocation = const LatLng(10.9620, 79.3860);
-
 
   bool _isLocationInKumbakonam(double lat, double lng) {
     return true;
@@ -227,66 +229,80 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        backgroundColor: Colors.white,
-        contentPadding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEF4444).withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.location_off_rounded, color: Color(0xFFEF4444), size: 28),
+      builder:
+          (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
             ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Text(
-                "Service Area Alert",
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
+            backgroundColor: Colors.white,
+            contentPadding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEF4444).withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.location_off_rounded,
+                    color: Color(0xFFEF4444),
+                    size: 28,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text(
+                    "Service Area Alert",
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: const Text(
+              "Sorry, our service is currently unavailable in your location.",
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.5,
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            actions: [
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    elevation: 0,
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text(
+                    "Got it",
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-        content: const Text(
-          "Sorry, our service is currently unavailable in your location.",
-          style: TextStyle(
-            fontSize: 14,
-            height: 1.5,
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w500,
+            ],
           ),
-        ),
-        actions: [
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                elevation: 0,
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text("Got it", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _itemController = TextEditingController();
   final TextEditingController _budgetController = TextEditingController();
-  final TextEditingController _quantityController = TextEditingController(text: '1');
+  final TextEditingController _quantityController = TextEditingController(
+    text: '1',
+  );
   final TextEditingController _chatMsgController = TextEditingController();
   final TextEditingController _customLocationTextController = TextEditingController();
   final TextEditingController _deliveryLocationController = TextEditingController();
@@ -655,13 +671,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _allBusyHitCount = 0;
 
   // 🕒 App Operational Schedule States (Online/Offline Window)
-  bool _isStoreOnline = true; // Default true so it doesn't flash closed while checking
+  bool _isStoreOnline =
+      true; // Default true so it doesn't flash closed while checking
   String _scheduleStartTime = "12:30";
   String _scheduleEndTime = "12:45";
   int _secondsUntilOpen = 0;
   int _secondsUntilClose = 0;
   String _offlineTitle = "Orders Opening Soon";
-  String _offlineMessage = "We are accepting today's orders strictly during our scheduled slot. Please check back when the timer reaches zero!";
+  String _offlineMessage =
+      "We are accepting today's orders strictly during our scheduled slot. Please check back when the timer reaches zero!";
   Timer? _storeCountdownTimer;
   bool _hasAutoShownClosedPopup = false;
   bool _isClosedPopupOpen = false;
@@ -757,6 +775,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _checkAppScheduleStatus();
     _startStoreCountdownTimer();
     _startShopAdAutoSlide();
+    _startCustomerNotificationPolling();
     _startRegularBannerAutoSlide();
     _checkFirstTimeOfferStatus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -775,6 +794,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadPreferredHotels();
       _loadUnreadNotificationCount();
       _checkAppScheduleStatus();
+      _checkCustomerNotifications();
       _checkFirstTimeOfferStatus();
     }
   }
@@ -789,7 +809,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) {
           await _showTurnOnGPSDialog(
             title: "Turn On GPS Location",
-            message: "Please turn ON your device location (GPS) to accurately detect your delivery address and locate delivery partners.",
+            message:
+                "Please turn ON your device location (GPS) to accurately detect your delivery address and locate delivery partners.",
             isPermissionSettings: false,
           );
         }
@@ -805,18 +826,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) {
           await _showTurnOnGPSDialog(
             title: "Location Permission Required",
-            message: "Location permission is disabled for Getmye. Please enable it in device settings to accurately detect your delivery address.",
+            message:
+                "Location permission is disabled for Getmye. Please enable it in device settings to accurately detect your delivery address.",
             isPermissionSettings: true,
           );
         }
         return;
       }
 
-      if (permission == LocationPermission.whileInUse || permission == LocationPermission.always) {
+      if (permission == LocationPermission.whileInUse ||
+          permission == LocationPermission.always) {
         // Location is enabled & permission granted: get live location
         final prefs = await SharedPreferences.getInstance();
         final savedShort = prefs.getString('customer_address_short');
-        final bool hasAddress = savedShort != null &&
+        final bool hasAddress =
+            savedShort != null &&
             savedShort.isNotEmpty &&
             savedShort != 'Detecting...' &&
             savedShort != 'Current Location' &&
@@ -843,58 +867,88 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEFF6FF),
-                  borderRadius: BorderRadius.circular(10),
+        builder:
+            (ctx) => AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              title: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.location_on_rounded,
+                      color: Color(0xFF2563EB),
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Text(
+                message,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.textSecondary,
+                  height: 1.4,
                 ),
-                child: const Icon(Icons.location_on_rounded, color: Color(0xFF2563EB), size: 24),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.textPrimary),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text(
+                    "Later",
+                    style: TextStyle(color: AppColors.textMuted),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          content: Text(
-            message,
-            style: const TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.4),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text("Later", style: TextStyle(color: AppColors.textMuted)),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF2563EB),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                  ),
+                  icon: const Icon(
+                    Icons.settings_rounded,
+                    color: Colors.white,
+                    size: 16,
+                  ),
+                  label: Text(
+                    isPermissionSettings ? "Open Settings" : "Turn On GPS",
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    if (isPermissionSettings) {
+                      await Geolocator.openAppSettings();
+                    } else {
+                      await Geolocator.openLocationSettings();
+                    }
+                  },
+                ),
+              ],
             ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2563EB),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              ),
-              icon: const Icon(Icons.settings_rounded, color: Colors.white, size: 16),
-              label: Text(
-                isPermissionSettings ? "Open Settings" : "Turn On GPS",
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-              onPressed: () async {
-                Navigator.pop(ctx);
-                if (isPermissionSettings) {
-                  await Geolocator.openAppSettings();
-                } else {
-                  await Geolocator.openLocationSettings();
-                }
-              },
-            ),
-          ],
-        ),
       );
     } finally {
       _isLocationDialogShowing = false;
@@ -924,29 +978,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final lng = prefs.getDouble('customer_longitude');
 
     // Clean any old stale 'Matthi' or 'Live GPS' string
-    if (shortA != null && (shortA.toLowerCase().contains('matthi') || shortA.toLowerCase().contains('mathi'))) {
+    if (shortA != null &&
+        (shortA.toLowerCase().contains('matthi') ||
+            shortA.toLowerCase().contains('mathi'))) {
       await prefs.remove('customer_address_short');
       shortA = null;
     }
-    if (fullA != null && (fullA.toLowerCase().contains('matthi') || fullA.toLowerCase().contains('mathi') || fullA.toLowerCase().contains('live gps'))) {
+    if (fullA != null &&
+        (fullA.toLowerCase().contains('matthi') ||
+            fullA.toLowerCase().contains('mathi') ||
+            fullA.toLowerCase().contains('live gps'))) {
       await prefs.remove('customer_address_full');
       await prefs.remove('active_order_customer_address');
       fullA = null;
     }
 
     // 🛑 Sanitize conflated 'Nageswaran' + 'Annalagraharam' OSM tag artifact
-    if (shortA != null && shortA.toLowerCase().contains('nageswaran') && shortA.toLowerCase().contains('annalagraharam')) {
+    if (shortA != null &&
+        shortA.toLowerCase().contains('nageswaran') &&
+        shortA.toLowerCase().contains('annalagraharam')) {
       shortA = 'Nageswaran South Street';
       await prefs.setString('customer_address_short', shortA);
     }
-    if (fullA != null && fullA.toLowerCase().contains('nageswaran') && fullA.toLowerCase().contains('annalagraharam')) {
+    if (fullA != null &&
+        fullA.toLowerCase().contains('nageswaran') &&
+        fullA.toLowerCase().contains('annalagraharam')) {
       fullA = 'Nageswaran South Street, Kumbakonam - 612001';
       await prefs.setString('customer_address_full', fullA);
       await prefs.setString('active_order_customer_address', fullA);
     }
 
     final String validShort = shortA ?? '';
-    final String validFull = (fullA != null && fullA.isNotEmpty) ? fullA : validShort;
+    final String validFull =
+        (fullA != null && fullA.isNotEmpty) ? fullA : validShort;
     if (validShort.isNotEmpty) {
       setState(() {
         _currentAddressShort = validShort;
@@ -962,8 +1026,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
     }
 
-
-
     // ⚡ Verify active order directly with backend server for this customer
     final userId = prefs.getString('user_id');
     final custPhone = prefs.getString('mobile_number');
@@ -974,9 +1036,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     if (queryId != null && queryId.isNotEmpty) {
       try {
-        final activeRes = await http.get(
-          ApiConfig.orderActive(queryId),
-        ).timeout(const Duration(seconds: 3));
+        final activeRes = await http
+            .get(ApiConfig.orderActive(queryId))
+            .timeout(const Duration(seconds: 3));
 
         if (activeRes.statusCode == 200) {
           final activeData = jsonDecode(activeRes.body);
@@ -996,30 +1058,51 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final bool isAccepted = (status != 'pending');
       final pId = (activeOrderObj['partner_id'] ?? '').toString();
       final rawPName = (activeOrderObj['partner_name'] ?? '').toString();
-      final pName = (rawPName.isNotEmpty && rawPName != 'Delivery Partner') ? rawPName : 'Delivery Partner';
+      final pName =
+          (rawPName.isNotEmpty && rawPName != 'Delivery Partner')
+              ? rawPName
+              : 'Delivery Partner';
       final pPhone = (activeOrderObj['partner_phone'] ?? '').toString();
-      final pPic = activeOrderObj['partner_photo_url'] ?? activeOrderObj['partner_profile_picture'] ?? (pId.isNotEmpty ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId' : null);
+      final pPic =
+          activeOrderObj['partner_photo_url'] ??
+          activeOrderObj['partner_profile_picture'] ??
+          (pId.isNotEmpty
+              ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId'
+              : null);
       final pOtp = (activeOrderObj['cod_otp'] ?? '').toString();
 
       await prefs.setBool('has_active_order', true);
       await prefs.setString('active_order_id', curOrderId);
       await prefs.setString('active_order_status', status);
       await prefs.setBool('active_order_partner_accepted', isAccepted);
-      if (pName.isNotEmpty) await prefs.setString('active_order_partner_name', pName);
-      if (pPhone.isNotEmpty) await prefs.setString('active_order_partner_phone', pPhone);
+      if (pName.isNotEmpty)
+        await prefs.setString('active_order_partner_name', pName);
+      if (pPhone.isNotEmpty)
+        await prefs.setString('active_order_partner_phone', pPhone);
       if (pId.isNotEmpty) await prefs.setString('active_order_partner_id', pId);
-      if (pPic != null && pPic.isNotEmpty) await prefs.setString('active_order_partner_image', pPic);
+      if (pPic != null && pPic.isNotEmpty)
+        await prefs.setString('active_order_partner_image', pPic);
       if (pOtp.isNotEmpty) await prefs.setString('active_cod_otp', pOtp);
 
       List<String> bImages = [];
-      final bool isBillPhase = status == 'bill_sent' || status == 'in_transit' || status == 'delivered';
+      final bool isBillPhase =
+          status == 'bill_sent' ||
+          status == 'in_transit' ||
+          status == 'delivered';
       if (isBillPhase) {
         if (activeOrderObj['bill_images'] is List) {
-          bImages = (activeOrderObj['bill_images'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
-        } else if (activeOrderObj['bill_image_url'] != null && activeOrderObj['bill_image_url'].toString().trim().isNotEmpty) {
+          bImages =
+              (activeOrderObj['bill_images'] as List)
+                  .map((e) => e.toString().trim())
+                  .where((e) => e.isNotEmpty)
+                  .toList();
+        } else if (activeOrderObj['bill_image_url'] != null &&
+            activeOrderObj['bill_image_url'].toString().trim().isNotEmpty) {
           bImages = [activeOrderObj['bill_image_url'].toString().trim()];
         } else {
-          final savedImgs = prefs.getStringList('order_${curOrderId}_bill_images');
+          final savedImgs = prefs.getStringList(
+            'order_${curOrderId}_bill_images',
+          );
           if (savedImgs != null && savedImgs.isNotEmpty) bImages = savedImgs;
         }
       }
@@ -1037,16 +1120,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           assignedPartnerName = isAccepted ? pName : '';
           assignedPartnerPhone = isAccepted ? pPhone : '';
           assignedPartnerId = isAccepted ? pId : '';
-          if (pPic != null && pPic.isNotEmpty) assignedPartnerProfileImage = pPic;
+          if (pPic != null && pPic.isNotEmpty)
+            assignedPartnerProfileImage = pPic;
           if (pOtp.isNotEmpty) assignedOrderOtp = pOtp;
           _orderBillImages = bImages;
         });
       }
 
       if (isAccepted) {
-        final bool alreadyNotified = prefs.getBool('has_notified_partner_accepted_$curOrderId') ?? false;
+        final bool alreadyNotified =
+            prefs.getBool('has_notified_partner_accepted_$curOrderId') ?? false;
         if (!alreadyNotified) {
-          await prefs.setBool('has_notified_partner_accepted_$curOrderId', true);
+          await prefs.setBool(
+            'has_notified_partner_accepted_$curOrderId',
+            true,
+          );
           await AppNotificationService.showOrderAcceptedNotification(
             orderId: curOrderId,
             partnerName: pName,
@@ -1110,11 +1198,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     // Only refresh live device GPS position if no valid address was previously saved
-    if (shortA == null || shortA.isEmpty || shortA == 'Detecting...' || shortA == 'Current Location') {
-      await _requestLiveLocation(
-        silent: true,
-        forceOverrideAddress: true,
-      );
+    if (shortA == null ||
+        shortA.isEmpty ||
+        shortA == 'Detecting...' ||
+        shortA == 'Current Location') {
+      await _requestLiveLocation(silent: true, forceOverrideAddress: true);
     }
   }
 
@@ -1192,10 +1280,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🏷️ Dynamic Offer Banner loaded from Admin Portal
   Future<void> _loadActiveOfferBanner() async {
     try {
-      final response = await http.get(ApiConfig.bannerActive).timeout(const Duration(seconds: 4));
+      final response = await http
+          .get(ApiConfig.bannerActive)
+          .timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        if (data is Map<String, dynamic> && data['success'] == true && data['banner'] != null) {
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['banner'] != null) {
           final banner = data['banner'] as Map<String, dynamic>;
           final base64 = banner['image_base64'] as String?;
           final url = banner['image_url'] as String?;
@@ -1580,10 +1672,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🕒 App Operational Schedule Check (Enforce Store Online/Offline Window)
   Future<void> _checkAppScheduleStatus() async {
     try {
-      final res = await http.get(ApiConfig.scheduleStatus).timeout(const Duration(seconds: 4));
+      final res = await http
+          .get(ApiConfig.scheduleStatus)
+          .timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
-        if (mounted && data is Map<String, dynamic> && data['success'] == true) {
+        if (mounted &&
+            data is Map<String, dynamic> &&
+            data['success'] == true) {
           final bool wasOnline = _isStoreOnline;
           final bool newOnline = data['is_online'] == true;
 
@@ -1593,10 +1689,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _scheduleEndTime = data['end_time'] ?? "12:45";
             _secondsUntilOpen = data['seconds_until_open'] ?? 0;
             _secondsUntilClose = data['seconds_until_close'] ?? 0;
-            if (data['offline_title'] != null && data['offline_title'].toString().trim().isNotEmpty) {
+            if (data['offline_title'] != null &&
+                data['offline_title'].toString().trim().isNotEmpty) {
               _offlineTitle = data['offline_title'];
             }
-            if (data['offline_message'] != null && data['offline_message'].toString().trim().isNotEmpty) {
+            if (data['offline_message'] != null &&
+                data['offline_message'].toString().trim().isNotEmpty) {
               _offlineMessage = data['offline_message'];
             }
           });
@@ -1607,7 +1705,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (newOnline) {
             _hasAutoShownClosedPopup = false;
             // If closed popup is active, dismiss it automatically
-            if (_isClosedPopupOpen && Navigator.of(context, rootNavigator: true).canPop()) {
+            if (_isClosedPopupOpen &&
+                Navigator.of(context, rootNavigator: true).canPop()) {
               Navigator.of(context, rootNavigator: true).pop();
             }
           } else {
@@ -1615,7 +1714,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (!showDeliveryDetails) {
               if (wasOnline && !newOnline) {
                 // Time ended while customer was browsing or creating order
-                if (_showOrderForm && Navigator.of(context, rootNavigator: true).canPop()) {
+                if (_showOrderForm &&
+                    Navigator.of(context, rootNavigator: true).canPop()) {
                   Navigator.of(context, rootNavigator: true).pop();
                   _showOrderForm = false;
                 }
@@ -1725,7 +1825,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
-  Future<void> _requestLiveLocation({bool silent = false, bool forceOverrideAddress = true}) async {
+  Future<void> _requestLiveLocation({
+    bool silent = false,
+    bool forceOverrideAddress = true,
+  }) async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled && !silent && mounted) {
@@ -1741,7 +1844,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         permission = await Geolocator.requestPermission();
       }
 
-      if (permission == LocationPermission.whileInUse || permission == LocationPermission.always) {
+      if (permission == LocationPermission.whileInUse ||
+          permission == LocationPermission.always) {
         Position? position;
         // 1. Fast instant fix from last known position
         try {
@@ -1767,7 +1871,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) {
           setState(() {
             _customerLocation = LatLng(curPos.latitude, curPos.longitude);
-            _riderLocation = LatLng(curPos.latitude + 0.003, curPos.longitude + 0.003);
+            _riderLocation = LatLng(
+              curPos.latitude + 0.003,
+              curPos.longitude + 0.003,
+            );
           });
           _trackingMapController?.animateCamera(
             CameraUpdate.newLatLngZoom(_customerLocation, 15.0),
@@ -1783,10 +1890,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
         // 1. High-precision dynamic street/road & locality geocoding via Photon (Komoot)
         try {
-          final photonRes = await http.get(
-            Uri.parse('https://photon.komoot.io/reverse?lat=${curPos.latitude}&lon=${curPos.longitude}'),
-            headers: {'User-Agent': 'GetmyeApp/1.0 (contact@getmye.com)'},
-          ).timeout(const Duration(seconds: 4));
+          final photonRes = await http
+              .get(
+                Uri.parse(
+                  'https://photon.komoot.io/reverse?lat=${curPos.latitude}&lon=${curPos.longitude}',
+                ),
+                headers: {'User-Agent': 'GetmyeApp/1.0 (contact@getmye.com)'},
+              )
+              .timeout(const Duration(seconds: 4));
 
           if (photonRes.statusCode == 200) {
             final data = jsonDecode(photonRes.body);
@@ -1796,14 +1907,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (props != null) {
                 final pStreet = (props['street'] ?? '').toString().trim();
                 final pName = (props['name'] ?? '').toString().trim();
-                final pDistrict = (props['district'] ?? props['suburb'] ?? '').toString().trim();
-                final pCity = (props['city'] ?? props['county'] ?? '').toString().trim();
+                final pDistrict =
+                    (props['district'] ?? props['suburb'] ?? '')
+                        .toString()
+                        .trim();
+                final pCity =
+                    (props['city'] ?? props['county'] ?? '').toString().trim();
                 final pState = (props['state'] ?? '').toString().trim();
                 final pPostcode = (props['postcode'] ?? '').toString().trim();
 
-                final isMatthiStreet = pStreet.toLowerCase().contains('matthi') || pStreet.toLowerCase().contains('mathi');
-                final isMatthiName = pName.toLowerCase().contains('matthi') || pName.toLowerCase().contains('mathi');
-                final isMatthiDist = pDistrict.toLowerCase().contains('matthi') || pDistrict.toLowerCase().contains('mathi');
+                final isMatthiStreet =
+                    pStreet.toLowerCase().contains('matthi') ||
+                    pStreet.toLowerCase().contains('mathi');
+                final isMatthiName =
+                    pName.toLowerCase().contains('matthi') ||
+                    pName.toLowerCase().contains('mathi');
+                final isMatthiDist =
+                    pDistrict.toLowerCase().contains('matthi') ||
+                    pDistrict.toLowerCase().contains('mathi');
 
                 if (pStreet.isNotEmpty && !isMatthiStreet) {
                   road = pStreet;
@@ -1826,32 +1947,68 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // 2. Secondary fallback via Nominatim dynamic reverse geocoding if road or area is not yet resolved
         if (road.isEmpty || city.isEmpty) {
           try {
-            final geoRes = await http.get(
-              Uri.parse('https://nominatim.openstreetmap.org/reverse?format=json&lat=${curPos.latitude}&lon=${curPos.longitude}&zoom=18&addressdetails=1'),
-              headers: {'User-Agent': 'GetmyeApp/1.0 (contact@getmye.com)'},
-            ).timeout(const Duration(seconds: 4));
+            final geoRes = await http
+                .get(
+                  Uri.parse(
+                    'https://nominatim.openstreetmap.org/reverse?format=json&lat=${curPos.latitude}&lon=${curPos.longitude}&zoom=18&addressdetails=1',
+                  ),
+                  headers: {'User-Agent': 'GetmyeApp/1.0 (contact@getmye.com)'},
+                )
+                .timeout(const Duration(seconds: 4));
 
             if (geoRes.statusCode == 200) {
               final geoData = jsonDecode(geoRes.body);
               final address = geoData['address'] as Map<String, dynamic>?;
               if (address != null) {
-                final nRoad = (address['road'] ?? address['pedestrian'] ?? address['street'] ?? address['residential'] ?? '').toString().trim();
-                final nSuburb = (address['suburb'] ?? address['neighbourhood'] ?? address['quarter'] ?? address['subdistrict'] ?? '').toString().trim();
-                final nCity = (address['city'] ?? address['town'] ?? address['village'] ?? address['municipality'] ?? '').toString().trim();
-                final nDistrict = (address['state_district'] ?? address['county'] ?? '').toString().trim();
+                final nRoad =
+                    (address['road'] ??
+                            address['pedestrian'] ??
+                            address['street'] ??
+                            address['residential'] ??
+                            '')
+                        .toString()
+                        .trim();
+                final nSuburb =
+                    (address['suburb'] ??
+                            address['neighbourhood'] ??
+                            address['quarter'] ??
+                            address['subdistrict'] ??
+                            '')
+                        .toString()
+                        .trim();
+                final nCity =
+                    (address['city'] ??
+                            address['town'] ??
+                            address['village'] ??
+                            address['municipality'] ??
+                            '')
+                        .toString()
+                        .trim();
+                final nDistrict =
+                    (address['state_district'] ?? address['county'] ?? '')
+                        .toString()
+                        .trim();
                 final nState = (address['state'] ?? '').toString().trim();
                 final nPostcode = (address['postcode'] ?? '').toString().trim();
 
-                if (road.isEmpty && nRoad.isNotEmpty && !nRoad.toLowerCase().contains('matthi') && !nRoad.toLowerCase().contains('mathi')) {
+                if (road.isEmpty &&
+                    nRoad.isNotEmpty &&
+                    !nRoad.toLowerCase().contains('matthi') &&
+                    !nRoad.toLowerCase().contains('mathi')) {
                   road = nRoad;
                 }
-                if (area.isEmpty && nSuburb.isNotEmpty && !nSuburb.toLowerCase().contains('matthi') && !nSuburb.toLowerCase().contains('mathi')) {
+                if (area.isEmpty &&
+                    nSuburb.isNotEmpty &&
+                    !nSuburb.toLowerCase().contains('matthi') &&
+                    !nSuburb.toLowerCase().contains('mathi')) {
                   area = nSuburb;
                 }
                 if (city.isEmpty && nCity.isNotEmpty) city = nCity;
-                if (district.isEmpty && nDistrict.isNotEmpty) district = nDistrict;
+                if (district.isEmpty && nDistrict.isNotEmpty)
+                  district = nDistrict;
                 if (state.isEmpty && nState.isNotEmpty) state = nState;
-                if (postcode.isEmpty && nPostcode.isNotEmpty) postcode = nPostcode;
+                if (postcode.isEmpty && nPostcode.isNotEmpty)
+                  postcode = nPostcode;
               }
             }
           } catch (_) {}
@@ -1861,14 +2018,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // OSM has an incorrect wide suburb node 'Annalagraharam' covering central town.
         // If a specific road/street is identified (e.g. Nageswaran South Street, TSR Big St),
         // and that road itself is NOT in Annalagraharam, discard the erroneous 'Annalagraharam' tag.
-        final bool isRoadInsideAnnalagraharam = road.toLowerCase().contains('annalagraharam');
-        if (!isRoadInsideAnnalagraharam && area.toLowerCase().contains('annalagraharam')) {
+        final bool isRoadInsideAnnalagraharam = road.toLowerCase().contains(
+          'annalagraharam',
+        );
+        if (!isRoadInsideAnnalagraharam &&
+            area.toLowerCase().contains('annalagraharam')) {
           area = '';
         }
 
         // Clean out Matthi / Mathi / Live GPS artifacts
-        if (road.toLowerCase().contains('matthi') || road.toLowerCase().contains('mathi') || road.toLowerCase().contains('live gps')) road = '';
-        if (area.toLowerCase().contains('matthi') || area.toLowerCase().contains('mathi') || area.toLowerCase().contains('live gps')) area = '';
+        if (road.toLowerCase().contains('matthi') ||
+            road.toLowerCase().contains('mathi') ||
+            road.toLowerCase().contains('live gps'))
+          road = '';
+        if (area.toLowerCase().contains('matthi') ||
+            area.toLowerCase().contains('mathi') ||
+            area.toLowerCase().contains('live gps'))
+          area = '';
 
         if (city.isEmpty) city = 'Kumbakonam';
 
@@ -1877,7 +2043,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         String shortA;
         if (road.isNotEmpty) {
           shortA = road;
-        } else if (area.isNotEmpty && area.toLowerCase() != city.toLowerCase()) {
+        } else if (area.isNotEmpty &&
+            area.toLowerCase() != city.toLowerCase()) {
           shortA = area;
         } else {
           shortA = city;
@@ -1895,17 +2062,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             !road.toLowerCase().contains(area.toLowerCase())) {
           addressParts.add(area);
         }
-        if (city.isNotEmpty && !addressParts.any((p) => p.toLowerCase() == city.toLowerCase())) {
+        if (city.isNotEmpty &&
+            !addressParts.any((p) => p.toLowerCase() == city.toLowerCase())) {
           addressParts.add(city);
         }
 
-        String fullA = addressParts.isNotEmpty ? addressParts.join(', ') : shortA;
+        String fullA =
+            addressParts.isNotEmpty ? addressParts.join(', ') : shortA;
         if (postcode.isNotEmpty && postcode.length >= 6) {
           fullA = '$fullA - $postcode';
         }
 
         final existingShort = prefs.getString('customer_address_short');
-        final bool isStaleShort = existingShort == null ||
+        final bool isStaleShort =
+            existingShort == null ||
             existingShort.isEmpty ||
             existingShort == 'Detecting...' ||
             existingShort == 'Current Location' ||
@@ -1949,12 +2119,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final curOrderId = prefs.getString('active_order_id');
       if (curOrderId == null || curOrderId.isEmpty) return;
 
-      final res = await http.get(ApiConfig.orderMessages(curOrderId)).timeout(const Duration(seconds: 2));
+      final res = await http
+          .get(ApiConfig.orderMessages(curOrderId))
+          .timeout(const Duration(seconds: 2));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final List remoteList = data['messages'] ?? [];
         if (mounted && remoteList.length != _inOrderChatMessages.length) {
-          final mapped = remoteList.map((e) => Map<String, dynamic>.from(e)).toList();
+          final mapped =
+              remoteList.map((e) => Map<String, dynamic>.from(e)).toList();
           setState(() {
             _inOrderChatMessages = mapped;
           });
@@ -1976,7 +2149,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _fetchTrackingRoadRoute() async {
     try {
-      final points = await RouteService.getRoadRoute(_riderLocation, _customerLocation);
+      final points = await RouteService.getRoadRoute(
+        _riderLocation,
+        _customerLocation,
+      );
       if (mounted && points.isNotEmpty) {
         setState(() {
           _trackingRoutePoints = points;
@@ -1997,9 +2173,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         max(_riderLocation.longitude, _customerLocation.longitude),
       );
       final bounds = LatLngBounds(southwest: southwest, northeast: northeast);
-      _trackingMapController?.animateCamera(CameraUpdate.newLatLngBounds(bounds, 36));
+      _trackingMapController?.animateCamera(
+        CameraUpdate.newLatLngBounds(bounds, 36),
+      );
     } catch (_) {
-      _trackingMapController?.animateCamera(CameraUpdate.newLatLng(_riderLocation));
+      _trackingMapController?.animateCamera(
+        CameraUpdate.newLatLng(_riderLocation),
+      );
     }
   }
 
@@ -2008,13 +2188,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _isFetchingRiderLoc = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final pId = prefs.getString('active_order_partner_id') ?? assignedPartnerId;
+      final pId =
+          prefs.getString('active_order_partner_id') ?? assignedPartnerId;
       if (pId.isEmpty) return;
-      final res = await http.get(ApiConfig.trackingByPartner(pId)).timeout(const Duration(seconds: 2));
+      final res = await http
+          .get(ApiConfig.trackingByPartner(pId))
+          .timeout(const Duration(seconds: 2));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final loc = data['location'];
-        if (loc != null && loc['latitude'] != null && loc['longitude'] != null) {
+        if (loc != null &&
+            loc['latitude'] != null &&
+            loc['longitude'] != null) {
           final lat = (loc['latitude'] as num).toDouble();
           final lng = (loc['longitude'] as num).toDouble();
           if (mounted) {
@@ -2024,7 +2209,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               _customerLocation.latitude,
               _customerLocation.longitude,
             );
-            final bool locChanged = (_riderLocation.latitude != lat || _riderLocation.longitude != lng);
+            final bool locChanged =
+                (_riderLocation.latitude != lat ||
+                    _riderLocation.longitude != lng);
             if (locChanged) {
               setState(() {
                 _riderLocation = LatLng(lat, lng);
@@ -2092,6 +2279,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _shopAdTimer?.cancel();
     _bannerTimer?.cancel();
     _inOrderChatTimer?.cancel();
+    _customerNotificationTimer?.cancel();
     _shopAdPageController.dispose();
     _bannerPageController.dispose();
     _itemController.dispose();
@@ -2105,8 +2293,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _scrollController.dispose();
     super.dispose();
   }
-
-
 
   void _showTopMenu() {
     showModalBottomSheet(
@@ -2133,43 +2319,87 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 const SizedBox(height: 16),
                 const Text(
                   "Getmye Quick Menu",
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 ListTile(
-                  leading: const Icon(Icons.person_outline_rounded, color: AppColors.primary),
-                  title: const Text("My Profile", style: TextStyle(fontWeight: FontWeight.w600)),
+                  leading: const Icon(
+                    Icons.person_outline_rounded,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text(
+                    "My Profile",
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfilePage()));
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ProfilePage()),
+                    );
                   },
                 ),
                 ListTile(
-                  leading: const Icon(Icons.delivery_dining_rounded, color: AppColors.primary),
-                  title: const Text("Join as Delivery Partner", style: TextStyle(fontWeight: FontWeight.w600)),
+                  leading: const Icon(
+                    Icons.delivery_dining_rounded,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text(
+                    "Join as Delivery Partner",
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const DeliveryPersonJoinPage()));
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const DeliveryPersonJoinPage(),
+                      ),
+                    );
                   },
                 ),
                 ListTile(
-                  leading: const Icon(Icons.account_balance_wallet_outlined, color: AppColors.primary),
-                  title: const Text("UPI Payment & Wallet", style: TextStyle(fontWeight: FontWeight.w600)),
+                  leading: const Icon(
+                    Icons.account_balance_wallet_outlined,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text(
+                    "UPI Payment & Wallet",
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const PaymentPage()));
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const PaymentPage()),
+                    );
                   },
                 ),
                 ListTile(
-                  leading: const Icon(Icons.settings_outlined, color: AppColors.primary),
-                  title: const Text("App Settings & Options", style: TextStyle(fontWeight: FontWeight.w600)),
+                  leading: const Icon(
+                    Icons.settings_outlined,
+                    color: AppColors.primary,
+                  ),
+                  title: const Text(
+                    "App Settings & Options",
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const OptionsPage(isDarkMode: false)));
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const OptionsPage(isDarkMode: false),
+                      ),
+                    );
                   },
                 ),
               ],
@@ -2198,23 +2428,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return StatefulBuilder(
           builder: (modalCtx, setModalState) {
             if (isFetchingList && userId != null && userId.isNotEmpty) {
-              http.get(ApiConfig.addressList(userId)).then((res) {
-                if (res.statusCode == 200) {
-                  final data = jsonDecode(res.body);
-                  if (data is Map && data['addresses'] is List) {
-                    if (modalCtx.mounted) {
-                      setModalState(() {
-                        savedAddresses = data['addresses'] as List;
-                        isFetchingList = false;
-                      });
+              http
+                  .get(ApiConfig.addressList(userId))
+                  .then((res) {
+                    if (res.statusCode == 200) {
+                      final data = jsonDecode(res.body);
+                      if (data is Map && data['addresses'] is List) {
+                        if (modalCtx.mounted) {
+                          setModalState(() {
+                            savedAddresses = data['addresses'] as List;
+                            isFetchingList = false;
+                          });
+                        }
+                        return;
+                      }
                     }
-                    return;
-                  }
-                }
-                if (modalCtx.mounted) setModalState(() => isFetchingList = false);
-              }).catchError((_) {
-                if (modalCtx.mounted) setModalState(() => isFetchingList = false);
-              });
+                    if (modalCtx.mounted)
+                      setModalState(() => isFetchingList = false);
+                  })
+                  .catchError((_) {
+                    if (modalCtx.mounted)
+                      setModalState(() => isFetchingList = false);
+                  });
             } else if (isFetchingList) {
               isFetchingList = false;
             }
@@ -2229,7 +2464,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
               child: SafeArea(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 16,
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -2261,21 +2499,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               ),
                               Text(
                                 "Choose or add address for quick delivery",
-                                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textSecondary,
+                                ),
                               ),
                             ],
                           ),
                           TextButton.icon(
-                            icon: const Icon(Icons.settings_outlined, size: 16, color: AppColors.primary),
+                            icon: const Icon(
+                              Icons.settings_outlined,
+                              size: 16,
+                              color: AppColors.primary,
+                            ),
                             label: const Text(
                               "Manage",
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primary),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primary,
+                              ),
                             ),
                             onPressed: () {
                               Navigator.pop(ctx);
                               Navigator.push(
                                 context,
-                                MaterialPageRoute(builder: (_) => const AddressScreen()),
+                                MaterialPageRoute(
+                                  builder: (_) => const AddressScreen(),
+                                ),
                               ).then((_) => _loadSavedLocation());
                             },
                           ),
@@ -2298,15 +2549,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               color: Color(0xFF2563EB),
                               shape: BoxShape.circle,
                             ),
-                            child: const Icon(Icons.my_location_rounded, color: Colors.white, size: 18),
+                            child: const Icon(
+                              Icons.my_location_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
                           ),
                           title: const Text(
                             "Use Current Location (GPS)",
-                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: Color(0xFF1E40AF)),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                              color: Color(0xFF1E40AF),
+                            ),
                           ),
                           subtitle: const Text(
                             "Auto-detect live GPS location and set as delivery address",
-                            style: TextStyle(fontSize: 11, color: Color(0xFF3B82F6)),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFF3B82F6),
+                            ),
                           ),
                           onTap: () async {
                             Navigator.pop(ctx);
@@ -2317,7 +2579,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 behavior: SnackBarBehavior.floating,
                               ),
                             );
-                            await _requestLiveLocation(silent: false, forceOverrideAddress: true);
+                            await _requestLiveLocation(
+                              silent: false,
+                              forceOverrideAddress: true,
+                            );
                           },
                         ),
                       ),
@@ -2336,11 +2601,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           children: [
                             const Row(
                               children: [
-                                Icon(Icons.edit_location_alt_rounded, color: AppColors.primary, size: 18),
+                                Icon(
+                                  Icons.edit_location_alt_rounded,
+                                  color: AppColors.primary,
+                                  size: 18,
+                                ),
                                 SizedBox(width: 8),
                                 Text(
                                   "Set Specific Area / Landmark",
-                                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                    color: AppColors.textPrimary,
+                                  ),
                                 ),
                               ],
                             ),
@@ -2351,11 +2624,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   child: TextField(
                                     controller: _customLocationTextController,
                                     decoration: InputDecoration(
-                                      hintText: "e.g. Kumbakonam Town, Big Temple",
+                                      hintText:
+                                          "e.g. Kumbakonam Town, Big Temple",
                                       hintStyle: const TextStyle(fontSize: 12),
                                       isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 10,
+                                          ),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
                                       fillColor: Colors.white,
                                       filled: true,
                                     ),
@@ -2365,34 +2645,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ElevatedButton(
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: AppColors.primary,
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
                                   ),
                                   onPressed: () async {
-                                    final val = _customLocationTextController.text.trim();
+                                    final val =
+                                        _customLocationTextController.text
+                                            .trim();
                                     if (val.isEmpty) return;
-                                    final p = await SharedPreferences.getInstance();
-                                    await p.setString('customer_address_short', val);
-                                    await p.setString('customer_address_full', val);
-                                    await p.setString('active_order_customer_address', val);
+                                    final p =
+                                        await SharedPreferences.getInstance();
+                                    await p.setString(
+                                      'customer_address_short',
+                                      val,
+                                    );
+                                    await p.setString(
+                                      'customer_address_full',
+                                      val,
+                                    );
+                                    await p.setString(
+                                      'active_order_customer_address',
+                                      val,
+                                    );
                                     if (mounted) {
                                       setState(() {
                                         _currentAddressShort = val;
                                         _currentAddressFull = val;
                                       });
                                     }
-                                    if (modalCtx.mounted) Navigator.pop(modalCtx);
+                                    if (modalCtx.mounted)
+                                      Navigator.pop(modalCtx);
                                     if (mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
                                         SnackBar(
-                                          content: Text("Delivery address set to: $val"),
-                                          backgroundColor: const Color(0xFF047857),
+                                          content: Text(
+                                            "Delivery address set to: $val",
+                                          ),
+                                          backgroundColor: const Color(
+                                            0xFF047857,
+                                          ),
                                           behavior: SnackBarBehavior.floating,
                                         ),
                                       );
                                     }
                                   },
-                                  child: const Text("Set", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                                  child: const Text(
+                                    "Set",
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
@@ -2415,22 +2726,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               color: AppColors.primary.withValues(alpha: 0.1),
                               shape: BoxShape.circle,
                             ),
-                            child: const Icon(Icons.add_location_alt_rounded, color: AppColors.primary, size: 18),
+                            child: const Icon(
+                              Icons.add_location_alt_rounded,
+                              color: AppColors.primary,
+                              size: 18,
+                            ),
                           ),
                           title: const Text(
                             "Enter Location Manually",
-                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                              color: AppColors.textPrimary,
+                            ),
                           ),
                           subtitle: const Text(
                             "Type house number, street, landmark, and pincode",
-                            style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textSecondary,
+                            ),
                           ),
-                          trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.textSecondary),
+                          trailing: const Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.textSecondary,
+                          ),
                           onTap: () {
                             Navigator.pop(ctx);
                             Navigator.push(
                               context,
-                              MaterialPageRoute(builder: (_) => const AddressScreen()),
+                              MaterialPageRoute(
+                                builder: (_) => const AddressScreen(),
+                              ),
                             ).then((_) => _loadSavedLocation());
                           },
                         ),
@@ -2438,180 +2765,301 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                       const Text(
                         "Saved Addresses",
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textSecondary,
+                        ),
                       ),
                       const SizedBox(height: 8),
 
                       Flexible(
-                        child: isFetchingList
-                            ? const Center(
-                                child: Padding(
-                                  padding: EdgeInsets.all(16),
-                                  child: CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2),
-                                ),
-                              )
-                            : savedAddresses.isEmpty
-                                ? Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.background,
-                                      borderRadius: BorderRadius.circular(12),
+                        child:
+                            isFetchingList
+                                ? const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(16),
+                                    child: CircularProgressIndicator(
+                                      color: AppColors.primary,
+                                      strokeWidth: 2,
                                     ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.home_work_outlined, color: AppColors.textMuted, size: 22),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Text(
-                                            "Current: $_currentAddressShort\nTap 'Enter Location Manually' above to save home/work.",
-                                            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                  ),
+                                )
+                                : savedAddresses.isEmpty
+                                ? Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                    horizontal: 16,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.background,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.home_work_outlined,
+                                        color: AppColors.textMuted,
+                                        size: 22,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          "Current: $_currentAddressShort\nTap 'Enter Location Manually' above to save home/work.",
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.textSecondary,
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  )
+                                      ),
+                                    ],
+                                  ),
+                                )
                                 : ListView.separated(
-                                    shrinkWrap: true,
-                                    itemCount: savedAddresses.length,
-                                    separatorBuilder: (_, __) => const SizedBox(height: 8),
-                                    itemBuilder: (itemCtx, index) {
-                                      final addr = Map<String, dynamic>.from(savedAddresses[index]);
-                                      final addId = addr['add_id']?.toString();
-                                      final line1 = addr['line1']?.toString() ?? 'Saved Address';
-                                      final city = addr['city']?.toString() ?? '';
-                                      final state = addr['state']?.toString() ?? '';
-                                      final pincode = addr['pincode']?.toString() ?? '';
-                                      final full = [line1, addr['line2'], city, state, pincode]
-                                          .where((p) => p != null && p.toString().trim().isNotEmpty)
-                                          .join(', ');
+                                  shrinkWrap: true,
+                                  itemCount: savedAddresses.length,
+                                  separatorBuilder:
+                                      (_, __) => const SizedBox(height: 8),
+                                  itemBuilder: (itemCtx, index) {
+                                    final addr = Map<String, dynamic>.from(
+                                      savedAddresses[index],
+                                    );
+                                    final addId = addr['add_id']?.toString();
+                                    final line1 =
+                                        addr['line1']?.toString() ??
+                                        'Saved Address';
+                                    final city = addr['city']?.toString() ?? '';
+                                    final state =
+                                        addr['state']?.toString() ?? '';
+                                    final pincode =
+                                        addr['pincode']?.toString() ?? '';
+                                    final full = [
+                                          line1,
+                                          addr['line2'],
+                                          city,
+                                          state,
+                                          pincode,
+                                        ]
+                                        .where(
+                                          (p) =>
+                                              p != null &&
+                                              p.toString().trim().isNotEmpty,
+                                        )
+                                        .join(', ');
 
-                                      final isSelected = (addId != null && addId == activeAddId) ||
-                                          _currentAddressFull == full ||
-                                          _currentAddressShort == line1 ||
-                                          _currentAddressShort == city;
+                                    final isSelected =
+                                        (addId != null &&
+                                            addId == activeAddId) ||
+                                        _currentAddressFull == full ||
+                                        _currentAddressShort == line1 ||
+                                        _currentAddressShort == city;
 
-                                      return InkWell(
-                                        borderRadius: BorderRadius.circular(12),
-                                        onTap: () async {
-                                          final p = await SharedPreferences.getInstance();
-                                          final shortA = (line1.isNotEmpty && !line1.toLowerCase().contains('live gps') && !line1.toLowerCase().contains('matthi'))
-                                              ? line1
-                                              : (city.isNotEmpty ? city : 'Kumbakonam');
-                                          final fullA = full.isNotEmpty ? full : shortA;
+                                    return InkWell(
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: () async {
+                                        final p =
+                                            await SharedPreferences.getInstance();
+                                        final shortA =
+                                            (line1.isNotEmpty &&
+                                                    !line1
+                                                        .toLowerCase()
+                                                        .contains('live gps') &&
+                                                    !line1
+                                                        .toLowerCase()
+                                                        .contains('matthi'))
+                                                ? line1
+                                                : (city.isNotEmpty
+                                                    ? city
+                                                    : 'Kumbakonam');
+                                        final fullA =
+                                            full.isNotEmpty ? full : shortA;
 
-                                          await p.setString('customer_address_short', shortA);
-                                          await p.setString('customer_address_full', fullA);
-                                          await p.setString('active_order_customer_address', fullA);
-                                          if (addId != null) {
-                                            await p.setString('active_delivery_add_id', addId);
-                                          }
+                                        await p.setString(
+                                          'customer_address_short',
+                                          shortA,
+                                        );
+                                        await p.setString(
+                                          'customer_address_full',
+                                          fullA,
+                                        );
+                                        await p.setString(
+                                          'active_order_customer_address',
+                                          fullA,
+                                        );
+                                        if (addId != null) {
+                                          await p.setString(
+                                            'active_delivery_add_id',
+                                            addId,
+                                          );
+                                        }
 
-                                          if (addr['latitude'] != null && addr['longitude'] != null) {
-                                            final lat = (addr['latitude'] as num).toDouble();
-                                            final lng = (addr['longitude'] as num).toDouble();
-                                            await p.setDouble('customer_latitude', lat);
-                                            await p.setDouble('customer_longitude', lng);
-                                            if (mounted) {
-                                              setState(() {
-                                                _customerLocation = LatLng(lat, lng);
-                                                _riderLocation = LatLng(lat + 0.003, lng + 0.003);
-                                              });
-                                            }
-                                          }
-
-                                          if (userId != null && addId != null) {
-                                            try {
-                                              await http.post(
-                                                ApiConfig.addressSetDefault,
-                                                headers: {'Content-Type': 'application/json'},
-                                                body: jsonEncode({'add_id': addId, 'user_id': userId}),
-                                              );
-                                            } catch (_) {}
-                                          }
-
+                                        if (addr['latitude'] != null &&
+                                            addr['longitude'] != null) {
+                                          final lat =
+                                              (addr['latitude'] as num)
+                                                  .toDouble();
+                                          final lng =
+                                              (addr['longitude'] as num)
+                                                  .toDouble();
+                                          await p.setDouble(
+                                            'customer_latitude',
+                                            lat,
+                                          );
+                                          await p.setDouble(
+                                            'customer_longitude',
+                                            lng,
+                                          );
                                           if (mounted) {
                                             setState(() {
-                                              _currentAddressShort = shortA;
-                                              _currentAddressFull = fullA;
+                                              _customerLocation = LatLng(
+                                                lat,
+                                                lng,
+                                              );
+                                              _riderLocation = LatLng(
+                                                lat + 0.003,
+                                                lng + 0.003,
+                                              );
                                             });
                                           }
+                                        }
 
-                                          if (modalCtx.mounted) {
-                                            Navigator.pop(modalCtx);
-                                          }
-                                          if (!mounted) return;
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text("Selected delivery location: $shortA"),
-                                              backgroundColor: AppColors.primary,
-                                              behavior: SnackBarBehavior.floating,
+                                        if (userId != null && addId != null) {
+                                          try {
+                                            await http.post(
+                                              ApiConfig.addressSetDefault,
+                                              headers: {
+                                                'Content-Type':
+                                                    'application/json',
+                                              },
+                                              body: jsonEncode({
+                                                'add_id': addId,
+                                                'user_id': userId,
+                                              }),
+                                            );
+                                          } catch (_) {}
+                                        }
+
+                                        if (mounted) {
+                                          setState(() {
+                                            _currentAddressShort = shortA;
+                                            _currentAddressFull = fullA;
+                                          });
+                                        }
+
+                                        if (modalCtx.mounted) {
+                                          Navigator.pop(modalCtx);
+                                        }
+                                        if (!mounted) return;
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              "Selected delivery location: $shortA",
                                             ),
-                                          );
-                                        },
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                                          decoration: BoxDecoration(
-                                            color: isSelected ? const Color(0xFFE8F2FF) : Colors.white,
-                                            borderRadius: BorderRadius.circular(12),
-                                            border: Border.all(
-                                              color: isSelected ? AppColors.primary : const Color(0xFFE2E8F0),
-                                              width: isSelected ? 1.5 : 1.0,
-                                            ),
+                                            backgroundColor: AppColors.primary,
+                                            behavior: SnackBarBehavior.floating,
                                           ),
-                                          child: Row(
-                                            children: [
-                                              Icon(
-                                                isSelected ? Icons.check_circle_rounded : Icons.location_on_outlined,
-                                                color: isSelected ? AppColors.primary : AppColors.textSecondary,
-                                                size: 22,
-                                              ),
-                                              const SizedBox(width: 12),
-                                              Expanded(
-                                                child: Column(
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      line1,
-                                                      style: TextStyle(
-                                                        fontSize: 14,
-                                                        fontWeight: FontWeight.w700,
-                                                        color: isSelected ? AppColors.primary : AppColors.textPrimary,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 2),
-                                                    Text(
-                                                      full,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                              if (isSelected)
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                                  decoration: BoxDecoration(
-                                                    color: AppColors.primary,
-                                                    borderRadius: BorderRadius.circular(6),
-                                                  ),
-                                                  child: const Text(
-                                                    "ACTIVE",
-                                                    style: TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w800,
-                                                      letterSpacing: 0.5,
-                                                    ),
-                                                  ),
-                                                ),
-                                            ],
+                                        );
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 12,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color:
+                                              isSelected
+                                                  ? const Color(0xFFE8F2FF)
+                                                  : Colors.white,
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          border: Border.all(
+                                            color:
+                                                isSelected
+                                                    ? AppColors.primary
+                                                    : const Color(0xFFE2E8F0),
+                                            width: isSelected ? 1.5 : 1.0,
                                           ),
                                         ),
-                                      );
-                                    },
-                                  ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              isSelected
+                                                  ? Icons.check_circle_rounded
+                                                  : Icons.location_on_outlined,
+                                              color:
+                                                  isSelected
+                                                      ? AppColors.primary
+                                                      : AppColors.textSecondary,
+                                              size: 22,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    line1,
+                                                    style: TextStyle(
+                                                      fontSize: 14,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color:
+                                                          isSelected
+                                                              ? AppColors
+                                                                  .primary
+                                                              : AppColors
+                                                                  .textPrimary,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    full,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontSize: 11,
+                                                      color:
+                                                          AppColors
+                                                              .textSecondary,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (isSelected)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.primary,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  "ACTIVE",
+                                                  style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w800,
+                                                    letterSpacing: 0.5,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
                       ),
                     ],
                   ),
@@ -2633,7 +3081,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         final now = DateTime.now();
-        if (_lastBackPressTime == null || now.difference(_lastBackPressTime!) > const Duration(seconds: 2)) {
+        if (_lastBackPressTime == null ||
+            now.difference(_lastBackPressTime!) > const Duration(seconds: 2)) {
           _lastBackPressTime = now;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -2647,125 +3096,125 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         SystemNavigator.pop();
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.light,
-        statusBarBrightness: Brightness.dark,
-      ),
-      child: Scaffold(
-        backgroundColor: AppColors.background,
-        body: showDeliveryDetails
-            ? (hasRiderAccepted
-                ? SingleChildScrollView(
-                    controller: _scrollController,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Top Blue Location Bar Header (for active order tracking)
-                        _buildWineHeader(context, isCompact: true),
+        value: const SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.light,
+          statusBarBrightness: Brightness.dark,
+        ),
+        child: Scaffold(
+          backgroundColor: AppColors.background,
+          body: showDeliveryDetails
+              ? (hasRiderAccepted
+                  ? SingleChildScrollView(
+                      controller: _scrollController,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Top Blue Location Bar Header (for active order tracking)
+                          _buildWineHeader(context, isCompact: true),
 
-                        // Main Body Content
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: _buildAssignedPartnerContainer(),
+                          // Main Body Content
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: _buildAssignedPartnerContainer(),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  )
-                : SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 520),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // 1. Delivery Partner Card (with Hotel Carousel 1 & SINGLE Cancel Order button inside)
-                              _buildExpandedContainer(),
-
-                              const SizedBox(height: 10),
-
-                              // 2. Featured Partner Kitchens (Hotel Carousel 2 in the space below)
-                              _buildWaitingHotelsShowcase(),
-                            ],
-                          ),
-                        ),
+                        ],
                       ),
-                    ),
-                  ))
-            : (!_isOfferStatusResolved
-                ? const Center(
-                    child: CircularProgressIndicator(
-                      color: AppColors.primary,
-                    ),
-                  )
-                : (!_hasClaimedFirstOffer
-                // -----------------------------------------------------------
-                // 1. FIRST-TIME USER OFFER PAGE (Current UI)
-                // -----------------------------------------------------------
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Blue background header ONLY for the Location area
-                      _buildWineHeader(context, isCompact: true),
+                    )
+                  : SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 520),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                // 1. Delivery Partner Card (with Hotel Carousel 1 & SINGLE Cancel Order button inside)
+                                _buildExpandedContainer(),
 
-                      // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: _buildOffersCarouselBanner(),
+                                const SizedBox(height: 10),
+
+                                // 2. Featured Partner Kitchens (Hotel Carousel 2 in the space below)
+                                _buildWaitingHotelsShowcase(),
+                              ],
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  )
-                // -----------------------------------------------------------
-                // 2. REGULAR USER PAGE (Design from images / backup)
-                // -----------------------------------------------------------
-                : SingleChildScrollView(
-                    controller: _scrollController,
-                    child: Column(
+                    ))
+              : (!_isOfferStatusResolved
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                        color: AppColors.primary,
+                      ),
+                    )
+                  : (!_hasClaimedFirstOffer
+                  // -----------------------------------------------------------
+                  // 1. FIRST-TIME USER OFFER PAGE (Current UI)
+                  // -----------------------------------------------------------
+                  ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Header with Location (Compact: Location & Profile Bar only)
+                        // Blue background header ONLY for the Location area
                         _buildWineHeader(context, isCompact: true),
 
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 520),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _buildRegularOrderFormCard(),
-                                  if (_carouselBanners.isNotEmpty) ...[
-                                    const SizedBox(height: 16),
-                                    _buildRegularOffersCarouselBanner(),
-                                  ],
-                                ],
+                        // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: _buildOffersCarouselBanner(),
                               ),
                             ),
                           ),
                         ),
                       ],
-                    ),
-                  ))),
-        bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
+                    )
+                  // -----------------------------------------------------------
+                  // 2. REGULAR USER PAGE (Design from images / backup)
+                  // -----------------------------------------------------------
+                  : SingleChildScrollView(
+                      controller: _scrollController,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Header with Location (Compact: Location & Profile Bar only)
+                          _buildWineHeader(context, isCompact: true),
+
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _buildRegularOrderFormCard(),
+                                    if (_carouselBanners.isNotEmpty) ...[
+                                      const SizedBox(height: 16),
+                                      _buildRegularOffersCarouselBanner(),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ))),
+          bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
+        ),
       ),
-    ),
-  );
-}
+    );
+  }
 
   // Top Blue Header (Location & Profile bar, and regular carousel when not compact)
   Widget _buildWineHeader(BuildContext context, {bool isCompact = false}) {
@@ -2934,7 +3383,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ],
         ),
         IconButton(
-          icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 22),
+          icon: const Icon(
+            Icons.more_vert_rounded,
+            color: Colors.white,
+            size: 22,
+          ),
           onPressed: _showTopMenu,
           tooltip: "More Options",
         ),
@@ -2949,7 +3402,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     setState(() {
       _showOrderForm = true;
-      _itemController.text = _adminBannerTitle?.isNotEmpty == true ? _adminBannerTitle! : "Biriyani 65";
+      _itemController.text =
+          _adminBannerTitle?.isNotEmpty == true
+              ? _adminBannerTitle!
+              : "Biriyani 65";
       final qty = int.tryParse(_quantityController.text.trim()) ?? 1;
       _quantityController.text = qty.toString();
       _budgetController.text = (_selectedOfferUnitPrice * qty).toString();
@@ -3003,7 +3459,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         const SizedBox(height: 14),
 
                         // Form card content inside popup
-                        _buildOrderFormCard(sheetContext: ctx, setSheetState: setSheetState),
+                        _buildOrderFormCard(
+                          sheetContext: ctx,
+                          setSheetState: setSheetState,
+                        ),
                       ],
                     ),
                   ),
@@ -3734,7 +4193,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const CircleAvatar(radius: 3.5, backgroundColor: Color(0xFFDC2626)),
+                  const CircleAvatar(
+                    radius: 3.5,
+                    backgroundColor: Color(0xFFDC2626),
+                  ),
                   const SizedBox(width: 6),
                   Text(
                     "Service Closed • Opens at ${_format24to12(_scheduleStartTime)} (Tap for details)",
@@ -3877,7 +4339,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
             return Dialog(
               backgroundColor: Colors.transparent,
-              insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 20,
+                vertical: 24,
+              ),
               child: Container(
                 constraints: const BoxConstraints(maxWidth: 400),
                 decoration: BoxDecoration(
@@ -3911,7 +4376,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   color: Color(0xFFF1F5F9),
                                   shape: BoxShape.circle,
                                 ),
-                                child: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 18,
+                                  color: Color(0xFF64748B),
+                                ),
                               ),
                             ),
                           ),
@@ -3925,10 +4394,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             decoration: BoxDecoration(
                               color: const Color(0xFFFFFBEB),
                               shape: BoxShape.circle,
-                              border: Border.all(color: const Color(0xFFFDE68A), width: 2.5),
+                              border: Border.all(
+                                color: const Color(0xFFFDE68A),
+                                width: 2.5,
+                              ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: const Color(0xFFEA580C).withValues(alpha: 0.12),
+                                  color: const Color(
+                                    0xFFEA580C,
+                                  ).withValues(alpha: 0.12),
                                   blurRadius: 16,
                                   offset: const Offset(0, 4),
                                 ),
@@ -3944,16 +4418,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                           // Closed Badge
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 5,
+                            ),
                             decoration: BoxDecoration(
                               color: const Color(0xFFFEE2E2),
                               borderRadius: BorderRadius.circular(20),
-                              border: Border.all(color: const Color(0xFFFCA5A5)),
+                              border: Border.all(
+                                color: const Color(0xFFFCA5A5),
+                              ),
                             ),
                             child: const Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                CircleAvatar(radius: 3.5, backgroundColor: Color(0xFFDC2626)),
+                                CircleAvatar(
+                                  radius: 3.5,
+                                  backgroundColor: Color(0xFFDC2626),
+                                ),
                                 SizedBox(width: 6),
                                 Text(
                                   "SERVICE CURRENTLY CLOSED",
@@ -4001,7 +4483,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             decoration: BoxDecoration(
                               color: const Color(0xFFF8FAFC),
                               borderRadius: BorderRadius.circular(16),
-                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                              border: Border.all(
+                                color: const Color(0xFFE2E8F0),
+                              ),
                             ),
                             child: Column(
                               children: [
@@ -4018,7 +4502,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    const Icon(Icons.alarm_on_rounded, color: Color(0xFFEA580C), size: 18),
+                                    const Icon(
+                                      Icons.alarm_on_rounded,
+                                      color: Color(0xFFEA580C),
+                                      size: 18,
+                                    ),
                                     const SizedBox(width: 6),
                                     Text(
                                       "$startFormatted – $endFormatted",
@@ -4031,7 +4519,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   ],
                                 ),
                                 const SizedBox(height: 10),
-                                const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                                const Divider(
+                                  height: 1,
+                                  color: Color(0xFFE2E8F0),
+                                ),
                                 const SizedBox(height: 10),
 
                                 // Countdown Timer
@@ -4047,11 +4538,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       ),
                                     ),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
                                       decoration: BoxDecoration(
                                         color: const Color(0xFFFEF3C7),
                                         borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: const Color(0xFFFDE68A)),
+                                        border: Border.all(
+                                          color: const Color(0xFFFDE68A),
+                                        ),
                                       ),
                                       child: Text(
                                         _formatSeconds(_secondsUntilOpen),
@@ -4081,7 +4577,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   Navigator.of(dialogCtx).pop();
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(
-                                      content: Text('🎉 Store is now OPEN for orders!'),
+                                      content: Text(
+                                        '🎉 Store is now OPEN for orders!',
+                                      ),
                                       backgroundColor: Color(0xFF16A34A),
                                     ),
                                   );
@@ -4090,12 +4588,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 }
                               },
                               icon: const Icon(Icons.refresh_rounded, size: 15),
-                              label: const Text('Check Status Again', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                              label: const Text(
+                                'Check Status Again',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF142B4A),
-                                padding: const EdgeInsets.symmetric(vertical: 11),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.2),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 11,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                side: const BorderSide(
+                                  color: Color(0xFFCBD5E1),
+                                  width: 1.2,
+                                ),
                               ),
                             ),
                           ),
@@ -4130,7 +4641,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         errorBuilder: (_, __, ___) => _buildBannerPlaceholder(),
       );
     }
-    if (_adminBannerUrl != null && _adminBannerUrl!.trim().isNotEmpty && _adminBannerUrl!.startsWith('http')) {
+    if (_adminBannerUrl != null &&
+        _adminBannerUrl!.trim().isNotEmpty &&
+        _adminBannerUrl!.startsWith('http')) {
       return Image.network(
         _adminBannerUrl!,
         fit: BoxFit.cover,
@@ -4189,7 +4702,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           children: [
             const Row(
               children: [
-                Icon(Icons.campaign_rounded, color: Color(0xFFEA580C), size: 17),
+                Icon(
+                  Icons.campaign_rounded,
+                  color: Color(0xFFEA580C),
+                  size: 17,
+                ),
                 SizedBox(width: 6),
                 Text(
                   "Shop Advertisements",
@@ -4273,7 +4790,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                       // Shop Branding Content
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -4282,9 +4802,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: (ad['color'] as Color).withValues(alpha: 0.85),
+                                    color: (ad['color'] as Color).withValues(
+                                      alpha: 0.85,
+                                    ),
                                     borderRadius: BorderRadius.circular(5),
                                   ),
                                   child: Text(
@@ -4299,7 +4824,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ),
                                 const SizedBox(width: 6),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: Colors.black45,
                                     borderRadius: BorderRadius.circular(5),
@@ -4307,7 +4835,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Icon(Icons.star_rounded, color: Color(0xFFFBBF24), size: 11),
+                                      const Icon(
+                                        Icons.star_rounded,
+                                        color: Color(0xFFFBBF24),
+                                        size: 11,
+                                      ),
                                       const SizedBox(width: 2),
                                       Text(
                                         ad['rating'] as String,
@@ -4348,7 +4880,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             const SizedBox(height: 2),
                             Row(
                               children: [
-                                const Icon(Icons.location_on_rounded, color: Colors.white70, size: 11),
+                                const Icon(
+                                  Icons.location_on_rounded,
+                                  color: Colors.white70,
+                                  size: 11,
+                                ),
                                 const SizedBox(width: 3),
                                 Flexible(
                                   child: Text(
@@ -4388,7 +4924,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               height: 3.5,
               width: isActive ? 14 : 4,
               decoration: BoxDecoration(
-                color: isActive ? const Color(0xFFEA580C) : const Color(0xFFCBD5E1),
+                color:
+                    isActive
+                        ? const Color(0xFFEA580C)
+                        : const Color(0xFFCBD5E1),
                 borderRadius: BorderRadius.circular(2),
               ),
             );
@@ -4397,8 +4936,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ],
     );
   }
-
-
 
   // Dynamic Food Image Loader for Quick Cravings (Network, Memory/Base64, or Asset)
   Widget _buildQuickCravingImage(Map<String, dynamic> dish) {
@@ -4452,7 +4989,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     return placeholderWidget;
   }
-
   // Quick Cravings Suggestions Food Image Buttons
   Widget _buildQuickCravings() {
     final cravings = _filteredCravings;
@@ -4470,7 +5006,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       isVegOnly ? "Pure Veg Delights 🌱" : "Quick Cravings",
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -4487,7 +5027,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: const Color(0xFF86EFAC)),
                 ),
-                child: const Text("VEG ONLY ACTIVE", style: TextStyle(color: Color(0xFF15803D), fontSize: 10, fontWeight: FontWeight.bold)),
+                child: const Text(
+                  "VEG ONLY ACTIVE",
+                  style: TextStyle(
+                    color: Color(0xFF15803D),
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
             ],
           ],
@@ -4505,7 +5052,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               children: [
                 Icon(Icons.search_off_rounded, color: AppColors.textSecondary),
                 SizedBox(width: 8),
-                Text("No items found. Try another search or toggle VEG filter.", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                Text(
+                  "No items found. Try another search or toggle VEG filter.",
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
               ],
             ),
           )
@@ -4660,7 +5213,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   // Custom Food Order Form Card
-  Widget _buildOrderFormCard({BuildContext? sheetContext, StateSetter? setSheetState}) {
+  Widget _buildOrderFormCard({
+    BuildContext? sheetContext,
+    StateSetter? setSheetState,
+  }) {
     return Container(
       key: _orderFormCardKey,
       padding: const EdgeInsets.all(20),
@@ -4696,9 +5252,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       decoration: BoxDecoration(
                         color: AppColors.primaryLight,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFBFDBFE).withValues(alpha: 0.6)),
+                        border: Border.all(
+                          color: const Color(0xFFBFDBFE).withValues(alpha: 0.6),
+                        ),
                       ),
-                      child: const Icon(Icons.restaurant_rounded, color: AppColors.primary, size: 22),
+                      child: const Icon(
+                        Icons.restaurant_rounded,
+                        color: AppColors.primary,
+                        size: 22,
+                      ),
                     ),
                     const SizedBox(width: 12),
                     const Expanded(
@@ -4721,7 +5283,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             "Select quantity & confirm delivery address",
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textSecondary,
+                            ),
                           ),
                         ],
                       ),
@@ -4734,7 +5299,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: [
                   Container(
                     margin: const EdgeInsets.only(left: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFFFEF3C7),
                       borderRadius: BorderRadius.circular(8),
@@ -4759,7 +5327,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   if (sheetContext != null) ...[
                     const SizedBox(width: 6),
                     IconButton(
-                      icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 20),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: AppColors.textSecondary,
+                        size: 20,
+                      ),
                       onPressed: () => Navigator.pop(sheetContext),
                       tooltip: 'Close',
                       padding: EdgeInsets.zero,
@@ -4771,9 +5343,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
           const SizedBox(height: 18),
-          _buildTextField('Item Name (Fixed)', TextInputType.text, _itemController, Icons.fastfood_outlined, readOnly: true),
+          _buildTextField(
+            'Item Name (Fixed)',
+            TextInputType.text,
+            _itemController,
+            Icons.fastfood_outlined,
+            readOnly: true,
+          ),
           const SizedBox(height: 14),
-          _buildTextField('Budget (₹) (Fixed)', TextInputType.number, _budgetController, Icons.currency_rupee_rounded, readOnly: true),
+          _buildTextField(
+            'Budget (₹) (Fixed)',
+            TextInputType.number,
+            _budgetController,
+            Icons.currency_rupee_rounded,
+            readOnly: true,
+          ),
           const SizedBox(height: 14),
           _buildQuantityField(setSheetState: setSheetState),
           const SizedBox(height: 14),
@@ -4809,7 +5393,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 final qtyVal = int.tryParse(qtyText);
                 if (qtyText.isEmpty || qtyVal == null || qtyVal <= 0) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Please enter a valid quantity (1 or more)')),
+                    const SnackBar(
+                      content: Text(
+                        'Please enter a valid quantity (1 or more)',
+                      ),
+                    ),
                   );
                   return;
                 }
@@ -4817,14 +5405,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                 // 🛑 Requirement: "cutomer um oru order mudinja tha adutha order podanum athu maari vai"
                 final hasActive = prefs.getBool('has_active_order') ?? false;
-                final activeStatus = (prefs.getString('active_order_status') ?? '').toLowerCase();
-                final existingOrderId = prefs.getString('active_order_id') ?? '';
-                if (hasActive && activeStatus != 'delivered' && activeStatus != 'cancelled' && existingOrderId.isNotEmpty) {
+                final activeStatus =
+                    (prefs.getString('active_order_status') ?? '')
+                        .toLowerCase();
+                final existingOrderId =
+                    prefs.getString('active_order_id') ?? '';
+                if (hasActive &&
+                    activeStatus != 'delivered' &&
+                    activeStatus != 'cancelled' &&
+                    existingOrderId.isNotEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Row(
                         children: [
-                          const Icon(Icons.info_outline_rounded, color: Colors.white, size: 20),
+                          const Icon(
+                            Icons.info_outline_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -4847,18 +5445,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                 final userId = prefs.getString('user_id') ?? 'usr_001';
                 final custName = prefs.getString('user_name') ?? 'Customer';
-                final custPhone = prefs.getString('mobile_number') ?? '+91 98765 43210';
-                final custAddrRaw = (_deliveryLocationController.text.trim().isNotEmpty &&
-                        !_deliveryLocationController.text.trim().toLowerCase().contains('live gps') &&
-                        _deliveryLocationController.text.trim() != 'Detecting...')
-                    ? _deliveryLocationController.text.trim()
-                    : (_currentAddressFull.isNotEmpty && !_currentAddressFull.toLowerCase().contains('live gps')
-                        ? _currentAddressFull
-                        : "Kumbakonam, Thanjavur District, Tamil Nadu 612001");
-                final custAddr = custAddrRaw
-                    .replaceAll(RegExp(r'\bmatthi,?\s*', caseSensitive: false), '')
-                    .replaceAll(RegExp(r'\bmathi,?\s*', caseSensitive: false), '')
-                    .trim();
+                final custPhone =
+                    prefs.getString('mobile_number') ?? '+91 98765 43210';
+                final custAddrRaw =
+                    (_deliveryLocationController.text.trim().isNotEmpty &&
+                            !_deliveryLocationController.text
+                                .trim()
+                                .toLowerCase()
+                                .contains('live gps') &&
+                            _deliveryLocationController.text.trim() !=
+                                'Detecting...')
+                        ? _deliveryLocationController.text.trim()
+                        : (_currentAddressFull.isNotEmpty &&
+                                !_currentAddressFull.toLowerCase().contains(
+                                  'live gps',
+                                )
+                            ? _currentAddressFull
+                            : "Kumbakonam, Thanjavur District, Tamil Nadu 612001");
+                final custAddr =
+                    custAddrRaw
+                        .replaceAll(
+                          RegExp(r'\bmatthi,?\s*', caseSensitive: false),
+                          '',
+                        )
+                        .replaceAll(
+                          RegExp(r'\bmathi,?\s*', caseSensitive: false),
+                          '',
+                        )
+                        .trim();
 
                 // ⚡ Fast: Live GPS coordinates of selected customer address
                 final orderLat = _customerLocation.latitude;
@@ -4885,35 +5499,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 String newOrderId = "ORD-${1000 + Random().nextInt(9000)}";
 
                 // Retrieve or generate customer's fixed OTP
-                String customerFixedOtp = prefs.getString('customer_fixed_order_otp') ?? '';
+                String customerFixedOtp =
+                    prefs.getString('customer_fixed_order_otp') ?? '';
                 if (customerFixedOtp.isEmpty) {
                   final digits = custPhone.replaceAll(RegExp(r'\D'), '');
                   if (digits.length >= 4) {
                     customerFixedOtp = digits.substring(digits.length - 4);
                   } else {
-                    customerFixedOtp = (1000 + Random().nextInt(9000)).toString();
+                    customerFixedOtp =
+                        (1000 + Random().nextInt(9000)).toString();
                   }
-                  await prefs.setString('customer_fixed_order_otp', customerFixedOtp);
+                  await prefs.setString(
+                    'customer_fixed_order_otp',
+                    customerFixedOtp,
+                  );
                 }
 
                 try {
                   // Call backend to create the real order in MongoDB with customer's fixed OTP
-                  final res = await http.post(
-                    ApiConfig.orderCreate,
-                    headers: {'Content-Type': 'application/json'},
-                    body: jsonEncode({
-                      'user_id': userId,
-                      'customer_name': custName,
-                      'customer_phone': custPhone,
-                      'delivery_address': custAddr,
-                      'item_name': itemText,
-                      'quantity': qtyVal,
-                      'budget': budgetVal,
-                      'cod_otp': customerFixedOtp,
-                      'customer_latitude': orderLat,
-                      'customer_longitude': orderLng,
-                    }),
-                  ).timeout(const Duration(seconds: 15));
+                  final res = await http
+                      .post(
+                        ApiConfig.orderCreate,
+                        headers: {'Content-Type': 'application/json'},
+                        body: jsonEncode({
+                          'user_id': userId,
+                          'customer_name': custName,
+                          'customer_phone': custPhone,
+                          'delivery_address': custAddr,
+                          'item_name': itemText,
+                          'quantity': qtyVal,
+                          'budget': budgetVal,
+                          'cod_otp': customerFixedOtp,
+                          'customer_latitude': orderLat,
+                          'customer_longitude': orderLng,
+                        }),
+                      )
+                      .timeout(const Duration(seconds: 15));
                   if (res.statusCode == 200 || res.statusCode == 201) {
                     final data = jsonDecode(res.body);
                     if (data['order'] != null) {
@@ -4922,13 +5543,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       }
                       if (data['order']['cod_otp'] != null) {
                         customerFixedOtp = data['order']['cod_otp'].toString();
-                        await prefs.setString('customer_fixed_order_otp', customerFixedOtp);
+                        await prefs.setString(
+                          'customer_fixed_order_otp',
+                          customerFixedOtp,
+                        );
                       }
                     }
                   } else {
                     final data = jsonDecode(res.body);
-                    final isGeofenceErr = data['error'] == 'GEOFENCE_RESTRICTION' ||
-                        (data['message'] != null && data['message'].toString().contains('unavailable in your location'));
+                    final isGeofenceErr =
+                        data['error'] == 'GEOFENCE_RESTRICTION' ||
+                        (data['message'] != null &&
+                            data['message'].toString().contains(
+                              'unavailable in your location',
+                            ));
                     if (mounted) {
                       setState(() {
                         isSearchingRider = false;
@@ -4937,7 +5565,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       if (isGeofenceErr) {
                         _showGeofenceRestrictionDialog();
                       } else {
-                        final errMsg = data['error'] ?? data['message'] ?? 'Failed to create order on server';
+                        final errMsg =
+                            data['error'] ??
+                            data['message'] ??
+                            'Failed to create order on server';
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(errMsg),
@@ -4979,20 +5610,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     _orderBillImages = [];
                   });
                 }
-                await prefs.remove('order_${newOrderId}_chat_messages'); // Reset chat for fresh new order
+                await prefs.remove(
+                  'order_${newOrderId}_chat_messages',
+                ); // Reset chat for fresh new order
                 await prefs.remove('has_notified_partner_accepted_$newOrderId');
-                await prefs.remove('order_${newOrderId}_notified_collected_items');
+                await prefs.remove(
+                  'order_${newOrderId}_notified_collected_items',
+                );
                 await prefs.remove('has_notified_bill_ack_$newOrderId');
                 await prefs.remove('has_notified_payment_success_$newOrderId');
                 await prefs.remove('has_notified_delivered_$newOrderId');
                 await prefs.setString('active_order_item', itemText);
-                await prefs.setString('active_order_budget', _budgetController.text.trim());
-                await prefs.setString('active_order_quantity', qtyVal.toString());
+                await prefs.setString(
+                  'active_order_budget',
+                  _budgetController.text.trim(),
+                );
+                await prefs.setString(
+                  'active_order_quantity',
+                  qtyVal.toString(),
+                );
                 _orderSearchStartTime = DateTime.now();
                 _allBusyHitCount = 0;
                 await prefs.setString('active_order_customer_name', custName);
                 await prefs.setString('active_order_customer_phone', custPhone);
-                await prefs.setString('active_order_customer_address', custAddr);
+                await prefs.setString(
+                  'active_order_customer_address',
+                  custAddr,
+                );
                 await prefs.setString('active_order_status', 'pending');
                 await prefs.setBool('active_order_partner_accepted', false);
                 await prefs.setBool('active_order_bill_sent', false);
@@ -5032,7 +5676,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.check_circle_outline_rounded, color: Colors.white, size: 20),
+                  Icon(
+                    Icons.check_circle_outline_rounded,
+                    color: Colors.white,
+                    size: 20,
+                  ),
                   SizedBox(width: 8),
                   Text('Order Now'),
                 ],
@@ -5044,7 +5692,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildTextField(String label, TextInputType type, TextEditingController controller, IconData icon, {bool readOnly = false}) {
+  Widget _buildTextField(
+    String label,
+    TextInputType type,
+    TextEditingController controller,
+    IconData icon, {
+    bool readOnly = false,
+  }) {
     return Container(
       decoration: BoxDecoration(
         color: readOnly ? const Color(0xFFF1F5F9) : AppColors.background,
@@ -5062,14 +5716,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         decoration: InputDecoration(
           prefixIcon: Icon(icon, color: AppColors.primaryDark, size: 20),
-          suffixIcon: readOnly ? const Tooltip(message: "Fixed value", child: Icon(Icons.lock_outline_rounded, size: 18, color: Color(0xFF94A3B8))) : null,
+          suffixIcon:
+              readOnly
+                  ? const Tooltip(
+                    message: "Fixed value",
+                    child: Icon(
+                      Icons.lock_outline_rounded,
+                      size: 18,
+                      color: Color(0xFF94A3B8),
+                    ),
+                  )
+                  : null,
           labelText: label,
-          labelStyle: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+          labelStyle: const TextStyle(
+            fontSize: 12,
+            color: AppColors.textSecondary,
+          ),
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,
           filled: false,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 14,
+          ),
         ),
       ),
     );
@@ -5089,12 +5759,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               controller: _quantityController,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              style: const TextStyle(fontSize: 14, color: AppColors.textPrimary, fontWeight: FontWeight.w700),
+              style: const TextStyle(
+                fontSize: 14,
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w700,
+              ),
               onChanged: (val) {
                 final current = int.tryParse(val.trim());
                 if (current != null && current > 0) {
                   setState(() {
-                    _budgetController.text = (_selectedOfferUnitPrice * current).toString();
+                    _budgetController.text =
+                        (_selectedOfferUnitPrice * current).toString();
                   });
                   if (setSheetState != null) {
                     setSheetState(() {});
@@ -5102,26 +5777,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 }
               },
               decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.format_list_numbered_rounded, color: AppColors.primaryDark, size: 20),
+                prefixIcon: Icon(
+                  Icons.format_list_numbered_rounded,
+                  color: AppColors.primaryDark,
+                  size: 20,
+                ),
                 labelText: 'Quantity (tap or use +/-)',
-                labelStyle: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                labelStyle: TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textSecondary,
+                ),
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
                 filled: false,
-                contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
               ),
             ),
           ),
           IconButton(
-            icon: const Icon(Icons.remove_circle_outline_rounded, color: AppColors.primaryDark, size: 22),
+            icon: const Icon(
+              Icons.remove_circle_outline_rounded,
+              color: AppColors.primaryDark,
+              size: 22,
+            ),
             onPressed: () {
-              final current = int.tryParse(_quantityController.text.trim()) ?? 1;
+              final current =
+                  int.tryParse(_quantityController.text.trim()) ?? 1;
               if (current > 1) {
                 final newQ = current - 1;
                 setState(() {
                   _quantityController.text = newQ.toString();
-                  _budgetController.text = (_selectedOfferUnitPrice * newQ).toString();
+                  _budgetController.text =
+                      (_selectedOfferUnitPrice * newQ).toString();
                 });
                 if (setSheetState != null) {
                   setSheetState(() {});
@@ -5131,13 +5822,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             tooltip: "Decrease quantity",
           ),
           IconButton(
-            icon: const Icon(Icons.add_circle_outline_rounded, color: AppColors.primaryDark, size: 22),
+            icon: const Icon(
+              Icons.add_circle_outline_rounded,
+              color: AppColors.primaryDark,
+              size: 22,
+            ),
             onPressed: () {
-              final current = int.tryParse(_quantityController.text.trim()) ?? 1;
+              final current =
+                  int.tryParse(_quantityController.text.trim()) ?? 1;
               final newQ = current + 1;
               setState(() {
                 _quantityController.text = newQ.toString();
-                _budgetController.text = (_selectedOfferUnitPrice * newQ).toString();
+                _budgetController.text =
+                    (_selectedOfferUnitPrice * newQ).toString();
               });
               if (setSheetState != null) {
                 setSheetState(() {});
@@ -6246,9 +6943,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildDropdown({StateSetter? setSheetState}) {
-    final displayAddress = _deliveryLocationController.text.trim().isNotEmpty
-        ? _deliveryLocationController.text.trim()
-        : (_currentAddressFull.isNotEmpty ? _currentAddressFull : "Detecting live GPS location...");
+    final displayAddress =
+        _deliveryLocationController.text.trim().isNotEmpty
+            ? _deliveryLocationController.text.trim()
+            : (_currentAddressFull.isNotEmpty
+                ? _currentAddressFull
+                : "Detecting live GPS location...");
 
     return Container(
       decoration: BoxDecoration(
@@ -6272,7 +6972,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           child: Row(
             children: [
-              const Icon(Icons.location_on_rounded, color: Color(0xFFEA580C), size: 22),
+              const Icon(
+                Icons.location_on_rounded,
+                color: Color(0xFFEA580C),
+                size: 22,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -6285,14 +6989,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         const Flexible(
                           child: Text(
                             'Delivery Location',
-                            style: TextStyle(fontSize: 11, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         const SizedBox(width: 6),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
                           decoration: BoxDecoration(
                             color: const Color(0xFFDCFCE7),
                             borderRadius: BorderRadius.circular(6),
@@ -6301,11 +7012,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.gps_fixed_rounded, size: 9, color: Color(0xFF15803D)),
+                              Icon(
+                                Icons.gps_fixed_rounded,
+                                size: 9,
+                                color: Color(0xFF15803D),
+                              ),
                               SizedBox(width: 3),
                               Text(
                                 "Live GPS",
-                                style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFF15803D)),
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF15803D),
+                                ),
                               ),
                             ],
                           ),
@@ -6315,7 +7034,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     const SizedBox(height: 3),
                     Text(
                       displayAddress,
-                      style: const TextStyle(fontSize: 13, color: AppColors.textPrimary, fontWeight: FontWeight.w700),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -6326,11 +7049,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               IconButton(
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.my_location_rounded, color: AppColors.primary, size: 19),
+                icon: const Icon(
+                  Icons.my_location_rounded,
+                  color: AppColors.primary,
+                  size: 19,
+                ),
                 tooltip: "Re-detect exact live location",
-                onPressed: () => _requestLiveLocation(forceOverrideAddress: true),
+                onPressed:
+                    () => _requestLiveLocation(forceOverrideAddress: true),
               ),
-              const Icon(Icons.keyboard_arrow_right_rounded, color: AppColors.textMuted, size: 18),
+              const Icon(
+                Icons.keyboard_arrow_right_rounded,
+                color: AppColors.textMuted,
+                size: 18,
+              ),
             ],
           ),
         ),
@@ -6351,11 +7083,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _orderSearchStartTime ??= DateTime.now();
     _allBusyHitCount = 0;
     _searchRiderTimer?.cancel();
-    _searchRiderTimer = Timer.periodic(const Duration(milliseconds: 2500), (timer) async {
+    _searchRiderTimer = Timer.periodic(const Duration(milliseconds: 2500), (
+      timer,
+    ) async {
       if (_isPollingRider) return;
       _isPollingRider = true;
       try {
-        final response = await http.get(ApiConfig.orderById(orderId)).timeout(const Duration(seconds: 3));
+        final response = await http
+            .get(ApiConfig.orderById(orderId))
+            .timeout(const Duration(seconds: 3));
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body);
           final order = data['order'];
@@ -6364,10 +7100,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (st == 'cancelled') {
               timer.cancel();
               AlarmService.stopCustomerOrderListeningService();
-              final reason = order['cancel_reason'] ?? 'Order was cancelled';
+              final reason = (order['cancel_reason'] ?? 'Order was cancelled').toString();
               final p = await SharedPreferences.getInstance();
               await p.setBool('has_active_order', false);
               await p.setString('active_order_status', 'cancelled');
+              await p.setBool('active_order_partner_accepted', false);
               await p.remove('active_order_id');
               await _checkFirstTimeOfferStatus(forceServerCheck: true);
               await _loadActiveOfferBanner();
@@ -6378,19 +7115,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   showDeliveryDetails = false;
                   showCancelButtonContainer = false;
                 });
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Row(
-                      children: [
-                        const Icon(Icons.cancel_rounded, color: Colors.white, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(child: Text("Order cancelled: $reason")),
-                      ],
+
+                final bool isNoPartner = reason.toLowerCase().contains('no_partner') ||
+                    reason.toLowerCase().contains('no delivery partner') ||
+                    reason.toLowerCase().contains('partner unavailable') ||
+                    reason.toLowerCase().contains('partners busy') ||
+                    reason.toLowerCase().contains('zero_online') ||
+                    reason.toLowerCase().contains('all_busy') ||
+                    reason.toLowerCase().contains('system_no_partner');
+
+                if (isNoPartner) {
+                  _showPartnerUnavailableDialog(
+                    title: reason.toLowerCase().contains('busy')
+                        ? 'All Delivery Partners Busy'
+                        : 'No Delivery Partners Available Now',
+                    message: reason.toLowerCase().contains('busy')
+                        ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available.'
+                        : 'No delivery partners are currently available in your area. We will notify you as soon as a delivery partner becomes available.',
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Row(
+                        children: [
+                          const Icon(Icons.cancel_rounded, color: Colors.white, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text("Order cancelled: $reason")),
+                        ],
+                      ),
+                      backgroundColor: AppColors.danger,
+                      duration: const Duration(seconds: 4),
                     ),
-                    backgroundColor: AppColors.danger,
-                    duration: const Duration(seconds: 4),
-                  ),
-                );
+                  );
+                }
               }
               return;
             }
@@ -6418,12 +7175,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
               _loadActiveOfferBanner();
 
-              final bool alreadyNotified = p.getBool('has_notified_delivered_$curOId') ?? false;
+              final bool alreadyNotified =
+                  p.getBool('has_notified_delivered_$curOId') ?? false;
               if (!alreadyNotified) {
                 await p.setBool('has_notified_delivered_$curOId', true);
-                final pName = (order['partner_name'] != null && order['partner_name'].toString().trim().isNotEmpty)
-                    ? order['partner_name'].toString().trim()
-                    : 'Delivery Partner';
+                final pName =
+                    (order['partner_name'] != null &&
+                            order['partner_name'].toString().trim().isNotEmpty)
+                        ? order['partner_name'].toString().trim()
+                        : 'Delivery Partner';
                 await AppNotificationService.showOrderDeliveredCustomerNotification(
                   orderId: curOId,
                   partnerName: pName,
@@ -6444,83 +7204,164 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 });
 
                 final num? bGrand = order['grand_total'] ?? order['budget'];
-                final double finalTot = (bGrand != null && bGrand > 0) ? bGrand.toDouble() : 0.0;
+                final double finalTot =
+                    (bGrand != null && bGrand > 0) ? bGrand.toDouble() : 0.0;
                 final num? bFood = order['item_total'];
                 final num? bTip = order['tip_amount'];
-                final String payMethod = order['payment_method']?.toString() ?? 'Payment Successful';
+                final String payMethod =
+                    order['payment_method']?.toString() ?? 'Payment Successful';
 
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => FullScreenPaymentSuccessScreen(
-                      orderId: curOId,
-                      totalAmount: finalTot,
-                      foodPrice: bFood?.toDouble(),
-                      tipAmount: bTip?.toDouble(),
-                      paymentMethod: payMethod,
-                      isDeliveryPartner: false,
-                    ),
+                    builder:
+                        (_) => FullScreenPaymentSuccessScreen(
+                          orderId: curOId,
+                          totalAmount: finalTot,
+                          foodPrice: bFood?.toDouble(),
+                          tipAmount: bTip?.toDouble(),
+                          paymentMethod: payMethod,
+                          isDeliveryPartner: false,
+                        ),
                   ),
                 );
               }
               return;
             }
 
-            final isAccepted = (st == 'accepted' ||
-                st == 'purchasing_food' ||
-                st == 'bill_sent' ||
-                st == 'picked_up' ||
-                st == 'in_transit');
+            final isAccepted =
+                (st == 'accepted' ||
+                    st == 'purchasing_food' ||
+                    st == 'bill_sent' ||
+                    st == 'picked_up' ||
+                    st == 'in_transit');
 
             if (isAccepted) {
               final pId = (order['partner_id'] ?? '').toString().trim();
-              String pName = (order['partner_name'] != null && order['partner_name'].toString().trim().isNotEmpty)
-                  ? order['partner_name'].toString().trim()
-                  : 'Delivery Partner';
-              String pPhone = (order['partner_phone'] != null && order['partner_phone'].toString().trim().isNotEmpty)
-                  ? order['partner_phone'].toString().trim()
-                  : '';
-              final pPic = (order['partner_profile_picture'] != null && order['partner_profile_picture'].toString().trim().isNotEmpty)
-                  ? order['partner_profile_picture'].toString().trim()
-                  : (order['partner_photo_url'] ?? (pId.isNotEmpty ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId' : null));
+              String pName =
+                  (order['partner_name'] != null &&
+                          order['partner_name'].toString().trim().isNotEmpty)
+                      ? order['partner_name'].toString().trim()
+                      : 'Delivery Partner';
+              String pPhone =
+                  (order['partner_phone'] != null &&
+                          order['partner_phone'].toString().trim().isNotEmpty)
+                      ? order['partner_phone'].toString().trim()
+                      : '';
+              final pPic =
+                  (order['partner_profile_picture'] != null &&
+                          order['partner_profile_picture']
+                              .toString()
+                              .trim()
+                              .isNotEmpty)
+                      ? order['partner_profile_picture'].toString().trim()
+                      : (order['partner_photo_url'] ??
+                          (pId.isNotEmpty
+                              ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId'
+                              : null));
               final pOtp = (order['cod_otp'] ?? '').toString();
 
               final p = await SharedPreferences.getInstance();
-              if (pName.isNotEmpty && p.getString('active_order_partner_name') != pName) await p.setString('active_order_partner_name', pName);
-              if (pPhone.isNotEmpty && p.getString('active_order_partner_phone') != pPhone) await p.setString('active_order_partner_phone', pPhone);
-              if (pId.isNotEmpty && p.getString('active_order_partner_id') != pId) await p.setString('active_order_partner_id', pId);
-              if (pPic != null && pPic.isNotEmpty && p.getString('active_order_partner_image') != pPic) await p.setString('active_order_partner_image', pPic);
-              if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp) await p.setString('active_cod_otp', pOtp);
-              if (p.getString('active_order_status') != order['status']) await p.setString('active_order_status', order['status']);
-              if (p.getBool('active_order_partner_accepted') != true) await p.setBool('active_order_partner_accepted', true);
+              if (pName.isNotEmpty &&
+                  p.getString('active_order_partner_name') != pName) {
+                await p.setString('active_order_partner_name', pName);
+              }
+              if (pPhone.isNotEmpty &&
+                  p.getString('active_order_partner_phone') != pPhone) {
+                await p.setString('active_order_partner_phone', pPhone);
+              }
+              if (pId.isNotEmpty &&
+                  p.getString('active_order_partner_id') != pId) {
+                await p.setString('active_order_partner_id', pId);
+              }
+              if (pPic != null &&
+                  pPic.isNotEmpty &&
+                  p.getString('active_order_partner_image') != pPic) {
+                await p.setString('active_order_partner_image', pPic);
+              }
+              if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp) {
+                await p.setString('active_cod_otp', pOtp);
+              }
+              if (p.getString('active_order_status') != order['status']) {
+                await p.setString('active_order_status', order['status']);
+              }
+              if (p.getBool('active_order_partner_accepted') != true) {
+                await p.setBool('active_order_partner_accepted', true);
+              }
+
+              final String pr = (order['price_range'] ?? '').toString().trim();
+              final String prStatus =
+                  (order['price_range_status'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+              final String orderType =
+                  (order['order_type'] ?? '').toString().toLowerCase().trim();
+              final bool isWelcomeOffer =
+                  order['is_welcome_offer'] == true ||
+                  orderType == 'welcome_offer';
+              if (!isWelcomeOffer && pr.isNotEmpty && prStatus == 'pending') {
+                _checkAndShowCustomerPriceRangeDialog(
+                  orderId: (order['order_id'] ?? orderId).toString(),
+                  partnerName: pName,
+                  partnerPhone: pPhone,
+                  partnerPhoto: pPic,
+                  priceRange: pr,
+                );
+              }
               final orderBillUrl = (order['bill_image_url'] ?? '').toString();
               List<String> bImages = [];
               if (order['bill_images'] is List) {
-                bImages = (order['bill_images'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+                bImages =
+                    (order['bill_images'] as List)
+                        .map((e) => e.toString().trim())
+                        .where((e) => e.isNotEmpty)
+                        .toList();
               }
               if (bImages.isNotEmpty) {
-                await p.setStringList('order_${order['order_id']}_bill_images', bImages);
+                await p.setStringList(
+                  'order_${order['order_id']}_bill_images',
+                  bImages,
+                );
                 await p.setStringList('active_order_bill_images', bImages);
-                await p.setString('order_${order['order_id']}_bill_image', bImages.first);
+                await p.setString(
+                  'order_${order['order_id']}_bill_image',
+                  bImages.first,
+                );
                 await p.setString('active_order_bill_image', bImages.first);
               } else if (orderBillUrl.isNotEmpty) {
-                await p.setString('order_${order['order_id']}_bill_image', orderBillUrl);
+                await p.setString(
+                  'order_${order['order_id']}_bill_image',
+                  orderBillUrl,
+                );
                 await p.setString('active_order_bill_image', orderBillUrl);
-                await p.setStringList('order_${order['order_id']}_bill_images', [orderBillUrl]);
-                await p.setStringList('active_order_bill_images', [orderBillUrl]);
+                await p.setStringList(
+                  'order_${order['order_id']}_bill_images',
+                  [orderBillUrl],
+                );
+                await p.setStringList('active_order_bill_images', [
+                  orderBillUrl,
+                ]);
               }
 
-              final effectiveBillImgs = bImages.isNotEmpty
-                  ? bImages
-                  : (orderBillUrl.isNotEmpty
-                      ? [orderBillUrl]
-                      : (p.getStringList('order_${order['order_id']}_bill_images') ?? <String>[]));
-              final bool billImgsChanged = effectiveBillImgs.isNotEmpty &&
+              final effectiveBillImgs =
+                  bImages.isNotEmpty
+                      ? bImages
+                      : (orderBillUrl.isNotEmpty
+                          ? [orderBillUrl]
+                          : (p.getStringList(
+                                'order_${order['order_id']}_bill_images',
+                              ) ??
+                              <String>[]));
+              final bool billImgsChanged =
+                  effectiveBillImgs.isNotEmpty &&
                   (effectiveBillImgs.length != _orderBillImages.length ||
-                   (_orderBillImages.isNotEmpty && effectiveBillImgs.first != _orderBillImages.first));
+                      (_orderBillImages.isNotEmpty &&
+                          effectiveBillImgs.first != _orderBillImages.first));
 
               final curOId = (order['order_id'] ?? orderId).toString();
-              final bool alreadyNotified = p.getBool('has_notified_partner_accepted_$curOId') ?? false;
+              final bool alreadyNotified =
+                  p.getBool('has_notified_partner_accepted_$curOId') ?? false;
               if (!alreadyNotified) {
                 await p.setBool('has_notified_partner_accepted_$curOId', true);
                 await AppNotificationService.showOrderAcceptedNotification(
@@ -6530,17 +7371,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 );
               }
 
-              final bool hasBill = (st == 'bill_sent') &&
+              final bool hasBill =
+                  (st == 'bill_sent') &&
                   ((order['bill_confirmed'] == true) ||
-                   orderBillUrl.isNotEmpty ||
-                   bImages.isNotEmpty);
+                      orderBillUrl.isNotEmpty ||
+                      bImages.isNotEmpty);
               if (hasBill) {
                 final bool alreadyNotifiedBill =
                     p.getBool('has_notified_bill_ack_$curOId') ?? false;
                 if (!alreadyNotifiedBill) {
                   await p.setBool('has_notified_bill_ack_$curOId', true);
                   final num? gTot = order['grand_total'];
-                  final List? oItems = order['items'] is List ? order['items'] : null;
+                  final List? oItems =
+                      order['items'] is List ? order['items'] : null;
                   await AppNotificationService.showBillAcknowledgementNotification(
                     orderId: curOId,
                     partnerName: pName,
@@ -6550,15 +7393,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 }
               }
 
-              final String payStatus = (order['payment_status'] ?? '').toString().toLowerCase().trim();
-              final bool isPaid = payStatus == 'paid' || payStatus == 'success' || order['is_paid'] == true;
+              final String payStatus =
+                  (order['payment_status'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+              final bool isPaid =
+                  payStatus == 'paid' ||
+                  payStatus == 'success' ||
+                  order['is_paid'] == true;
               if (isPaid) {
                 final bool alreadyNotifiedPayment =
                     p.getBool('has_notified_payment_success_$curOId') ?? false;
                 if (!alreadyNotifiedPayment) {
                   await p.setBool('has_notified_payment_success_$curOId', true);
-                  final num? gTot = order['grand_total'] ?? order['total_amount'];
-                  final String pMethod = (order['payment_method'] ?? 'Online').toString();
+                  final num? gTot =
+                      order['grand_total'] ?? order['total_amount'];
+                  final String pMethod =
+                      (order['payment_method'] ?? 'Online').toString();
                   final String codOtp = (order['cod_otp'] ?? pOtp).toString();
                   await AppNotificationService.showPaymentSuccessNotification(
                     orderId: curOId,
@@ -6572,13 +7424,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
               if (mounted) {
                 final bool wasSearching = isSearchingRider;
-                final bool hasChanged = wasSearching ||
+                final bool hasChanged =
+                    wasSearching ||
                     !showDeliveryDetails ||
                     !hasRiderAccepted ||
                     assignedPartnerName != pName ||
                     assignedPartnerPhone != pPhone ||
                     (pId.isNotEmpty && assignedPartnerId != pId) ||
-                    (pPic != null && pPic.isNotEmpty && assignedPartnerProfileImage != pPic) ||
+                    (pPic != null &&
+                        pPic.isNotEmpty &&
+                        assignedPartnerProfileImage != pPic) ||
                     (pOtp.isNotEmpty && assignedOrderOtp != pOtp) ||
                     billImgsChanged;
 
@@ -6591,7 +7446,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     assignedPartnerName = pName;
                     assignedPartnerPhone = pPhone;
                     if (pId.isNotEmpty) assignedPartnerId = pId;
-                    if (pPic != null && pPic.isNotEmpty) assignedPartnerProfileImage = pPic;
+                    if (pPic != null && pPic.isNotEmpty)
+                      assignedPartnerProfileImage = pPic;
                     if (pOtp.isNotEmpty) assignedOrderOtp = pOtp;
                     if (effectiveBillImgs.isNotEmpty) {
                       _orderBillImages = effectiveBillImgs;
@@ -6621,53 +7477,69 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
             } else {
               // Partner has NOT accepted yet. Check delivery partner availability conditions:
-              // 1. All online delivery partners are busy on deliveries -> immediate alert & cancel
-              // 2. No delivery partner is online -> wait 45s, then alert & cancel
-              // 3. Online delivery partners exist but no one accepted -> wait 5 minutes (300s), then alert & cancel
+              // 1. No delivery partner is online -> wait 4s, then alert & cancel
+              // 2. All online delivery partners are busy on deliveries -> wait ~5s, then alert & cancel
+              // 3. Online delivery partners exist but none assigned -> wait 6s, or max 60s total search timeout
 
               DateTime orderCreatedAt = DateTime.now();
               if (order['created_at'] != null) {
-                final parsed = DateTime.tryParse(order['created_at'].toString());
+                final parsed = DateTime.tryParse(
+                  order['created_at'].toString(),
+                );
                 if (parsed != null) orderCreatedAt = parsed.toLocal();
               } else if (_orderSearchStartTime != null) {
                 orderCreatedAt = _orderSearchStartTime!;
               }
 
-              final int elapsedSec = DateTime.now().difference(orderCreatedAt).inSeconds;
+              final int elapsedSec =
+                  DateTime.now().difference(orderCreatedAt).inSeconds;
 
-              final partnerStats = (data['partner_stats'] as Map<String, dynamic>?) ?? {};
+              final partnerStats =
+                  (data['partner_stats'] as Map<String, dynamic>?) ?? {};
               final bool zeroOnline = partnerStats['zero_online'] == true;
               final bool allBusy = partnerStats['all_busy'] == true;
-              final String? assignedPartner = order['current_assigned_partner_id']?.toString().trim();
-              final bool hasAssignedPartner = assignedPartner != null && assignedPartner.isNotEmpty;
+              final String? assignedPartner =
+                  order['current_assigned_partner_id']?.toString().trim();
+              final bool hasAssignedPartner =
+                  assignedPartner != null && assignedPartner.isNotEmpty;
 
               // 🛑 If order is actively offered to an assigned delivery partner, DO NOT cancel for allBusy or zeroOnline!
-              // The assigned delivery partner has their 2-minute acceptance window to accept the order!
+              // The assigned delivery partner has their acceptance window (25s) to accept the order!
               if (!hasAssignedPartner) {
-                if (allBusy) {
+                if (zeroOnline) {
+                  // If zero delivery partners are online, give 4 seconds for radar search animation then show popup!
+                  if (elapsedSec >= 4) {
+                    timer.cancel();
+                    await _handleNoDeliveryPartnerAvailable(
+                      orderId: orderId,
+                      reason: 'zero_online',
+                      title: 'No Delivery Partners Available Now',
+                      message: 'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.',
+                    );
+                    return;
+                  }
+                } else if (allBusy) {
                   _allBusyHitCount++;
-                  if (_allBusyHitCount >= 6 && elapsedSec >= 20) {
+                  if (_allBusyHitCount >= 2 || elapsedSec >= 5) {
                     timer.cancel();
                     await _handleNoDeliveryPartnerAvailable(
                       orderId: orderId,
                       reason: 'all_busy',
                       title: 'All Delivery Partners Busy',
-                      message: 'All our delivery partners are currently busy with ongoing deliveries. Please try again in a little while.',
+                      message: 'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.',
                     );
                     return;
                   }
                 } else {
                   _allBusyHitCount = 0;
-                }
-
-                if (zeroOnline) {
-                  if (elapsedSec >= 45) {
+                  // If not assigned to any partner (all declined, timed out, or outside range)
+                  if (elapsedSec >= 6) {
                     timer.cancel();
                     await _handleNoDeliveryPartnerAvailable(
                       orderId: orderId,
-                      reason: 'zero_online',
-                      title: 'No Delivery Partners Online',
-                      message: 'No delivery partners are currently online in your area. Please try again in a little while.',
+                      reason: 'no_partner_available',
+                      title: 'No Delivery Partners Available Now',
+                      message: 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.',
                     );
                     return;
                   }
@@ -6676,13 +7548,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _allBusyHitCount = 0;
               }
 
-              if (elapsedSec >= 300) {
+              if (elapsedSec >= 60) {
                 timer.cancel();
                 await _handleNoDeliveryPartnerAvailable(
                   orderId: orderId,
-                  reason: 'no_partner_accepted_5min',
-                  title: 'Delivery Partners Unavailable',
-                  message: 'None of our delivery partners were able to accept your order right now. Please try again in a little while.',
+                  reason: 'no_partner_accepted_timeout',
+                  title: 'No Delivery Partners Available Now',
+                  message: 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.',
                 );
                 return;
               }
@@ -6707,38 +7579,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     AlarmService.stopCustomerOrderListeningService();
 
     final prefs = await SharedPreferences.getInstance();
-    final String uId = prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
-    final String cName = prefs.getString('active_order_customer_name') ?? prefs.getString('user_name') ?? 'Customer';
-    final String cPhone = prefs.getString('active_order_customer_phone') ?? prefs.getString('mobile_number') ?? '';
+    final String uId =
+        prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
+    final String cName =
+        prefs.getString('active_order_customer_name') ??
+        prefs.getString('user_name') ??
+        'Customer';
+    final String cPhone =
+        prefs.getString('active_order_customer_phone') ??
+        prefs.getString('mobile_number') ??
+        '';
 
     // 1. Cancel active order in backend
     try {
-      await http.post(
-        ApiConfig.orderCancel,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'order_id': orderId,
-          'cancel_reason': message,
-          'cancelled_by': 'system_no_partner',
-        }),
-      ).timeout(const Duration(seconds: 4));
+      await http
+          .post(
+            ApiConfig.orderCancel,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'order_id': orderId,
+              'cancel_reason': message,
+              'cancelled_by': 'system_no_partner',
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
     } catch (e) {
       debugPrint("Auto cancel error: $e");
     }
 
     // 2. Register as waiting customer so they get notified when partner is available
     try {
-      await http.post(
-        ApiConfig.orderWaitingCustomer,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'user_id': uId,
-          'customer_name': cName,
-          'customer_phone': cPhone,
-          'reason': reason,
-          'order_id': orderId,
-        }),
-      ).timeout(const Duration(seconds: 4));
+      await http
+          .post(
+            ApiConfig.orderWaitingCustomer,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'user_id': uId,
+              'customer_name': cName,
+              'customer_phone': cPhone,
+              'reason': reason,
+              'order_id': orderId,
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
     } catch (e) {
       debugPrint("Register waiting customer error: $e");
     }
@@ -6773,7 +7656,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       barrierDismissible: false,
       builder: (BuildContext ctx) {
         return Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
           elevation: 8,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
@@ -6790,7 +7675,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   decoration: BoxDecoration(
                     color: const Color(0xFFFFF3E0),
                     shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFFFFB74D), width: 1.5),
+                    border: Border.all(
+                      color: const Color(0xFFFFB74D),
+                      width: 1.5,
+                    ),
                   ),
                   child: const Center(
                     child: Icon(
@@ -6825,7 +7713,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 14),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
                   decoration: BoxDecoration(
                     color: const Color(0xFFF1F5F9),
                     borderRadius: BorderRadius.circular(10),
@@ -6833,7 +7724,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: const [
-                      Icon(Icons.notifications_active_outlined, size: 16, color: Color(0xFF2563EB)),
+                      Icon(
+                        Icons.notifications_active_outlined,
+                        size: 16,
+                        color: Color(0xFF2563EB),
+                      ),
                       SizedBox(width: 8),
                       Flexible(
                         child: Text(
@@ -6883,6 +7778,187 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  void _startCustomerNotificationPolling() {
+    _customerNotificationTimer?.cancel();
+    _customerNotificationTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      await _checkCustomerNotifications();
+    });
+    Future.delayed(const Duration(seconds: 3), () {
+      _checkCustomerNotifications();
+    });
+  }
+
+  Future<void> _checkCustomerNotifications() async {
+    if (_isCheckingCustomerNotifs) return;
+    _isCheckingCustomerNotifs = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uId = prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
+      if (uId.isEmpty) return;
+
+      final res = await http.get(ApiConfig.orderNotifications(uId)).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final notifs = (data['notifications'] as List?) ?? [];
+        if (notifs.isNotEmpty) {
+          final List<String> readIds = [];
+          for (final n in notifs) {
+            final nid = n['notification_id']?.toString() ?? '';
+            final title = n['title']?.toString() ?? '🛵 Delivery Partner Available Now!';
+            final msg = n['message']?.toString() ?? 'A delivery partner is now online and available in Kumbakonam! You can place your order now on GETMYE.';
+            if (nid.isNotEmpty) readIds.add(nid);
+
+            await AppNotificationService.showNotification(
+              id: nid.hashCode,
+              title: title,
+              body: msg,
+            );
+
+            if (mounted) {
+              _showPartnerAvailableNowDialog(title: title, message: msg);
+            }
+          }
+
+          if (readIds.isNotEmpty) {
+            await http.post(
+              ApiConfig.orderNotificationsMarkRead,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'notification_ids': readIds, 'user_id': uId}),
+            ).timeout(const Duration(seconds: 4));
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint("Customer notifications check error: $e");
+    } finally {
+      _isCheckingCustomerNotifs = false;
+    }
+  }
+
+  void _showPartnerAvailableNowDialog({
+    required String title,
+    required String message,
+  }) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (BuildContext ctx) {
+        return Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          elevation: 8,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0xFF81C784), width: 1.5),
+                  ),
+                  child: const Center(
+                    child: Icon(
+                      Icons.delivery_dining_rounded,
+                      color: Color(0xFF2E7D32),
+                      size: 34,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'Montserrat',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF1E293B),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'Montserrat',
+                    fontSize: 13.5,
+                    height: 1.5,
+                    color: Color(0xFF64748B),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 22),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 46,
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            "Later",
+                            style: TextStyle(
+                              fontFamily: 'Montserrat',
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: SizedBox(
+                        height: 46,
+                        child: ElevatedButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            _openOrderFormPopup();
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2E7D32),
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            elevation: 0,
+                          ),
+                          child: const Text(
+                            "Order Now",
+                            style: TextStyle(
+                              fontFamily: 'Montserrat',
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildAssignedPartnerAvatar() {
     String? img = assignedPartnerProfileImage?.trim();
     if ((img == null || img.isEmpty) && assignedPartnerId.isNotEmpty) {
@@ -6901,7 +7977,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           height: 56,
           errorBuilder: (_, __, ___) => _buildFallbackPartnerAvatar(),
         );
-      } else if (img.startsWith('file:') || img.contains('\\') || (!img.contains('/') && File(img).existsSync())) {
+      } else if (img.startsWith('file:') ||
+          img.contains('\\') ||
+          (!img.contains('/') && File(img).existsSync())) {
         final f = File(img);
         if (f.existsSync()) {
           return Image.file(
@@ -6930,22 +8008,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildFallbackPartnerAvatar() {
-    final initial = assignedPartnerName.trim().isNotEmpty
-        ? assignedPartnerName.trim().substring(0, 1).toUpperCase()
-        : '';
+    final initial =
+        assignedPartnerName.trim().isNotEmpty
+            ? assignedPartnerName.trim().substring(0, 1).toUpperCase()
+            : '';
     return Container(
       color: AppColors.primaryLight,
       alignment: Alignment.center,
-      child: initial.isNotEmpty
-          ? Text(
-              initial,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
+      child:
+          initial.isNotEmpty
+              ? Text(
+                initial,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.primaryDark,
+                ),
+              )
+              : const Icon(
+                Icons.person_rounded,
                 color: AppColors.primaryDark,
+                size: 28,
               ),
-            )
-          : const Icon(Icons.person_rounded, color: AppColors.primaryDark, size: 28),
     );
   }
 
@@ -6970,7 +8054,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 height: 58,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFF16A34A), width: 2.5),
+                  border: Border.all(
+                    color: const Color(0xFF16A34A),
+                    width: 2.5,
+                  ),
                   boxShadow: [
                     BoxShadow(
                       color: const Color(0xFF16A34A).withValues(alpha: 0.25),
@@ -6979,9 +8066,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
-                child: ClipOval(
-                  child: _buildAssignedPartnerAvatar(),
-                ),
+                child: ClipOval(child: _buildAssignedPartnerAvatar()),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -6989,7 +8074,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      (assignedPartnerName.isNotEmpty && assignedPartnerName != 'Delivery Partner')
+                      (assignedPartnerName.isNotEmpty &&
+                              assignedPartnerName != 'Delivery Partner')
                           ? assignedPartnerName
                           : 'Delivery Partner',
                       style: AppTypography.cardTitle,
@@ -7010,7 +8096,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         const SizedBox(width: 6),
                         const Text(
                           "4.9",
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.textSecondary),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textSecondary,
+                          ),
                         ),
                       ],
                     ),
@@ -7018,7 +8108,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       const SizedBox(height: 3),
                       Text(
                         assignedPartnerPhone,
-                        style: const TextStyle(fontSize: 12, color: AppColors.primaryDark, fontWeight: FontWeight.w700),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.primaryDark,
+                          fontWeight: FontWeight.w700,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -7045,7 +8139,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 tooltip: 'Chat with Delivery Partner',
                 onPressed: () async {
                   final prefs = await SharedPreferences.getInstance();
-                  final curOrderId = prefs.getString('active_order_id') ?? 'ORD-8492';
+                  final curOrderId =
+                      prefs.getString('active_order_id') ?? 'ORD-8492';
                   if (!mounted) return;
                   OrderChatSheet.show(
                     context,
@@ -7088,23 +8183,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         Marker(
                           markerId: const MarkerId('rider'),
                           position: _riderLocation,
-                          infoWindow: InfoWindow(title: '$assignedPartnerName (Rider)'),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+                          infoWindow: InfoWindow(
+                            title: '$assignedPartnerName (Rider)',
+                          ),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueAzure,
+                          ),
                         ),
                         Marker(
                           markerId: const MarkerId('destination'),
                           position: _customerLocation,
-                          infoWindow: const InfoWindow(title: 'Delivery Address (You)'),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+                          infoWindow: const InfoWindow(
+                            title: 'Delivery Address (You)',
+                          ),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueRed,
+                          ),
                         ),
                       },
                       polylines: {
                         Polyline(
                           polylineId: const PolylineId('route'),
-                          points: _trackingRoutePoints.isNotEmpty ? _trackingRoutePoints : [
-                            _riderLocation,
-                            _customerLocation,
-                          ],
+                          points:
+                              _trackingRoutePoints.isNotEmpty
+                                  ? _trackingRoutePoints
+                                  : [_riderLocation, _customerLocation],
                           color: AppColors.primaryDark,
                           width: 4,
                         ),
@@ -7118,7 +8221,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.92),
                           borderRadius: BorderRadius.circular(20),
@@ -7133,7 +8239,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.navigation_rounded, color: AppColors.primaryDark, size: 14),
+                            const Icon(
+                              Icons.navigation_rounded,
+                              color: AppColors.primaryDark,
+                              size: 14,
+                            ),
                             const SizedBox(width: 4),
                             Flexible(
                               child: Text(
@@ -7162,7 +8272,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             width: double.infinity,
             decoration: BoxDecoration(
               color: AppColors.primarySubtle,
-              border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+              border: Border.all(
+                color: AppColors.primary.withValues(alpha: 0.3),
+              ),
               borderRadius: BorderRadius.circular(12),
             ),
             child: const Text(
@@ -7181,14 +8293,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             height: 48,
             child: ElevatedButton.icon(
               onPressed: () => _callDeliveryPartner(assignedPartnerPhone),
-              icon: const Icon(Icons.call_rounded, color: Colors.white, size: 18),
+              icon: const Icon(
+                Icons.call_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
               label: Text(
                 assignedPartnerPhone.isNotEmpty
                     ? 'Call $assignedPartnerName ($assignedPartnerPhone)'
                     : 'Call $assignedPartnerName',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF16A34A),
@@ -7215,15 +8334,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   MaterialPageRoute(builder: (_) => const PaymentPage()),
                 );
               },
-              icon: const Icon(Icons.navigation_rounded, color: Colors.white, size: 20),
+              icon: const Icon(
+                Icons.navigation_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
               label: const Text(
                 'Track Live Order & View Bill',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14),
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
             ),
           ),
@@ -7260,7 +8389,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: const Color(0xFFFEF3C7),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Icon(Icons.chat_bubble_rounded, size: 16, color: Color(0xFFD97706)),
+                  child: const Icon(
+                    Icons.chat_bubble_rounded,
+                    size: 16,
+                    color: Color(0xFFD97706),
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -7269,7 +8402,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     children: [
                       Text(
                         "Chat with $assignedPartnerName",
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: AppColors.textPrimary,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -7277,19 +8414,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         "Direct message for address or instructions",
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 10, color: AppColors.textSecondary),
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: AppColors.textSecondary,
+                        ),
                       ),
                     ],
                   ),
                 ),
                 TextButton.icon(
                   style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     visualDensity: VisualDensity.compact,
                   ),
                   onPressed: () async {
                     final prefs = await SharedPreferences.getInstance();
-                    final curOrderId = prefs.getString('active_order_id') ?? 'ORD-8492';
+                    final curOrderId =
+                        prefs.getString('active_order_id') ?? 'ORD-8492';
                     if (!mounted) return;
                     OrderChatSheet.show(
                       context,
@@ -7299,8 +8443,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       otherPartyPhone: assignedPartnerPhone,
                     );
                   },
-                  icon: const Icon(Icons.open_in_new_rounded, size: 14, color: AppColors.primary),
-                  label: const Text("Full Chat", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.primary)),
+                  icon: const Icon(
+                    Icons.open_in_new_rounded,
+                    size: 14,
+                    color: AppColors.primary,
+                  ),
+                  label: const Text(
+                    "Full Chat",
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -7313,23 +8468,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               constraints: const BoxConstraints(maxHeight: 160),
               child: ListView.builder(
                 shrinkWrap: true,
-                itemCount: _inOrderChatMessages.length > 3 ? 3 : _inOrderChatMessages.length,
+                itemCount:
+                    _inOrderChatMessages.length > 3
+                        ? 3
+                        : _inOrderChatMessages.length,
                 itemBuilder: (context, idx) {
-                  final startIndex = _inOrderChatMessages.length > 3
-                      ? _inOrderChatMessages.length - 3
-                      : 0;
+                  final startIndex =
+                      _inOrderChatMessages.length > 3
+                          ? _inOrderChatMessages.length - 3
+                          : 0;
                   final msg = _inOrderChatMessages[startIndex + idx];
                   final isMe = msg['sender'] == 'customer';
                   return Align(
-                    alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                    alignment:
+                        isMe ? Alignment.centerRight : Alignment.centerLeft,
                     child: Container(
                       margin: const EdgeInsets.symmetric(vertical: 3),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.65),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.of(context).size.width * 0.65,
+                      ),
                       decoration: BoxDecoration(
                         color: isMe ? AppColors.primary : Colors.white,
                         borderRadius: BorderRadius.circular(12),
-                        border: isMe ? null : Border.all(color: const Color(0xFFE2E8F0)),
+                        border:
+                            isMe
+                                ? null
+                                : Border.all(color: const Color(0xFFE2E8F0)),
                         boxShadow: [
                           BoxShadow(
                             color: Colors.black.withValues(alpha: 0.03),
@@ -7339,17 +8507,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ],
                       ),
                       child: Column(
-                        crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                        crossAxisAlignment:
+                            isMe
+                                ? CrossAxisAlignment.end
+                                : CrossAxisAlignment.start,
                         children: [
                           if (!isMe)
                             Text(
                               assignedPartnerName,
-                              style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFFD97706)),
+                              style: const TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFFD97706),
+                              ),
                             ),
                           Text(
                             msg['text']?.toString() ?? '',
                             style: TextStyle(
-                              color: isMe ? Colors.white : AppColors.textPrimary,
+                              color:
+                                  isMe ? Colors.white : AppColors.textPrimary,
                               fontSize: 12,
                               fontWeight: FontWeight.w500,
                             ),
@@ -7358,7 +8534,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           Text(
                             msg['time']?.toString() ?? '',
                             style: TextStyle(
-                              color: isMe ? Colors.white70 : AppColors.textSecondary,
+                              color:
+                                  isMe
+                                      ? Colors.white70
+                                      : AppColors.textSecondary,
                               fontSize: 9,
                             ),
                           ),
@@ -7374,7 +8553,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Text(
                 "💬 No messages yet. Say hi or give delivery landmarks!",
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted, fontStyle: FontStyle.italic),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textMuted,
+                  fontStyle: FontStyle.italic,
+                ),
               ),
             ),
 
@@ -7403,7 +8586,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       onSubmitted: (_) => _sendCustomerInOrderMessage(),
                       decoration: const InputDecoration(
                         hintText: "Type a message to delivery partner...",
-                        hintStyle: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                        hintStyle: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMuted,
+                        ),
                         border: InputBorder.none,
                         isDense: true,
                         contentPadding: EdgeInsets.symmetric(vertical: 10),
@@ -7433,67 +8619,93 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     showDialog(
       context: context,
       barrierColor: Colors.black87,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        child: Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF0F172A),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0xFF334155), width: 1.5),
-            boxShadow: [
-              BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 20, offset: const Offset(0, 10)),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Header Bar
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                color: const Color(0xFF1E293B),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Row(
+      builder:
+          (ctx) => Dialog(
+            backgroundColor: Colors.transparent,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 24,
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFF334155), width: 1.5),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.5),
+                    blurRadius: 20,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Header Bar
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    color: const Color(0xFF1E293B),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Icon(Icons.receipt_long_rounded, color: Colors.white, size: 20),
-                        SizedBox(width: 8),
-                        Text(
-                          "Restaurant Bill Receipt",
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.receipt_long_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              "Restaurant Bill Receipt",
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                          onPressed: () => Navigator.pop(ctx),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
                         ),
                       ],
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
-                      onPressed: () => Navigator.pop(ctx),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                    ),
-                  ],
-                ),
-              ),
-              // Interactive Pinch-to-zoom Bill Preview
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.65,
-                ),
-                child: InteractiveViewer(
-                  panEnabled: true,
-                  boundaryMargin: const EdgeInsets.all(20),
-                  minScale: 0.8,
-                  maxScale: 4.0,
-                  child: Center(
-                    child: _buildBillReceiptWidget(path, fit: BoxFit.contain),
                   ),
-                ),
+                  // Interactive Pinch-to-zoom Bill Preview
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(context).size.height * 0.65,
+                    ),
+                    child: InteractiveViewer(
+                      panEnabled: true,
+                      boundaryMargin: const EdgeInsets.all(20),
+                      minScale: 0.8,
+                      maxScale: 4.0,
+                      child: Center(
+                        child: _buildBillReceiptWidget(
+                          path,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
     );
   }
 
@@ -7513,9 +8725,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       path,
       cacheWidth: 800,
       fit: fit,
-      errorBuilder: (_, __, ___) => const Center(
-        child: Icon(Icons.broken_image_rounded, color: Colors.white54, size: 40),
-      ),
+      errorBuilder:
+          (_, __, ___) => const Center(
+            child: Icon(
+              Icons.broken_image_rounded,
+              color: Colors.white54,
+              size: 40,
+            ),
+          ),
       loadingBuilder: (_, child, progress) {
         if (progress == null) return child;
         return const Center(child: CircularProgressIndicator(strokeWidth: 2));
@@ -7533,7 +8750,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: const Color(0xFFE2E8F0)),
         boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 8, offset: const Offset(0, 2)),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
         ],
       ),
       child: Column(
@@ -7545,14 +8766,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Expanded(
                 child: Row(
                   children: [
-                    const Icon(Icons.receipt_long_rounded, size: 18, color: AppColors.primaryDark),
+                    const Icon(
+                      Icons.receipt_long_rounded,
+                      size: 18,
+                      color: AppColors.primaryDark,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         _orderBillImages.length > 1
                             ? "Restaurant Bills (${_orderBillImages.length} attached)"
                             : "Restaurant Bill Receipt",
-                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.textPrimary,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -7565,12 +8794,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     backgroundColor: const Color(0xFFEFF6FF),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                   ),
-                  onPressed: () => _showFullReceiptDialog(_orderBillImages.first),
-                  icon: const Icon(Icons.fullscreen_rounded, size: 16, color: AppColors.primaryDark),
-                  label: const Text("View Full", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark)),
+                  onPressed:
+                      () => _showFullReceiptDialog(_orderBillImages.first),
+                  icon: const Icon(
+                    Icons.fullscreen_rounded,
+                    size: 16,
+                    color: AppColors.primaryDark,
+                  ),
+                  label: const Text(
+                    "View Full",
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primaryDark,
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -7584,23 +8830,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 decoration: BoxDecoration(
                   color: const Color(0xFF0F172A),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFCBD5E1), width: 1.2),
+                  border: Border.all(
+                    color: const Color(0xFFCBD5E1),
+                    width: 1.2,
+                  ),
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(13),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      _buildBillReceiptWidget(_orderBillImages.first, fit: BoxFit.contain),
+                      _buildBillReceiptWidget(
+                        _orderBillImages.first,
+                        fit: BoxFit.contain,
+                      ),
                       Positioned(
                         bottom: 0,
                         left: 0,
                         right: 0,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 6,
+                            horizontal: 10,
+                          ),
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
-                              colors: [Colors.transparent, Colors.black.withValues(alpha: 0.75)],
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(alpha: 0.75),
+                              ],
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
                             ),
@@ -7608,11 +8866,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           child: const Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.zoom_in_rounded, color: Colors.white, size: 15),
+                              Icon(
+                                Icons.zoom_in_rounded,
+                                color: Colors.white,
+                                size: 15,
+                              ),
                               SizedBox(width: 5),
                               Text(
                                 "Tap to expand & inspect full receipt",
-                                style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ],
                           ),
@@ -7639,26 +8905,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       decoration: BoxDecoration(
                         color: const Color(0xFF0F172A),
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0xFFCBD5E1), width: 1.2),
+                        border: Border.all(
+                          color: const Color(0xFFCBD5E1),
+                          width: 1.2,
+                        ),
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(13),
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            _buildBillReceiptWidget(imgUrl, fit: BoxFit.contain),
+                            _buildBillReceiptWidget(
+                              imgUrl,
+                              fit: BoxFit.contain,
+                            ),
                             Positioned(
                               top: 6,
                               left: 6,
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
                                 decoration: BoxDecoration(
                                   color: Colors.black.withValues(alpha: 0.75),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
                                   "Bill #${idx + 1}",
-                                  style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
                               ),
                             ),
@@ -7667,14 +8946,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               left: 0,
                               right: 0,
                               child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
                                 color: Colors.black.withValues(alpha: 0.6),
                                 child: const Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    Icon(Icons.zoom_in_rounded, color: Colors.white, size: 12),
+                                    Icon(
+                                      Icons.zoom_in_rounded,
+                                      color: Colors.white,
+                                      size: 12,
+                                    ),
                                     SizedBox(width: 4),
-                                    Text("Tap to zoom", style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                                    Text(
+                                      "Tap to zoom",
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -7728,7 +9020,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final List remoteList = data['messages'] ?? [];
         if (mounted && remoteList.isNotEmpty) {
           setState(() {
-            _inOrderChatMessages = remoteList.map((e) => Map<String, dynamic>.from(e)).toList();
+            _inOrderChatMessages =
+                remoteList.map((e) => Map<String, dynamic>.from(e)).toList();
           });
         }
       }
@@ -7767,7 +9060,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: const Color(0xFFFFEDD5)),
                     ),
-                    child: const Icon(Icons.storefront_rounded, color: Color(0xFFEA580C), size: 18),
+                    child: const Icon(
+                      Icons.storefront_rounded,
+                      color: Color(0xFFEA580C),
+                      size: 18,
+                    ),
                   ),
                   const SizedBox(width: 8),
                   const Column(
@@ -7855,7 +9152,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 padding: const EdgeInsets.symmetric(vertical: 12),
               ),
-              child: const Text('Cancel Order', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.danger)),
+              child: const Text(
+                'Cancel Order',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.danger,
+                ),
+              ),
             ),
           ),
         ],
@@ -7868,24 +9171,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder:
           (_) => AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
             title: const Text('Are you sure?', style: AppTypography.cardTitle),
-            content: const Text('Do you really want to cancel your ongoing delivery?'),
+            content: const Text(
+              'Do you really want to cancel your ongoing delivery?',
+            ),
             actions: [
               TextButton(
-                child: const Text('No, Keep Order', style: TextStyle(color: AppColors.textSecondary)),
+                child: const Text(
+                  'No, Keep Order',
+                  style: TextStyle(color: AppColors.textSecondary),
+                ),
                 onPressed: () => Navigator.pop(context),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.danger,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
                 onPressed: () {
                   Navigator.pop(context);
                   _showReasonDialog();
                 },
-                child: const Text('Yes, Cancel', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                child: const Text(
+                  'Yes, Cancel',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
             ],
           ),
@@ -7905,168 +9223,230 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     showDialog(
       context: context,
-      builder: (dlgCtx) => StatefulBuilder(
-        builder: (dialogCtx, setDialogState) {
-          return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(
-              children: [
-                Icon(Icons.cancel_rounded, color: AppColors.danger, size: 22),
-                SizedBox(width: 8),
-                Text('Reason for cancellation', style: AppTypography.cardTitle),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    "Please select a reason for cancelling your order:",
-                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                  ),
-                  const SizedBox(height: 12),
-                  ...reasons.map((r) {
-                    final isSel = selectedReason == r;
-                    return InkWell(
-                      onTap: () {
-                        setDialogState(() {
-                          selectedReason = r;
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: isSel ? const Color(0xFFFEE2E2) : const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSel ? const Color(0xFFEF4444) : const Color(0xFFE2E8F0),
-                            width: isSel ? 1.5 : 1.0,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              isSel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
-                              size: 18,
-                              color: isSel ? const Color(0xFFDC2626) : AppColors.textSecondary,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                r,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
-                                  color: isSel ? const Color(0xFF991B1B) : AppColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }),
-                  if (selectedReason == "Other reason") ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: reasonController,
-                      maxLines: 2,
-                      decoration: InputDecoration(
-                        hintText: 'Enter specific reason...',
-                        hintStyle: const TextStyle(fontSize: 12),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                        contentPadding: const EdgeInsets.all(10),
-                      ),
+      builder:
+          (dlgCtx) => StatefulBuilder(
+            builder: (dialogCtx, setDialogState) {
+              return AlertDialog(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                title: const Row(
+                  children: [
+                    Icon(
+                      Icons.cancel_rounded,
+                      color: AppColors.danger,
+                      size: 22,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Reason for cancellation',
+                      style: AppTypography.cardTitle,
                     ),
                   ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                child: const Text('Back', style: TextStyle(color: AppColors.textSecondary)),
-                onPressed: () => Navigator.pop(dlgCtx),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.danger,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                child: const Text('Cancel Order', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                onPressed: () async {
-                  final finalReason = selectedReason == "Other reason" && reasonController.text.trim().isNotEmpty
-                      ? reasonController.text.trim()
-                      : selectedReason;
-                  Navigator.pop(dlgCtx);
-
-                  final prefs = await SharedPreferences.getInstance();
-                  final curOrderId = prefs.getString('active_order_id') ?? 'ORD-8492';
-
-                  try {
-                    final response = await http.post(
-                      ApiConfig.orderCancel,
-                      headers: {'Content-Type': 'application/json'},
-                      body: jsonEncode({
-                        'order_id': curOrderId,
-                        'cancel_reason': finalReason,
-                        'cancelled_by': 'customer',
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Please select a reason for cancelling your order:",
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ...reasons.map((r) {
+                        final isSel = selectedReason == r;
+                        return InkWell(
+                          onTap: () {
+                            setDialogState(() {
+                              selectedReason = r;
+                            });
+                          },
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  isSel
+                                      ? const Color(0xFFFEE2E2)
+                                      : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color:
+                                    isSel
+                                        ? const Color(0xFFEF4444)
+                                        : const Color(0xFFE2E8F0),
+                                width: isSel ? 1.5 : 1.0,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isSel
+                                      ? Icons.radio_button_checked_rounded
+                                      : Icons.radio_button_off_rounded,
+                                  size: 18,
+                                  color:
+                                      isSel
+                                          ? const Color(0xFFDC2626)
+                                          : AppColors.textSecondary,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    r,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight:
+                                          isSel
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                      color:
+                                          isSel
+                                              ? const Color(0xFF991B1B)
+                                              : AppColors.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
                       }),
-                    );
-                    if (response.statusCode == 400) {
-                      final data = jsonDecode(response.body);
+                      if (selectedReason == "Other reason") ...[
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: reasonController,
+                          maxLines: 2,
+                          decoration: InputDecoration(
+                            hintText: 'Enter specific reason...',
+                            hintStyle: const TextStyle(fontSize: 12),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            contentPadding: const EdgeInsets.all(10),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    child: const Text(
+                      'Back',
+                      style: TextStyle(color: AppColors.textSecondary),
+                    ),
+                    onPressed: () => Navigator.pop(dlgCtx),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.danger,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: const Text(
+                      'Cancel Order',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    onPressed: () async {
+                      final finalReason =
+                          selectedReason == "Other reason" &&
+                                  reasonController.text.trim().isNotEmpty
+                              ? reasonController.text.trim()
+                              : selectedReason;
+                      Navigator.pop(dlgCtx);
+
+                      final prefs = await SharedPreferences.getInstance();
+                      final curOrderId =
+                          prefs.getString('active_order_id') ?? 'ORD-8492';
+
+                      try {
+                        final response = await http.post(
+                          ApiConfig.orderCancel,
+                          headers: {'Content-Type': 'application/json'},
+                          body: jsonEncode({
+                            'order_id': curOrderId,
+                            'cancel_reason': finalReason,
+                            'cancelled_by': 'customer',
+                          }),
+                        );
+                        if (response.statusCode == 400) {
+                          final data = jsonDecode(response.body);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  data['error'] ?? 'Order cannot be cancelled.',
+                                ),
+                                backgroundColor: AppColors.danger,
+                              ),
+                            );
+                          }
+                          return;
+                        }
+                      } catch (e) {
+                        debugPrint("Order cancel backend error: $e");
+                      }
+
+                      await prefs.setBool('has_active_order', false);
+                      await prefs.setString('active_order_status', 'cancelled');
+                      await prefs.setBool(
+                        'active_order_partner_accepted',
+                        false,
+                      );
+                      await prefs.remove('active_order_id');
+
+                      _searchRiderTimer?.cancel();
+                      await _checkFirstTimeOfferStatus(forceServerCheck: true);
+
                       if (mounted) {
+                        setState(() {
+                          showCancelButtonContainer = false;
+                          showDeliveryDetails = false;
+                          isSearchingRider = false;
+                          hasRiderAccepted = false;
+                        });
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text(data['error'] ?? 'Order cannot be cancelled.'),
+                            content: Row(
+                              children: [
+                                const Icon(
+                                  Icons.cancel_rounded,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Order $curOrderId cancelled: $finalReason',
+                                  ),
+                                ),
+                              ],
+                            ),
                             backgroundColor: AppColors.danger,
+                            behavior: SnackBarBehavior.floating,
+                            duration: const Duration(seconds: 4),
                           ),
                         );
                       }
-                      return;
-                    }
-                  } catch (e) {
-                    debugPrint("Order cancel backend error: $e");
-                  }
-
-                  await prefs.setBool('has_active_order', false);
-                  await prefs.setString('active_order_status', 'cancelled');
-                  await prefs.setBool('active_order_partner_accepted', false);
-                  await prefs.remove('active_order_id');
-
-                  _searchRiderTimer?.cancel();
-                  await _checkFirstTimeOfferStatus(forceServerCheck: true);
-
-                  if (mounted) {
-                    setState(() {
-                      showCancelButtonContainer = false;
-                      showDeliveryDetails = false;
-                      isSearchingRider = false;
-                      hasRiderAccepted = false;
-                    });
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Row(
-                          children: [
-                            const Icon(Icons.cancel_rounded, color: Colors.white, size: 20),
-                            const SizedBox(width: 8),
-                            Expanded(child: Text('Order $curOrderId cancelled: $finalReason')),
-                          ],
-                        ),
-                        backgroundColor: AppColors.danger,
-                        behavior: SnackBarBehavior.floating,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-              ),
-            ],
-          );
-        },
-      ),
+                    },
+                  ),
+                ],
+              );
+            },
+          ),
     );
   }
 }
@@ -8078,11 +9458,18 @@ class NextPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text('Delivery Partner Call', style: AppTypography.screenHeading),
+        title: const Text(
+          'Delivery Partner Call',
+          style: AppTypography.screenHeading,
+        ),
         backgroundColor: Colors.white,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20, color: AppColors.textPrimary),
+          icon: const Icon(
+            Icons.arrow_back_ios_new_rounded,
+            size: 20,
+            color: AppColors.textPrimary,
+          ),
           onPressed: () => Navigator.pop(context),
         ),
       ),
@@ -8098,7 +9485,11 @@ class NextPage extends StatelessWidget {
                   color: AppColors.primaryLight,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.phone_in_talk_rounded, size: 54, color: AppColors.primaryDark),
+                child: const Icon(
+                  Icons.phone_in_talk_rounded,
+                  size: 54,
+                  color: AppColors.primaryDark,
+                ),
               ),
               const SizedBox(height: 20),
               const Text(
@@ -8116,10 +9507,21 @@ class NextPage extends StatelessWidget {
                 onPressed: () => Navigator.pop(context),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
-                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 32,
+                    vertical: 14,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
                 ),
-                child: const Text('Back to Home', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                child: const Text(
+                  'Back to Home',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
             ],
           ),
@@ -8135,10 +9537,12 @@ class BikeRoadSearchingAnimation extends StatefulWidget {
   const BikeRoadSearchingAnimation({super.key, this.onCancel});
 
   @override
-  State<BikeRoadSearchingAnimation> createState() => _BikeRoadSearchingAnimationState();
+  State<BikeRoadSearchingAnimation> createState() =>
+      _BikeRoadSearchingAnimationState();
 }
 
-class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation> {
+class _BikeRoadSearchingAnimationState
+    extends State<BikeRoadSearchingAnimation> {
   late PageController _spotlightController;
   Timer? _spotlightTimer;
   int _spotlightIndex = 0;
@@ -8150,7 +9554,8 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
     _spotlightTimer = Timer.periodic(const Duration(milliseconds: 3200), (_) {
       if (!mounted) return;
       if (_HomePageState._kPartnerHotels.isEmpty) return;
-      final next = (_spotlightIndex + 1) % _HomePageState._kPartnerHotels.length;
+      final next =
+          (_spotlightIndex + 1) % _HomePageState._kPartnerHotels.length;
       _spotlightController.animateToPage(
         next,
         duration: const Duration(milliseconds: 400),
@@ -8174,7 +9579,10 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.primary.withValues(alpha: 0.3), width: 1.5),
+        border: Border.all(
+          color: AppColors.primary.withValues(alpha: 0.3),
+          width: 1.5,
+        ),
         boxShadow: [
           BoxShadow(
             color: AppColors.primary.withValues(alpha: 0.08),
@@ -8192,15 +9600,14 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
             child: Container(
               height: 165,
               width: double.infinity,
-              decoration: const BoxDecoration(
-                color: Color(0xFF0F172A),
-              ),
+              decoration: const BoxDecoration(color: Color(0xFF0F172A)),
               child: Stack(
                 children: [
                   PageView.builder(
                     controller: _spotlightController,
                     itemCount: _HomePageState._kPartnerHotels.length,
-                    onPageChanged: (idx) => setState(() => _spotlightIndex = idx),
+                    onPageChanged:
+                        (idx) => setState(() => _spotlightIndex = idx),
                     itemBuilder: (context, index) {
                       final hotel = _HomePageState._kPartnerHotels[index];
                       return Stack(
@@ -8235,13 +9642,20 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: (hotel['color'] as Color).withValues(alpha: 0.90),
+                                    color: (hotel['color'] as Color).withValues(
+                                      alpha: 0.90,
+                                    ),
                                     borderRadius: BorderRadius.circular(20),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: Colors.black.withValues(alpha: 0.25),
+                                        color: Colors.black.withValues(
+                                          alpha: 0.25,
+                                        ),
                                         blurRadius: 4,
                                       ),
                                     ],
@@ -8249,7 +9663,11 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Icon(Icons.verified_rounded, color: Colors.white, size: 12),
+                                      const Icon(
+                                        Icons.verified_rounded,
+                                        color: Colors.white,
+                                        size: 12,
+                                      ),
                                       const SizedBox(width: 4),
                                       Text(
                                         hotel['badge'] as String,
@@ -8264,7 +9682,10 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                                   ),
                                 ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3.5,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: Colors.black.withValues(alpha: 0.70),
                                     borderRadius: BorderRadius.circular(20),
@@ -8273,7 +9694,11 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Icon(Icons.star_rounded, color: Color(0xFFFBBF24), size: 12),
+                                      const Icon(
+                                        Icons.star_rounded,
+                                        color: Color(0xFFFBBF24),
+                                        size: 12,
+                                      ),
                                       const SizedBox(width: 3),
                                       Text(
                                         "${hotel['rating']} ★",
@@ -8299,7 +9724,8 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                               children: [
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
@@ -8322,7 +9748,11 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                                       const SizedBox(height: 2),
                                       Row(
                                         children: [
-                                          const Icon(Icons.location_on_rounded, color: Color(0xFFFDE68A), size: 11),
+                                          const Icon(
+                                            Icons.location_on_rounded,
+                                            color: Color(0xFFFDE68A),
+                                            size: 11,
+                                          ),
                                           const SizedBox(width: 3),
                                           Expanded(
                                             child: Text(
@@ -8343,7 +9773,10 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                                 ),
                                 const SizedBox(width: 8),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3.5,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: Colors.white.withValues(alpha: 0.22),
                                     borderRadius: BorderRadius.circular(8),
@@ -8372,19 +9805,22 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
                     right: 0,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: List.generate(_HomePageState._kPartnerHotels.length, (i) {
-                        final isActive = _spotlightIndex == i;
-                        return AnimatedContainer(
-                          duration: const Duration(milliseconds: 250),
-                          margin: const EdgeInsets.symmetric(horizontal: 2),
-                          height: 3,
-                          width: isActive ? 14 : 4,
-                          decoration: BoxDecoration(
-                            color: isActive ? Colors.white : Colors.white38,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        );
-                      }),
+                      children: List.generate(
+                        _HomePageState._kPartnerHotels.length,
+                        (i) {
+                          final isActive = _spotlightIndex == i;
+                          return AnimatedContainer(
+                            duration: const Duration(milliseconds: 250),
+                            margin: const EdgeInsets.symmetric(horizontal: 2),
+                            height: 3,
+                            width: isActive ? 14 : 4,
+                            decoration: BoxDecoration(
+                              color: isActive ? Colors.white : Colors.white38,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ],
@@ -8409,7 +9845,11 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
           const Text(
             "Routing order to the closest delivery partner in Kumbakonam. Automatically forwards to the next closest partner if unanswered within 2 minutes.",
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.3),
+            style: TextStyle(
+              fontSize: 12,
+              color: AppColors.textSecondary,
+              height: 1.3,
+            ),
           ),
           const SizedBox(height: 10),
 
@@ -8435,7 +9875,11 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
             child: const Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.wifi_tethering_rounded, color: AppColors.primary, size: 15),
+                Icon(
+                  Icons.wifi_tethering_rounded,
+                  color: AppColors.primary,
+                  size: 15,
+                ),
                 SizedBox(width: 7),
                 Text(
                   "Waiting for Delivery Partner Acceptance",
@@ -8456,7 +9900,11 @@ class _BikeRoadSearchingAnimationState extends State<BikeRoadSearchingAnimation>
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: widget.onCancel,
-                icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                icon: const Icon(
+                  Icons.cancel_outlined,
+                  size: 16,
+                  color: AppColors.danger,
+                ),
                 label: const Text(
                   "Cancel Order",
                   style: TextStyle(
@@ -8534,13 +9982,18 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                 decoration: BoxDecoration(
                   color: const Color(0xFFF8FAFC),
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
+                  border: Border.all(
+                    color: const Color(0xFFE2E8F0),
+                    width: 1.2,
+                  ),
                 ),
                 child: Row(
                   children: [
                     // Left: Food Photo with rating badge
                     ClipRRect(
-                      borderRadius: const BorderRadius.horizontal(left: Radius.circular(15)),
+                      borderRadius: const BorderRadius.horizontal(
+                        left: Radius.circular(15),
+                      ),
                       child: Stack(
                         children: [
                           SizedBox(
@@ -8556,7 +10009,10 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                             top: 6,
                             left: 6,
                             child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
                               decoration: BoxDecoration(
                                 color: Colors.black.withValues(alpha: 0.75),
                                 borderRadius: BorderRadius.circular(6),
@@ -8564,7 +10020,11 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(Icons.star_rounded, color: Color(0xFFFBBF24), size: 11),
+                                  const Icon(
+                                    Icons.star_rounded,
+                                    color: Color(0xFFFBBF24),
+                                    size: 11,
+                                  ),
                                   const SizedBox(width: 2),
                                   Text(
                                     hotel['rating'] as String,
@@ -8594,12 +10054,18 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: (hotel['color'] as Color).withValues(alpha: 0.12),
+                                    color: (hotel['color'] as Color).withValues(
+                                      alpha: 0.12,
+                                    ),
                                     borderRadius: BorderRadius.circular(4),
                                     border: Border.all(
-                                      color: (hotel['color'] as Color).withValues(alpha: 0.40),
+                                      color: (hotel['color'] as Color)
+                                          .withValues(alpha: 0.40),
                                       width: 0.8,
                                     ),
                                   ),
@@ -8615,7 +10081,11 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                                 ),
                                 Row(
                                   children: [
-                                    const Icon(Icons.flash_on_rounded, size: 11, color: Color(0xFFEA580C)),
+                                    const Icon(
+                                      Icons.flash_on_rounded,
+                                      size: 11,
+                                      color: Color(0xFFEA580C),
+                                    ),
                                     const SizedBox(width: 2),
                                     Text(
                                       hotel['prepTime'] as String,
@@ -8655,7 +10125,11 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                             const SizedBox(height: 3),
                             Row(
                               children: [
-                                const Icon(Icons.location_on_rounded, size: 11, color: Color(0xFF64748B)),
+                                const Icon(
+                                  Icons.location_on_rounded,
+                                  size: 11,
+                                  color: Color(0xFF64748B),
+                                ),
                                 const SizedBox(width: 3),
                                 Expanded(
                                   child: Text(
@@ -8693,7 +10167,10 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
               height: 3.5,
               width: isActive ? 14 : 4,
               decoration: BoxDecoration(
-                color: isActive ? const Color(0xFFEA580C) : const Color(0xFFCBD5E1),
+                color:
+                    isActive
+                        ? const Color(0xFFEA580C)
+                        : const Color(0xFFCBD5E1),
                 borderRadius: BorderRadius.circular(2),
               ),
             );
@@ -8821,4 +10298,3 @@ class _SlidingBannerLazyLoaderState extends State<_SlidingBannerLazyLoader>
     );
   }
 }
-
