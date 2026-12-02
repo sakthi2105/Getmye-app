@@ -810,7 +810,9 @@ router.post('/checklist/update', async (req, res) => {
         is_collected: Boolean(it.is_collected ?? it.isCollected)
       }));
       const totalItemQty = order.items.reduce((sum, it) => sum + (it.quantity || 1), 0);
-      if (totalItemQty > 0) {
+      const isOfferOrder =
+        order.is_welcome_offer === true || order.order_type === 'welcome_offer';
+      if (totalItemQty > 0 && !isOfferOrder) {
         order.quantity = totalItemQty;
       }
       await order.save();

@@ -201,7 +201,9 @@ async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
     return null;
   }
 
-  const qty = Math.max(1, parseInt(claimedOrder.quantity, 10) || 1);
+  // Only the free/welcome offer order itself (1 unit) counts toward Holding On stock;
+  // additional paid items added later via "Add Item" must not reduce offer stock.
+  const qty = 1;
   const activeBanner = await getActiveOfferBannerForToday();
   if (!activeBanner) {
     return null;

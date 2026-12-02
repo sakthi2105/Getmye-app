@@ -387,18 +387,18 @@ class _PaymentPageState extends State<PaymentPage> {
 
             // Decrement biryani remaining stock count ONLY AFTER delivery is completed
             final bool alreadyReduced = prefs.getBool('biryani_reduced_$currentOrderId') ?? false;
-            if (!alreadyReduced) {
+            final String orderTypeStr = (order['order_type'] ?? '').toString().toLowerCase().trim();
+            final bool isWelcomeOfferOrder =
+                order['is_welcome_offer'] == true || orderTypeStr == 'welcome_offer';
+            if (!alreadyReduced && isWelcomeOfferOrder) {
               await prefs.setBool('biryani_reduced_$currentOrderId', true);
-              final itemStr = (order['item_name'] ?? prefs.getString('active_order_item') ?? '').toString().toLowerCase();
-              if (itemStr.contains('biryani') || itemStr.contains('briyani') || itemStr.contains('biriyani') || itemStr.contains('65')) {
-                final int qty = int.tryParse(order['quantity']?.toString() ?? '') ??
-                    int.tryParse(prefs.getString('active_order_quantity') ?? '') ?? 1;
-                final int currentStock = prefs.getInt('remaining_biryani_count') ?? 25;
-                if (currentStock > 0) {
-                  final int newStock = (currentStock - qty).clamp(0, 100);
-                  await prefs.setInt('remaining_biryani_count', newStock);
-                  await prefs.setInt('cached_banner_stock_remaining', newStock);
-                }
+              final int currentStock = prefs.getInt('remaining_biryani_count') ?? 25;
+              if (currentStock > 0) {
+                // Only the offer order itself (1 unit) counts toward Holding On;
+                // extra items added via "Add Item" must not reduce offer stock.
+                final int newStock = (currentStock - 1).clamp(0, 100);
+                await prefs.setInt('remaining_biryani_count', newStock);
+                await prefs.setInt('cached_banner_stock_remaining', newStock);
               }
             }
 
