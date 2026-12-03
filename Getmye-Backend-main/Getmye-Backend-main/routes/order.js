@@ -192,8 +192,12 @@ router.get('/pending', async (req, res) => {
         ]
       }).lean();
 
-      // Delivery partner is considered online if marked online in DeliveryPerson OR LiveLocation is_online is true
-      const isPartnerOnline = (partnerDoc && /^online$/i.test(partnerDoc.dp_status || '')) || (liveLoc && liveLoc.is_online === true);
+      // Delivery partner is strictly online only if DeliveryPerson.dp_status === 'online' AND LiveLocation is not offline
+      const isPartnerOnline = Boolean(
+        partnerDoc &&
+        /^online$/i.test(partnerDoc.dp_status || '') &&
+        (!liveLoc || liveLoc.is_online !== false)
+      );
       const isLocationEligible = !liveLoc || liveLoc.is_online !== false;
 
       // Collect all partner ID formats for this partner
@@ -222,6 +226,29 @@ router.get('/pending', async (req, res) => {
       // Partner is eligible for 2nd (batch/stacked) order if they have exactly 1 order in pre-bill stage
       const isBatchEligible = !hasLateStage && !hasQueued && activePartnerOrders.length === 1 && ['accepted', 'purchasing_food'].includes(activePartnerOrders[0].status);
       const isCompletelyFree = activePartnerOrders.length === 0;
+
+      // Refresh live heartbeat when an online partner (foreground OR background service) polls /pending
+      if (isPartnerOnline && partnerDoc && partnerDoc.DP_id) {
+        try {
+          const canonicalId = partnerDoc.DP_id;
+          const prevUpdatedAt = liveLoc && liveLoc.last_updated ? new Date(liveLoc.last_updated).getTime() : 0;
+          const wasHeartbeatExpired = !liveLoc || liveLoc.is_online !== true || (Date.now() - prevUpdatedAt) > 45 * 1000;
+          await LiveLocation.findOneAndUpdate(
+            { partner_id: liveLoc ? liveLoc.partner_id : canonicalId },
+            {
+              $set: {
+                is_online: true,
+                status: activePartnerOrders.length > 0 ? 'delivering' : 'idle',
+                last_updated: new Date()
+              }
+            },
+            { upsert: true }
+          );
+          if (wasHeartbeatExpired && (isCompletelyFree || isBatchEligible)) {
+            notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: canonicalId }).catch(() => {});
+          }
+        } catch (_) {}
+      }
 
       const orConditions = [
         // Ongoing accepted / queued active orders for this partner (always allow them to view and complete their ongoing orders)
@@ -914,6 +941,12 @@ router.post('/decline', async (req, res) => {
             customer_phone: order.customer_phone || '',
             reason: cancelReasonCode,
             order_id: order.order_id,
+            item_name: order.item_name || '',
+            quantity: Number(order.quantity) || 1,
+            budget: Number(order.budget) || 0,
+            delivery_address: order.delivery_address || '',
+            order_type: order.order_type || 'regular',
+            is_welcome_offer: order.is_welcome_offer === true,
             requested_at: new Date(),
             notified: false
           },
@@ -1051,9 +1084,11 @@ router.post('/update-status', async (req, res) => {
           if (order.partner_id) {
             await LiveLocation.updateMany(
               { partner_id: order.partner_id },
-              { status: 'idle', order_id: null }
+              { status: 'idle', order_id: null, last_updated: new Date() }
             );
           }
+          // Notify waiting customers immediately as soon as partner becomes free
+          notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: order.partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
         }
         const Notification = require('../models/Notification');
         if (order.user_id) {
@@ -1078,9 +1113,6 @@ router.post('/update-status', async (req, res) => {
             message: `Great job! Order #${order.order_id} has been delivered successfully.`
           });
         }
-
-        // Notify any waiting customers who couldn't get a delivery partner earlier
-        notifyWaitingCustomersThatPartnerIsAvailable().catch(e => console.warn('Notification trigger warn:', e.message));
       } catch (notifErr) {
         console.error('Error creating delivered notifications in update-status:', notifErr.message);
       }
@@ -1122,16 +1154,18 @@ router.post('/verify-delivery-otp', async (req, res) => {
     }
 
     // Activate any queued 2nd order for this partner, or set LiveLocation to idle
+    let nextActiveOrder = null;
     try {
-      const nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
+      nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
       if (!nextActiveOrder) {
         if (order.partner_id) {
           const LiveLocation = require('../models/LiveLocation');
           await LiveLocation.updateMany(
             { partner_id: order.partner_id },
-            { status: 'idle', order_id: null }
+            { status: 'idle', order_id: null, last_updated: new Date() }
           );
         }
+        notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: order.partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
       }
     } catch (_) { }
 
@@ -1164,10 +1198,7 @@ router.post('/verify-delivery-otp', async (req, res) => {
       console.error('Error saving delivered notification in DB:', notifErr.message);
     }
 
-    // Notify any waiting customers who couldn't get a delivery partner earlier
-    try {
-      notifyWaitingCustomersThatPartnerIsAvailable().catch(e => console.warn('Notification trigger warn:', e.message));
-    } catch (_) { }
+    // Notify waiting customers ONLY when partner has no queued next order (already fired above, avoid duplicate)
 
     res.json({ success: true, message: 'OTP verified successfully! Order delivered.', order });
   } catch (err) {
@@ -1342,8 +1373,11 @@ router.post('/cancel', async (req, res) => {
           const LiveLocation = require('../models/LiveLocation');
           await LiveLocation.updateMany(
             { partner_id: partnerIdToFree, is_online: true },
-            { status: 'idle', order_id: null }
+            { status: 'idle', order_id: null, last_updated: new Date() }
           );
+          if (cancelled_by !== 'system_no_partner') {
+            notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: partnerIdToFree }).catch(e => console.warn('Cancel notify trigger warn:', e.message));
+          }
         }
       }
     } catch (freeErr) {
@@ -1909,16 +1943,58 @@ router.post('/debug/reset-all', async (req, res) => {
 // POST /api/order/waiting-customer - Register customer when no delivery partner is available
 router.post('/waiting-customer', async (req, res) => {
   try {
-    const { user_id, customer_name, customer_phone, reason, order_id } = req.body;
+    const {
+      user_id,
+      customer_name,
+      customer_phone,
+      reason,
+      order_id,
+      item_name,
+      quantity,
+      budget,
+      delivery_address,
+      order_type,
+      is_welcome_offer
+    } = req.body;
     if (!user_id && !customer_phone) {
       return res.status(400).json({ error: 'user_id or customer_phone is required' });
     }
+
+    let finalItem = (item_name || '').toString().trim();
+    let finalQty = Number(quantity) || 1;
+    let finalBudget = Number(budget) || 0;
+    let finalAddr = (delivery_address || '').toString().trim();
+    let finalType = (order_type || 'regular').toString();
+    let finalWelcome = is_welcome_offer === true;
+
+    if (order_id && (!finalItem || !finalBudget || !finalAddr)) {
+      try {
+        const ord = await Order.findOne({ order_id: order_id.toString().trim() })
+          .select('item_name quantity budget delivery_address order_type is_welcome_offer')
+          .lean();
+        if (ord) {
+          if (!finalItem && ord.item_name) finalItem = ord.item_name.toString().trim();
+          if (ord.quantity) finalQty = Number(ord.quantity) || finalQty;
+          if (!finalBudget && ord.budget) finalBudget = Number(ord.budget) || finalBudget;
+          if (!finalAddr && ord.delivery_address) finalAddr = ord.delivery_address.toString().trim();
+          if (ord.order_type) finalType = ord.order_type.toString();
+          if (ord.is_welcome_offer === true) finalWelcome = true;
+        }
+      } catch (_) {}
+    }
+
     const updatePayload = {
       user_id: user_id || '',
       customer_name: customer_name || 'Customer',
       customer_phone: customer_phone || '',
       reason: reason || 'no_partner_available',
       order_id: order_id || '',
+      item_name: finalItem,
+      quantity: finalQty,
+      budget: finalBudget,
+      delivery_address: finalAddr,
+      order_type: finalType,
+      is_welcome_offer: finalWelcome,
       requested_at: new Date(),
       notified: false
     };
@@ -1942,15 +2018,34 @@ router.post('/waiting-customer', async (req, res) => {
   }
 });
 
-// GET /api/order/notifications/:user_id - Get customer notifications (supports ?all=true for full inbox)
+function buildCustomerRecipientVariants(rawId, extraPhone = '') {
+  const variants = new Set();
+  for (const val of [rawId, extraPhone]) {
+    const s = (val || '').toString().trim();
+    if (!s) continue;
+    variants.add(s);
+    const digits = s.replace(/\D/g, '');
+    if (digits.length >= 10) {
+      const ten = digits.slice(-10);
+      variants.add(digits);
+      variants.add(ten);
+      variants.add(`+91${ten}`);
+      variants.add(`+91 ${ten}`);
+    }
+  }
+  return Array.from(variants);
+}
+
+// GET /api/order/notifications/:user_id - Get customer notifications (supports ?all=true for full inbox & ?phone=)
 router.get('/notifications/:user_id', async (req, res) => {
   try {
     const Notification = require('../models/Notification');
     const { user_id } = req.params;
     const includeAll = req.query.all === 'true';
+    const idVariants = buildCustomerRecipientVariants(user_id, req.query.phone || '');
 
     const query = {
-      recipient_id: user_id,
+      recipient_id: { $in: idVariants },
       recipient_type: 'customer',
     };
     if (!includeAll) {
@@ -1959,13 +2054,16 @@ router.get('/notifications/:user_id', async (req, res) => {
 
     const notifs = await Notification.find(query)
       .sort({ created_at: -1 })
-      .limit(includeAll ? 50 : 10);
+      .limit(includeAll ? 50 : 10)
+      .lean();
 
-    const unreadCount = await Notification.countDocuments({
-      recipient_id: user_id,
-      recipient_type: 'customer',
-      is_read: false,
-    });
+    const unreadCount = (!includeAll && (notifs || []).length < 10)
+      ? (notifs || []).length
+      : await Notification.countDocuments({
+          recipient_id: { $in: idVariants },
+          recipient_type: 'customer',
+          is_read: false,
+        });
 
     res.json({
       success: true,
@@ -1983,8 +2081,9 @@ router.delete('/notifications/clear/:user_id', async (req, res) => {
   try {
     const Notification = require('../models/Notification');
     const { user_id } = req.params;
+    const idVariants = buildCustomerRecipientVariants(user_id, req.query.phone || '');
     await Notification.deleteMany({
-      recipient_id: user_id,
+      recipient_id: { $in: idVariants },
       recipient_type: 'customer',
     });
     res.json({ success: true, message: 'All notifications cleared' });
@@ -2011,15 +2110,16 @@ router.delete('/notifications/item/:notification_id', async (req, res) => {
 router.post('/notifications/mark-read', async (req, res) => {
   try {
     const Notification = require('../models/Notification');
-    const { notification_ids, user_id } = req.body;
+    const { notification_ids, user_id, phone } = req.body;
     if (notification_ids && Array.isArray(notification_ids) && notification_ids.length > 0) {
       await Notification.updateMany(
         { notification_id: { $in: notification_ids } },
         { is_read: true }
       );
-    } else if (user_id) {
+    } else if (user_id || phone) {
+      const idVariants = buildCustomerRecipientVariants(user_id || '', phone || '');
       await Notification.updateMany(
-        { recipient_id: user_id, recipient_type: 'customer' },
+        { recipient_id: { $in: idVariants }, recipient_type: 'customer' },
         { is_read: true }
       );
     }

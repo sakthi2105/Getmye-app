@@ -342,6 +342,42 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                 AlarmService.stopAlarm();
                 AlarmService.stopOrderListeningService();
                 final prefs = await SharedPreferences.getInstance();
+                final pId =
+                    prefs.getString('d_id') ??
+                    prefs.getString('partner_id') ??
+                    prefs.getString('active_order_partner_id') ??
+                    '';
+                if (pId.isNotEmpty) {
+                  try {
+                    await Future.wait([
+                      http
+                          .post(
+                            ApiConfig.partnerStatus,
+                            headers: {'Content-Type': 'application/json'},
+                            body: jsonEncode({
+                              'partner_id': pId,
+                              'status': 'offline',
+                            }),
+                          )
+                          .timeout(const Duration(seconds: 3))
+                          .catchError((_) => http.Response('', 500)),
+                      http
+                          .post(
+                            ApiConfig.trackingUpdate,
+                            headers: {'Content-Type': 'application/json'},
+                            body: jsonEncode({
+                              'partner_id': pId,
+                              'latitude': 10.9601,
+                              'longitude': 79.3845,
+                              'is_online': false,
+                              'status': 'offline',
+                            }),
+                          )
+                          .timeout(const Duration(seconds: 3))
+                          .catchError((_) => http.Response('', 500)),
+                    ]);
+                  } catch (_) {}
+                }
                 await prefs.setBool('is_logged_in', false);
                 await prefs.remove('account_type');
                 await prefs.remove('d_id');

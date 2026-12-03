@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
@@ -11,12 +12,148 @@ class AppNotificationService {
   static final FlutterLocalNotificationsPlugin _notificationsPlugin =
       FlutterLocalNotificationsPlugin();
   static bool _isInitialized = false;
+  static GlobalKey<NavigatorState>? navigatorKey;
+
+  static final StreamController<Map<String, dynamic>>
+  _partnerAvailableStreamController =
+      StreamController<Map<String, dynamic>>.broadcast();
+  static Stream<Map<String, dynamic>> get partnerAvailableStream =>
+      _partnerAvailableStreamController.stream;
 
   // Track chat state so notifications don't spam if user is actively looking at the chat sheet
   static bool isChatOpen = false;
   static String? activeChatOrderId;
 
   static Timer? _globalChatPollingTimer;
+  static int _lastCustomerNotifPollMs = 0;
+
+  static void resetWaitingNotifThrottle() {
+    _lastCustomerNotifPollMs = 0;
+  }
+
+  static const String _pendingPromptPrefsKey =
+      'pending_partner_available_prompt';
+
+  static Future<void> persistPartnerAvailablePrompt(
+    Map<String, dynamic> notifData, {
+    bool emitStream = true,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final Map<String, dynamic> snapshot =
+          notifData['order_snapshot'] is Map
+              ? Map<String, dynamic>.from(notifData['order_snapshot'] as Map)
+              : <String, dynamic>{};
+
+      final String itemName =
+          (snapshot['item_name'] ??
+                  notifData['item_name'] ??
+                  prefs.getString('waiting_last_item_name') ??
+                  '')
+              .toString()
+              .trim();
+      final String budget =
+          (snapshot['budget'] ??
+                  notifData['budget'] ??
+                  prefs.getString('waiting_last_budget') ??
+                  '')
+              .toString()
+              .trim();
+      final String qty =
+          (snapshot['quantity'] ??
+                  notifData['quantity'] ??
+                  prefs.getString('waiting_last_quantity') ??
+                  '1')
+              .toString()
+              .trim();
+      final String orderId =
+          (snapshot['order_id'] ??
+                  notifData['order_id'] ??
+                  prefs.getString('waiting_last_order_id') ??
+                  '')
+              .toString()
+              .trim();
+      final String address =
+          (snapshot['delivery_address'] ??
+                  notifData['delivery_address'] ??
+                  prefs.getString('waiting_last_address') ??
+                  '')
+              .toString()
+              .trim();
+      final bool isWelcomeOffer =
+          snapshot['is_welcome_offer'] == true ||
+          notifData['is_welcome_offer'] == true ||
+          (prefs.getBool('waiting_last_is_welcome_offer') ?? false);
+
+      if (itemName.isNotEmpty) {
+        await prefs.setString('waiting_last_item_name', itemName);
+      }
+      if (budget.isNotEmpty) {
+        await prefs.setString('waiting_last_budget', budget);
+      }
+      if (qty.isNotEmpty) {
+        await prefs.setString('waiting_last_quantity', qty);
+      }
+      if (orderId.isNotEmpty) {
+        await prefs.setString('waiting_last_order_id', orderId);
+      }
+      if (address.isNotEmpty) {
+        await prefs.setString('waiting_last_address', address);
+      }
+      await prefs.setBool('waiting_last_is_welcome_offer', isWelcomeOffer);
+
+      final Map<String, dynamic> promptPayload = {
+        'type': 'partner_available',
+        'notification_id': (notifData['notification_id'] ?? '').toString(),
+        'title':
+            (notifData['title'] ?? '🛵 Delivery Partner Available Now!')
+                .toString(),
+        'message':
+            (notifData['message'] ??
+                    'A delivery partner is now available! Would you like to continue your previous order?')
+                .toString(),
+        'order_id': orderId,
+        'item_name': itemName,
+        'budget': budget,
+        'quantity': qty,
+        'delivery_address': address,
+        'is_welcome_offer': isWelcomeOffer,
+        'saved_at': DateTime.now().millisecondsSinceEpoch,
+      };
+
+      await prefs.setString(_pendingPromptPrefsKey, jsonEncode(promptPayload));
+      if (emitStream) {
+        _partnerAvailableStreamController.add(promptPayload);
+      }
+    } catch (e) {
+      debugPrint("⚠️ Error persisting partner available prompt: $e");
+    }
+  }
+
+  static Future<void> _handleNotificationTap(String? payload) async {
+    debugPrint("🔔 Notification clicked with payload: $payload");
+    if (payload == null || payload.trim().isEmpty) return;
+    try {
+      Map<String, dynamic>? parsed;
+      if (payload.trim().startsWith('{')) {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          parsed = Map<String, dynamic>.from(decoded);
+        }
+      } else if (payload.contains('partner_available')) {
+        parsed = {'type': 'partner_available'};
+      }
+
+      if (parsed != null &&
+          (parsed['type'] == 'partner_available' ||
+              payload.contains('partner_available'))) {
+        await persistPartnerAvailablePrompt(parsed, emitStream: true);
+        navigatorKey?.currentState?.popUntil((route) => route.isFirst);
+      }
+    } catch (e) {
+      debugPrint("⚠️ Notification tap parse error: $e");
+    }
+  }
 
   static Future<void> init() async {
     if (_isInitialized) return;
@@ -25,10 +162,10 @@ class AppNotificationService {
           AndroidInitializationSettings('@mipmap/ic_launcher');
       const DarwinInitializationSettings iosSettings =
           DarwinInitializationSettings(
-        requestAlertPermission: true,
-        requestBadgePermission: true,
-        requestSoundPermission: true,
-      );
+            requestAlertPermission: true,
+            requestBadgePermission: true,
+            requestSoundPermission: true,
+          );
       const InitializationSettings initSettings = InitializationSettings(
         android: androidSettings,
         iOS: iosSettings,
@@ -37,12 +174,25 @@ class AppNotificationService {
       await _notificationsPlugin.initialize(
         initSettings,
         onDidReceiveNotificationResponse: (NotificationResponse response) {
-          debugPrint("🔔 Notification clicked with payload: ${response.payload}");
+          _handleNotificationTap(response.payload);
         },
       );
 
-      final androidPlugin = _notificationsPlugin
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      try {
+        final launchDetails =
+            await _notificationsPlugin.getNotificationAppLaunchDetails();
+        if (launchDetails?.didNotificationLaunchApp == true) {
+          await _handleNotificationTap(
+            launchDetails?.notificationResponse?.payload,
+          );
+        }
+      } catch (_) {}
+
+      final androidPlugin =
+          _notificationsPlugin
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >();
       await androidPlugin?.requestNotificationsPermission();
 
       const AndroidNotificationChannel channel = AndroidNotificationChannel(
@@ -57,14 +207,20 @@ class AppNotificationService {
 
       // Clean up previous channel IDs so Android updates sound and importance cleanly
       try {
-        await androidPlugin?.deleteNotificationChannel('getmye_orders_emergency_channel_v3');
-        await androidPlugin?.deleteNotificationChannel('getmye_orders_emergency_channel_v2');
+        await androidPlugin?.deleteNotificationChannel(
+          'getmye_orders_emergency_channel_v3',
+        );
+        await androidPlugin?.deleteNotificationChannel(
+          'getmye_orders_emergency_channel_v2',
+        );
       } catch (_) {}
 
-      final AndroidNotificationChannel orderChannel = AndroidNotificationChannel(
+      final AndroidNotificationChannel
+      orderChannel = AndroidNotificationChannel(
         'getmye_order_alarm_high_v7',
         '🚨 New Order Alerts & Alarm',
-        description: 'Loud alarm, vibration, and banner for incoming delivery orders',
+        description:
+            'Loud alarm, vibration, and banner for incoming delivery orders',
         importance: Importance.max,
         playSound: true,
         enableVibration: true,
@@ -75,7 +231,9 @@ class AppNotificationService {
       await androidPlugin?.createNotificationChannel(orderChannel);
 
       _isInitialized = true;
-      debugPrint("✅ AppNotificationService initialized successfully with permissions");
+      debugPrint(
+        "✅ AppNotificationService initialized successfully with permissions",
+      );
     } catch (e) {
       debugPrint("⚠️ AppNotificationService init error: $e");
     }
@@ -92,17 +250,19 @@ class AppNotificationService {
         await init();
       }
 
-      final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-        'getmye_alerts_v2',
-        'Getmye Alerts',
-        channelDescription: 'Real-time alerts for orders, chat, and sign-in OTP',
-        importance: Importance.max,
-        priority: Priority.high,
-        playSound: true,
-        enableVibration: true,
-        icon: '@mipmap/ic_launcher',
-        styleInformation: BigTextStyleInformation(body),
-      );
+      final AndroidNotificationDetails androidDetails =
+          AndroidNotificationDetails(
+            'getmye_alerts_v2',
+            'Getmye Alerts',
+            channelDescription:
+                'Real-time alerts for orders, chat, and sign-in OTP',
+            importance: Importance.max,
+            priority: Priority.high,
+            playSound: true,
+            enableVibration: true,
+            icon: '@mipmap/ic_launcher',
+            styleInformation: BigTextStyleInformation(body),
+          );
 
       const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
         presentAlert: true,
@@ -128,10 +288,14 @@ class AppNotificationService {
   }
 
   // 1. Sign-In OTP Notification (shown on target device)
-  static Future<void> showOtpNotification(String otp, {String? targetMobile}) async {
-    final subText = targetMobile != null && targetMobile.isNotEmpty
-        ? "Your OTP for +91 $targetMobile is $otp"
-        : "Your GETMYE verification code is $otp";
+  static Future<void> showOtpNotification(
+    String otp, {
+    String? targetMobile,
+  }) async {
+    final subText =
+        targetMobile != null && targetMobile.isNotEmpty
+            ? "Your OTP for +91 $targetMobile is $otp"
+            : "Your GETMYE verification code is $otp";
     await showNotification(
       id: 1001,
       title: '🔐 GETMYE Sign-In OTP',
@@ -157,9 +321,10 @@ class AppNotificationService {
     required String orderId,
     String? reason,
   }) async {
-    final rText = reason != null && reason.trim().isNotEmpty
-        ? "Reason: $reason"
-        : "Order was cancelled by customer";
+    final rText =
+        reason != null && reason.trim().isNotEmpty
+            ? "Reason: $reason"
+            : "Order was cancelled by customer";
     await showNotification(
       id: 3003,
       title: '🚨 Order Cancelled!',
@@ -173,13 +338,15 @@ class AppNotificationService {
     required String partnerName,
     String? partnerPhone,
   }) async {
-    final phoneInfo = (partnerPhone != null && partnerPhone.trim().isNotEmpty)
-        ? " (Contact: $partnerPhone)"
-        : "";
+    final phoneInfo =
+        (partnerPhone != null && partnerPhone.trim().isNotEmpty)
+            ? " (Contact: $partnerPhone)"
+            : "";
     await showNotification(
       id: 2002,
       title: '🎉 Delivery Partner Assigned!',
-      body: '$partnerName$phoneInfo has accepted your order #$orderId and is heading to the store.',
+      body:
+          '$partnerName$phoneInfo has accepted your order #$orderId and is heading to the store.',
       payload: 'order:$orderId',
     );
   }
@@ -201,20 +368,24 @@ class AppNotificationService {
     double? grandTotal,
     int? itemCount,
   }) async {
-    final pName = (partnerName != null && partnerName.trim().isNotEmpty)
-        ? partnerName
-        : "Delivery Partner";
-    final amountText = (grandTotal != null && grandTotal > 0)
-        ? " (₹${grandTotal.toStringAsFixed(0)})"
-        : "";
-    final itemsText = (itemCount != null && itemCount > 0)
-        ? " with $itemCount item${itemCount > 1 ? 's' : ''}"
-        : "";
+    final pName =
+        (partnerName != null && partnerName.trim().isNotEmpty)
+            ? partnerName
+            : "Delivery Partner";
+    final amountText =
+        (grandTotal != null && grandTotal > 0)
+            ? " (₹${grandTotal.toStringAsFixed(0)})"
+            : "";
+    final itemsText =
+        (itemCount != null && itemCount > 0)
+            ? " with $itemCount item${itemCount > 1 ? 's' : ''}"
+            : "";
 
     await showNotification(
       id: 2004,
       title: '🧾 Order Confirmed & Bill Sent$amountText',
-      body: '$pName has confirmed your order and sent the bill$amountText$itemsText for Order #$orderId. Tap to verify and proceed to pay!',
+      body:
+          '$pName has confirmed your order and sent the bill$amountText$itemsText for Order #$orderId. Tap to verify and proceed to pay!',
       payload: 'bill:$orderId',
     );
   }
@@ -227,17 +398,20 @@ class AppNotificationService {
     String? partnerName,
     String? paymentMethod,
   }) async {
-    final methodStr = (paymentMethod != null && paymentMethod.trim().isNotEmpty)
-        ? " via $paymentMethod"
-        : "";
-    final otpStr = (otp != null && otp.trim().isNotEmpty)
-        ? " Share Delivery OTP $otp with your partner upon food arrival."
-        : " Your delivery partner will hand over your order shortly.";
+    final methodStr =
+        (paymentMethod != null && paymentMethod.trim().isNotEmpty)
+            ? " via $paymentMethod"
+            : "";
+    final otpStr =
+        (otp != null && otp.trim().isNotEmpty)
+            ? " Share Delivery OTP $otp with your partner upon food arrival."
+            : " Your delivery partner will hand over your order shortly.";
 
     await showNotification(
       id: 2006,
       title: '✅ Payment Successful: ₹${amount.toStringAsFixed(0)}',
-      body: 'Payment of ₹${amount.toStringAsFixed(0)}$methodStr was successful for Order #$orderId.$otpStr',
+      body:
+          'Payment of ₹${amount.toStringAsFixed(0)}$methodStr was successful for Order #$orderId.$otpStr',
       payload: 'payment_success:$orderId',
     );
   }
@@ -247,13 +421,15 @@ class AppNotificationService {
     required String orderId,
     String? partnerName,
   }) async {
-    final pName = (partnerName != null && partnerName.trim().isNotEmpty)
-        ? partnerName
-        : "Delivery Partner";
+    final pName =
+        (partnerName != null && partnerName.trim().isNotEmpty)
+            ? partnerName
+            : "Delivery Partner";
     await showNotification(
       id: 2005,
       title: '🎉 Order Delivered Successfully!',
-      body: '$pName has delivered your order #$orderId. Enjoy your meal! Thank you for choosing GETMYE.',
+      body:
+          '$pName has delivered your order #$orderId. Enjoy your meal! Thank you for choosing GETMYE.',
       payload: 'delivered:$orderId',
     );
   }
@@ -263,9 +439,10 @@ class AppNotificationService {
     required String orderId,
     String? customerName,
   }) async {
-    final cName = (customerName != null && customerName.trim().isNotEmpty)
-        ? " to $customerName"
-        : "";
+    final cName =
+        (customerName != null && customerName.trim().isNotEmpty)
+            ? " to $customerName"
+            : "";
     await showNotification(
       id: 3006,
       title: '✅ Delivery Completed!',
@@ -284,13 +461,15 @@ class AppNotificationService {
       await showNotification(
         id: 3004,
         title: '✅ Customer Accepted Price Range!',
-        body: 'Customer approved your price acknowledgement for Order #$orderId. You can now proceed to purchase.',
+        body:
+            'Customer approved your price acknowledgement for Order #$orderId. You can now proceed to purchase.',
         payload: 'ack_accepted:$orderId',
       );
     } else {
-      final rText = (reason != null && reason.trim().isNotEmpty)
-          ? reason
-          : 'Customer declined the price range acknowledgement';
+      final rText =
+          (reason != null && reason.trim().isNotEmpty)
+              ? reason
+              : 'Customer declined the price range acknowledgement';
       await showNotification(
         id: 3005,
         title: '❌ Acknowledgement Declined by Customer',
@@ -337,10 +516,12 @@ class AppNotificationService {
       }
       bodyBuffer.write("\n⚡ New order waiting! Tap to accept now.");
 
-      final AndroidNotificationDetails orderAlarmDetails = AndroidNotificationDetails(
+      final AndroidNotificationDetails
+      orderAlarmDetails = AndroidNotificationDetails(
         'getmye_order_alarm_high_v7',
         '🚨 New Order Alerts & Alarm',
-        channelDescription: 'Loud alarm, vibration, and banner for incoming delivery orders',
+        channelDescription:
+            'Loud alarm, vibration, and banner for incoming delivery orders',
         importance: Importance.max,
         priority: Priority.max,
         sound: const RawResourceAndroidNotificationSound('order_alarm'),
@@ -393,9 +574,12 @@ class AppNotificationService {
   // 4. Global Background Chat Polling System for Both Models (Customer & Partner)
   static void startGlobalChatPolling() {
     _globalChatPollingTimer?.cancel();
-    _globalChatPollingTimer = Timer.periodic(const Duration(milliseconds: 3000), (_) async {
-      await checkAndNotifyNewMessages();
-    });
+    _globalChatPollingTimer = Timer.periodic(
+      const Duration(milliseconds: 3000),
+      (_) async {
+        await checkAndNotifyNewMessages();
+      },
+    );
   }
 
   // Set of message signature keys that have already shown a system notification
@@ -407,7 +591,8 @@ class AppNotificationService {
     if (_notifiedMessageKeys.contains(uniqueKey)) return false;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final List<String> saved = prefs.getStringList('notified_chat_message_keys') ?? [];
+      final List<String> saved =
+          prefs.getStringList('notified_chat_message_keys') ?? [];
       if (saved.contains(uniqueKey)) {
         _notifiedMessageKeys.add(uniqueKey);
         return false;
@@ -447,14 +632,17 @@ class AppNotificationService {
       if (activeOrderId == null || activeOrderId.isEmpty) return;
 
       // Query latest messages for the active order
-      final msgRes = await http.get(ApiConfig.orderMessages(activeOrderId)).timeout(const Duration(seconds: 3));
+      final msgRes = await http
+          .get(ApiConfig.orderMessages(activeOrderId))
+          .timeout(const Duration(seconds: 3));
       if (msgRes.statusCode != 200) return;
 
       final data = jsonDecode(msgRes.body);
       final List remoteMessages = data['messages'] ?? [];
       if (remoteMessages.isEmpty) return;
 
-      final String countKey = 'global_last_seen_msg_count_${accountType}_$activeOrderId';
+      final String countKey =
+          'global_last_seen_msg_count_${accountType}_$activeOrderId';
       final int lastSeenCount = prefs.getInt(countKey) ?? -1;
 
       // First time observing this order in this login session / account:
@@ -489,7 +677,9 @@ class AppNotificationService {
           if (accountType == 'customer' && sender == 'partner') {
             // Only suppress if user currently has this exact chat sheet open on screen
             if (!isChatOpen || activeChatOrderId != activeOrderId) {
-              final pName = prefs.getString('active_order_partner_name') ?? 'Delivery Partner';
+              final pName =
+                  prefs.getString('active_order_partner_name') ??
+                  'Delivery Partner';
               await showChatMessageNotification(
                 senderName: pName,
                 message: text,
@@ -501,7 +691,8 @@ class AppNotificationService {
           if (accountType == 'partner' && sender == 'customer') {
             // Only suppress if user currently has this exact chat sheet open on screen
             if (!isChatOpen || activeChatOrderId != activeOrderId) {
-              final cName = prefs.getString('active_order_customer_name') ?? 'Customer';
+              final cName =
+                  prefs.getString('active_order_customer_name') ?? 'Customer';
               await showChatMessageNotification(
                 senderName: cName,
                 message: text,
@@ -519,7 +710,8 @@ class AppNotificationService {
   }
 
   // 5. Global Partner Order Alerts Poller (Guarantees <3s incoming order alerts!)
-  static final StreamController<Map<String, dynamic>> _newOrderStreamController =
+  static final StreamController<Map<String, dynamic>>
+  _newOrderStreamController =
       StreamController<Map<String, dynamic>>.broadcast();
   static Stream<Map<String, dynamic>> get onNewOrderReceived =>
       _newOrderStreamController.stream;
@@ -537,9 +729,12 @@ class AppNotificationService {
   static void startGlobalPartnerOrderPolling() {
     _globalPartnerOrderPollingTimer?.cancel();
     // ⚡ Fast: 1500ms polling cycle ensures notification reaches partner within 1.5 - 3 seconds!
-    _globalPartnerOrderPollingTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
-      await checkAndNotifyPendingOrders();
-    });
+    _globalPartnerOrderPollingTimer = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) async {
+        await checkAndNotifyPendingOrders();
+      },
+    );
   }
 
   static Future<void> checkAndNotifyPendingOrders() async {
@@ -548,9 +743,12 @@ class AppNotificationService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final String accountType = prefs.getString('account_type') ?? 'customer';
-      final hasPartnerSession = accountType == 'partner' ||
-          (prefs.getString('d_id') != null && prefs.getString('d_id')!.isNotEmpty) ||
-          (prefs.getString('d_phone') != null && prefs.getString('d_phone')!.isNotEmpty) ||
+      final hasPartnerSession =
+          accountType == 'partner' ||
+          (prefs.getString('d_id') != null &&
+              prefs.getString('d_id')!.isNotEmpty) ||
+          (prefs.getString('d_phone') != null &&
+              prefs.getString('d_phone')!.isNotEmpty) ||
           (prefs.getBool('d_is_online') == true);
       if (!hasPartnerSession) return;
 
@@ -560,19 +758,30 @@ class AppNotificationService {
         return;
       }
 
-      final pId = prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'DP001';
+      final pId =
+          (prefs.getString('d_id') ??
+                  prefs.getString('partner_id') ??
+                  prefs.getString('active_order_partner_id') ??
+                  '')
+              .trim();
+      if (pId.isEmpty) return;
       final uri = Uri.parse('${ApiConfig.orderPending}?partner_id=$pId');
-      final res = await http.get(uri).timeout(const Duration(milliseconds: 2000));
+      final res = await http
+          .get(uri)
+          .timeout(const Duration(milliseconds: 2000));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final List orders = data['orders'] ?? [];
         final List cancelledOrders = data['cancelled_orders'] ?? [];
-        final declinedIds = prefs.getStringList('partner_declined_order_ids') ?? [];
+        final declinedIds =
+            prefs.getStringList('partner_declined_order_ids') ?? [];
         final partnerActiveId = prefs.getString('partner_active_order_id');
 
         // 🚨 1. CANCELLATION DETECTOR: Stop alarm immediately if ringing order is cancelled by customer!
         final ringingId = AlarmService.currentAlarmOrderId;
-        if (AlarmService.isPlaying && ringingId != null && ringingId.isNotEmpty) {
+        if (AlarmService.isPlaying &&
+            ringingId != null &&
+            ringingId.isNotEmpty) {
           bool isOrderCancelled = false;
           String cancelReason = 'Order was cancelled by customer';
 
@@ -590,7 +799,8 @@ class AppNotificationService {
           if (!isOrderCancelled) {
             for (final o in orders) {
               if (o is Map && o['order_id']?.toString() == ringingId) {
-                if ((o['status']?.toString() ?? '').toLowerCase() == 'cancelled') {
+                if ((o['status']?.toString() ?? '').toLowerCase() ==
+                    'cancelled') {
                   isOrderCancelled = true;
                   final r = o['cancel_reason']?.toString();
                   if (r != null && r.isNotEmpty) cancelReason = r;
@@ -603,10 +813,12 @@ class AppNotificationService {
           // Also check: is it no longer pending in orders? (Timed out, reassigned, or cancelled)
           bool disappearedFromPending = false;
           if (!isOrderCancelled) {
-            final stillPending = orders.any((o) =>
-                o is Map &&
-                o['order_id']?.toString() == ringingId &&
-                (o['status']?.toString() ?? '').toLowerCase() == 'pending');
+            final stillPending = orders.any(
+              (o) =>
+                  o is Map &&
+                  o['order_id']?.toString() == ringingId &&
+                  (o['status']?.toString() ?? '').toLowerCase() == 'pending',
+            );
             if (!stillPending) {
               disappearedFromPending = true;
             }
@@ -624,31 +836,45 @@ class AppNotificationService {
           }
         }
 
-        final unhandledOrders = orders.where((o) {
-          final id = o['order_id']?.toString() ?? '';
-          final status = (o['status']?.toString() ?? '').toLowerCase();
-          final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim().toLowerCase();
-          final myPId = pId.trim().toLowerCase();
-          final myDigits = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-          final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-          final bool isAssignedToMe = assignedPartner.isNotEmpty && (
-              assignedPartner == myPId ||
-              (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits)
-          );
+        final unhandledOrders =
+            orders.where((o) {
+              final id = o['order_id']?.toString() ?? '';
+              final status = (o['status']?.toString() ?? '').toLowerCase();
+              final assignedPartner =
+                  (o['current_assigned_partner_id'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase();
+              final myPId = pId.trim().toLowerCase();
+              final myDigits = myPId
+                  .replaceAll(RegExp(r'[^0-9]'), '')
+                  .replaceFirst(RegExp(r'^0+'), '');
+              final assignedDigits = assignedPartner
+                  .replaceAll(RegExp(r'[^0-9]'), '')
+                  .replaceFirst(RegExp(r'^0+'), '');
+              final bool isAssignedToMe =
+                  assignedPartner.isNotEmpty &&
+                  (assignedPartner == myPId ||
+                      (myDigits.isNotEmpty &&
+                          assignedDigits.isNotEmpty &&
+                          myDigits == assignedDigits));
 
-          return isAssignedToMe &&
-              !declinedIds.contains(id) &&
-              !AlarmService.isOrderSilenced(id) &&
-              (partnerActiveId == null || partnerActiveId.isEmpty || id != partnerActiveId) &&
-              status == 'pending';
-        }).toList();
+              return isAssignedToMe &&
+                  !declinedIds.contains(id) &&
+                  !AlarmService.isOrderSilenced(id) &&
+                  (partnerActiveId == null ||
+                      partnerActiveId.isEmpty ||
+                      id != partnerActiveId) &&
+                  status == 'pending';
+            }).toList();
 
         // 🚨 Trigger loud alarm for unhandled pending orders
         if (unhandledOrders.isNotEmpty && !AlarmService.isPlaying) {
           final firstOrder = unhandledOrders.first;
           final orderId = firstOrder['order_id']?.toString() ?? '';
           final itemName = firstOrder['item_name']?.toString() ?? 'Food Order';
-          final custName = firstOrder['customer_name']?.toString() ?? 'Customer';
+          final custName =
+              firstOrder['customer_name']?.toString() ?? 'Customer';
           final address = firstOrder['delivery_address']?.toString() ?? '';
           final budget = (firstOrder['budget'] as num?)?.toDouble() ?? 150.0;
 
@@ -681,10 +907,12 @@ class AppNotificationService {
 
   static void startGlobalCustomerOrderPolling() {
     _globalCustomerOrderPollingTimer?.cancel();
-    _globalCustomerOrderPollingTimer =
-        Timer.periodic(const Duration(milliseconds: 2000), (_) async {
-      await checkAndNotifyCustomerOrderStatus();
-    });
+    _globalCustomerOrderPollingTimer = Timer.periodic(
+      const Duration(milliseconds: 1000),
+      (_) async {
+        await checkAndNotifyCustomerOrderStatus();
+      },
+    );
   }
 
   static Future<void> checkAndNotifyCustomerOrderStatus() async {
@@ -698,35 +926,77 @@ class AppNotificationService {
       final String accountType = prefs.getString('account_type') ?? 'customer';
       if (accountType != 'customer') return;
 
-      // Check for waiting customer notifications (e.g. partner is now online / completed delivery)
-      final String? userId = prefs.getString('user_id') ?? prefs.getString('mobile_number');
-      if (userId != null && userId.isNotEmpty) {
+      // Check for waiting customer notifications ONLY when waiting for a partner (every 1s for fast alert)
+      final bool isWaitingPartner =
+          prefs.getBool('is_waiting_for_partner') ?? false;
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      final String? userId =
+          prefs.getString('user_id') ?? prefs.getString('mobile_number');
+      final String phone = prefs.getString('mobile_number') ?? '';
+      if (isWaitingPartner &&
+          userId != null &&
+          userId.isNotEmpty &&
+          (nowMs - _lastCustomerNotifPollMs >= 900)) {
+        _lastCustomerNotifPollMs = nowMs;
         try {
           final notifRes = await http
-              .get(ApiConfig.orderNotifications(userId))
+              .get(ApiConfig.orderNotifications(userId, phone: phone))
               .timeout(const Duration(milliseconds: 2500));
           if (notifRes.statusCode == 200) {
             final notifData = jsonDecode(notifRes.body);
             final notifs = notifData['notifications'];
             if (notifs is List && notifs.isNotEmpty) {
               final List<String> idsToMark = [];
-              for (final n in notifs) {
+              for (final raw in notifs) {
+                if (raw is! Map) continue;
+                final n = Map<String, dynamic>.from(raw);
                 final String nId = n['notification_id']?.toString() ?? '';
-                final String nTitle = n['title']?.toString() ?? '🛵 Delivery Partner Available Now!';
-                final String nMsg = n['message']?.toString() ?? 'A delivery partner is now online and available in Kumbakonam! You can place your order now on GETMYE.';
+                final String nType = (n['type'] ?? '').toString().toLowerCase();
+                final String nTitle = n['title']?.toString() ?? '';
+                final String nMsg = n['message']?.toString() ?? '';
+                final bool isPartnerAvailable =
+                    nType == 'partner_available' ||
+                    nTitle.toLowerCase().contains('partner available');
+
+                if (!isPartnerAvailable) continue;
+
                 if (nId.isNotEmpty) idsToMark.add(nId);
+                await persistPartnerAvailablePrompt(n, emitStream: true);
+
+                final payloadStr = jsonEncode({
+                  'type': 'partner_available',
+                  'notification_id': nId,
+                  'title': nTitle,
+                  'message': nMsg,
+                  'order_id': (n['order_id'] ?? '').toString(),
+                  'order_snapshot': n['order_snapshot'],
+                });
+
                 await showNotification(
-                  id: (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 100000,
-                  title: nTitle,
-                  body: nMsg,
+                  id: nId.isNotEmpty ? nId.hashCode : 4010,
+                  title:
+                      nTitle.isNotEmpty
+                          ? nTitle
+                          : '🛵 Delivery Partner Available Now!',
+                  body:
+                      nMsg.isNotEmpty
+                          ? nMsg
+                          : 'A delivery partner is now available! Tap to continue your previous order.',
+                  payload: payloadStr,
                 );
               }
               if (idsToMark.isNotEmpty) {
-                await http.post(
-                  ApiConfig.orderNotificationsMarkRead,
-                  headers: {'Content-Type': 'application/json'},
-                  body: jsonEncode({'notification_ids': idsToMark, 'user_id': userId}),
-                );
+                await http
+                    .post(
+                      ApiConfig.orderNotificationsMarkRead,
+                      headers: {'Content-Type': 'application/json'},
+                      body: jsonEncode({
+                        'notification_ids': idsToMark,
+                        'user_id': userId,
+                        'phone': phone,
+                      }),
+                    )
+                    .timeout(const Duration(seconds: 3));
               }
             }
           }
@@ -744,27 +1014,34 @@ class AppNotificationService {
         final order = data['order'];
         if (order != null) {
           final st = (order['status']?.toString() ?? '').toLowerCase();
-          final pName = (order['partner_name'] != null &&
-                  order['partner_name'].toString().trim().isNotEmpty)
-              ? order['partner_name'].toString().trim()
-              : 'Delivery Partner';
-          final pPhone = (order['partner_phone'] != null &&
-                  order['partner_phone'].toString().trim().isNotEmpty)
-              ? order['partner_phone'].toString().trim()
-              : '';
+          final pName =
+              (order['partner_name'] != null &&
+                      order['partner_name'].toString().trim().isNotEmpty)
+                  ? order['partner_name'].toString().trim()
+                  : 'Delivery Partner';
+          final pPhone =
+              (order['partner_phone'] != null &&
+                      order['partner_phone'].toString().trim().isNotEmpty)
+                  ? order['partner_phone'].toString().trim()
+                  : '';
 
           // 1. Order Accepted Notification (ONLY order accept notification)
-          final bool isAccepted = (st == 'accepted' ||
-              st == 'purchasing_food' ||
-              st == 'bill_sent' ||
-              st == 'picked_up' ||
-              st == 'in_transit');
+          final bool isAccepted =
+              (st == 'accepted' ||
+                  st == 'purchasing_food' ||
+                  st == 'bill_sent' ||
+                  st == 'picked_up' ||
+                  st == 'in_transit');
 
           final bool alreadyNotifiedAccepted =
-              prefs.getBool('has_notified_partner_accepted_$activeOrderId') ?? false;
+              prefs.getBool('has_notified_partner_accepted_$activeOrderId') ??
+              false;
 
           if (isAccepted && !alreadyNotifiedAccepted) {
-            await prefs.setBool('has_notified_partner_accepted_$activeOrderId', true);
+            await prefs.setBool(
+              'has_notified_partner_accepted_$activeOrderId',
+              true,
+            );
             await prefs.setBool('active_order_partner_accepted', true);
             await prefs.setString('active_order_status', st);
             await prefs.setString('active_order_partner_name', pName);
@@ -780,10 +1057,13 @@ class AppNotificationService {
           }
 
           // 2. Store Bill Upload Notification (ONLY when status is bill_sent)
-          final bool hasBill = (st == 'bill_sent') &&
+          final bool hasBill =
+              (st == 'bill_sent') &&
               ((order['bill_confirmed'] == true) ||
-               (order['bill_image_url'] != null && order['bill_image_url'].toString().trim().isNotEmpty) ||
-               (order['bill_images'] is List && (order['bill_images'] as List).isNotEmpty));
+                  (order['bill_image_url'] != null &&
+                      order['bill_image_url'].toString().trim().isNotEmpty) ||
+                  (order['bill_images'] is List &&
+                      (order['bill_images'] as List).isNotEmpty));
           if (hasBill) {
             final bool alreadyNotifiedBill =
                 prefs.getBool('has_notified_bill_ack_$activeOrderId') ?? false;
@@ -801,15 +1081,24 @@ class AppNotificationService {
           }
 
           // 3. Payment Successful Notification
-          final String payStatus = (order['payment_status'] ?? '').toString().toLowerCase().trim();
-          final bool isPaid = payStatus == 'paid' || payStatus == 'success' || order['is_paid'] == true;
+          final String payStatus =
+              (order['payment_status'] ?? '').toString().toLowerCase().trim();
+          final bool isPaid =
+              payStatus == 'paid' ||
+              payStatus == 'success' ||
+              order['is_paid'] == true;
           if (isPaid) {
             final bool alreadyNotifiedPayment =
-                prefs.getBool('has_notified_payment_success_$activeOrderId') ?? false;
+                prefs.getBool('has_notified_payment_success_$activeOrderId') ??
+                false;
             if (!alreadyNotifiedPayment) {
-              await prefs.setBool('has_notified_payment_success_$activeOrderId', true);
+              await prefs.setBool(
+                'has_notified_payment_success_$activeOrderId',
+                true,
+              );
               final num? gTot = order['grand_total'] ?? order['total_amount'];
-              final String pMethod = (order['payment_method'] ?? 'Online').toString();
+              final String pMethod =
+                  (order['payment_method'] ?? 'Online').toString();
               final String codOtp = (order['cod_otp'] ?? '').toString();
               await showPaymentSuccessNotification(
                 orderId: activeOrderId,
@@ -827,7 +1116,10 @@ class AppNotificationService {
             final bool alreadyNotifiedDelivered =
                 prefs.getBool('has_notified_delivered_$activeOrderId') ?? false;
             if (!alreadyNotifiedDelivered) {
-              await prefs.setBool('has_notified_delivered_$activeOrderId', true);
+              await prefs.setBool(
+                'has_notified_delivered_$activeOrderId',
+                true,
+              );
               await showOrderDeliveredCustomerNotification(
                 orderId: activeOrderId,
                 partnerName: pName,
@@ -850,4 +1142,3 @@ class AppNotificationService {
     }
   }
 }
-

@@ -212,7 +212,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _riderTrackingTimer;
   Timer? _inOrderChatTimer;
   Timer? _customerNotificationTimer;
+  StreamSubscription<Map<String, dynamic>>? _partnerAvailSub;
   bool _isCheckingCustomerNotifs = false;
+  bool _isShowingPartnerAvailableDialog = false;
+  BuildContext? _partnerUnavailableDialogCtx;
   bool _isPollingRider = false;
   bool _isFetchingChat = false;
   bool _isFetchingRiderLoc = false;
@@ -775,11 +778,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _checkAppScheduleStatus();
     _startStoreCountdownTimer();
     _startShopAdAutoSlide();
+    _partnerAvailSub = AppNotificationService.partnerAvailableStream.listen((
+      promptData,
+    ) {
+      if (mounted) {
+        _checkPendingPartnerAvailablePrompt();
+      }
+    });
     _startCustomerNotificationPolling();
     _startRegularBannerAutoSlide();
-    _checkFirstTimeOfferStatus();
+    _checkFirstTimeOfferStatus().then((_) {
+      if (mounted) {
+        _checkPendingPartnerAvailablePrompt();
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkAndPromptLocationService();
+      _checkPendingPartnerAvailablePrompt();
     });
   }
 
@@ -795,6 +810,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadUnreadNotificationCount();
       _checkAppScheduleStatus();
       _checkCustomerNotifications();
+      _checkPendingPartnerAvailablePrompt();
+      _startCustomerNotificationPolling(skipImmediateCheck: true);
       _checkFirstTimeOfferStatus();
     }
   }
@@ -2280,6 +2297,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _bannerTimer?.cancel();
     _inOrderChatTimer?.cancel();
     _customerNotificationTimer?.cancel();
+    _partnerAvailSub?.cancel();
     _shopAdPageController.dispose();
     _bannerPageController.dispose();
     _itemController.dispose();
@@ -3355,6 +3373,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   MaterialPageRoute(builder: (_) => const NotificationsPage()),
                 );
                 _loadUnreadNotificationCount();
+                _checkPendingPartnerAvailablePrompt();
               },
             ),
             if (_unreadNotificationCount > 0)
@@ -3395,20 +3414,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  void _openOrderFormPopup() {
+  void _openOrderFormPopup({bool preservePrefilled = false}) {
     if (!_isStoreOnline) {
       _showStoreClosedPopup();
       return;
     }
     setState(() {
       _showOrderForm = true;
-      _itemController.text =
-          _adminBannerTitle?.isNotEmpty == true
-              ? _adminBannerTitle!
-              : "Biriyani 65";
+      if (!preservePrefilled || _itemController.text.trim().isEmpty) {
+        _itemController.text =
+            _adminBannerTitle?.isNotEmpty == true
+                ? _adminBannerTitle!
+                : "Biriyani 65";
+      }
       final qty = int.tryParse(_quantityController.text.trim()) ?? 1;
       _quantityController.text = qty.toString();
-      _budgetController.text = (_selectedOfferUnitPrice * qty).toString();
+      if (!preservePrefilled || _budgetController.text.trim().isEmpty) {
+        _budgetController.text = (_selectedOfferUnitPrice * qty).toString();
+      }
     });
 
     showModalBottomSheet<void>(
@@ -3480,7 +3503,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // "first time users offer page ku order now click pannathuku aparam
   //  address maatum confrim panitu order a confrim pannidanum."
   // --------------------------------------------------------------------------
-  void _openFirstTimeOfferAddressConfirmSheet(BuildContext context) async {
+  void _openFirstTimeOfferAddressConfirmSheet(
+    BuildContext context, {
+    String? fallbackTitle,
+    int? fallbackPrice,
+    String? fallbackAddress,
+  }) async {
     if (!_isStoreOnline) {
       _showStoreClosedPopup();
       return;
@@ -3498,6 +3526,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted || !context.mounted) return;
     final hasActive = prefs.getBool('has_active_order') ?? false;
     final activeStatus = (prefs.getString('active_order_status') ?? '').toLowerCase();
     final existingOrderId = prefs.getString('active_order_id') ?? '';
@@ -3534,17 +3563,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
-            final offerTitle = _adminBannerTitle?.trim().isNotEmpty == true
-                ? _adminBannerTitle!.trim()
-                : "Chicken Biryani (Welcome Offer)";
-            final offerPrice = _selectedOfferUnitPrice;
+            final offerTitle = (fallbackTitle != null && fallbackTitle.trim().isNotEmpty)
+                ? fallbackTitle.trim()
+                : (_adminBannerTitle?.trim().isNotEmpty == true
+                    ? _adminBannerTitle!.trim()
+                    : "Chicken Biryani (Welcome Offer)");
+            final offerPrice =
+                (fallbackPrice != null && fallbackPrice > 0)
+                    ? fallbackPrice
+                    : _selectedOfferUnitPrice;
             final displayAddress = (_deliveryLocationController.text.trim().isNotEmpty &&
                     !_deliveryLocationController.text.trim().toLowerCase().contains('live gps') &&
                     _deliveryLocationController.text.trim() != 'Detecting...')
                 ? _deliveryLocationController.text.trim()
-                : (_currentAddressFull.isNotEmpty && !_currentAddressFull.toLowerCase().contains('live gps')
-                    ? _currentAddressFull
-                    : "Detecting exact live GPS location...");
+                : (fallbackAddress != null && fallbackAddress.trim().isNotEmpty
+                    ? fallbackAddress.trim()
+                    : (_currentAddressFull.isNotEmpty && !_currentAddressFull.toLowerCase().contains('live gps')
+                        ? _currentAddressFull
+                        : "Detecting exact live GPS location..."));
 
             return Container(
               padding: EdgeInsets.only(
@@ -3997,9 +4033,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
-    // Mark offer as claimed for today (IST)!
+    // Mark offer as claimed while active/pending, and remember order type explicitly
     await prefs.setString('claimed_offer_ist_date', _todayIstDateKey());
     await prefs.setBool('has_claimed_first_offer', true);
+    await prefs.setBool('active_order_is_welcome_offer', true);
 
     await prefs.setString('active_order_id', newOrderId);
     await prefs.setString('active_cod_otp', customerFixedOtp);
@@ -5629,6 +5666,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   'active_order_quantity',
                   qtyVal.toString(),
                 );
+                await prefs.setBool('active_order_is_welcome_offer', false);
                 _orderSearchStartTime = DateTime.now();
                 _allBusyHitCount = 0;
                 await prefs.setString('active_order_customer_name', custName);
@@ -6914,6 +6952,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setString('active_order_item', itemText);
     await prefs.setString('active_order_budget', _budgetController.text.trim());
     await prefs.setString('active_order_quantity', '1');
+    await prefs.setBool('active_order_is_welcome_offer', false);
     _orderSearchStartTime = DateTime.now();
     _allBusyHitCount = 0;
     await prefs.setString('active_order_customer_name', custName);
@@ -7082,6 +7121,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _startOrderPolling(String orderId) {
     _orderSearchStartTime ??= DateTime.now();
     _allBusyHitCount = 0;
+    _clearWaitingPartnerState();
     _searchRiderTimer?.cancel();
     _searchRiderTimer = Timer.periodic(const Duration(milliseconds: 2500), (
       timer,
@@ -7106,8 +7146,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               await p.setString('active_order_status', 'cancelled');
               await p.setBool('active_order_partner_accepted', false);
               await p.remove('active_order_id');
-              await _checkFirstTimeOfferStatus(forceServerCheck: true);
-              await _loadActiveOfferBanner();
+              final bool isNoPartner = reason.toLowerCase().contains('no_partner') ||
+                  reason.toLowerCase().contains('no delivery partner') ||
+                  reason.toLowerCase().contains('partner unavailable') ||
+                  reason.toLowerCase().contains('partners busy') ||
+                  reason.toLowerCase().contains('zero_online') ||
+                  reason.toLowerCase().contains('all_busy') ||
+                  reason.toLowerCase().contains('system_no_partner');
+              if (isNoPartner) {
+                final bool wasOfferOrder =
+                    order['is_welcome_offer'] == true ||
+                    (order['order_type'] ?? '').toString() == 'welcome_offer' ||
+                    (p.getBool('active_order_is_welcome_offer') ?? false);
+                if (wasOfferOrder) {
+                  await p.setBool('has_claimed_first_offer', false);
+                  if (mounted) {
+                    setState(() {
+                      _hasClaimedFirstOffer = false;
+                    });
+                  }
+                }
+                await _saveWaitingPartnerState(
+                  p,
+                  orderObj: order,
+                  isWelcomeOffer: wasOfferOrder,
+                );
+              }
+              _checkFirstTimeOfferStatus(forceServerCheck: true);
+              _loadActiveOfferBanner();
               if (mounted) {
                 setState(() {
                   isSearchingRider = false;
@@ -7115,14 +7181,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   showDeliveryDetails = false;
                   showCancelButtonContainer = false;
                 });
-
-                final bool isNoPartner = reason.toLowerCase().contains('no_partner') ||
-                    reason.toLowerCase().contains('no delivery partner') ||
-                    reason.toLowerCase().contains('partner unavailable') ||
-                    reason.toLowerCase().contains('partners busy') ||
-                    reason.toLowerCase().contains('zero_online') ||
-                    reason.toLowerCase().contains('all_busy') ||
-                    reason.toLowerCase().contains('system_no_partner');
 
                 if (isNoPartner) {
                   _showPartnerUnavailableDialog(
@@ -7590,9 +7648,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         prefs.getString('mobile_number') ??
         '';
 
-    // 1. Cancel active order in backend
-    try {
-      await http
+    final String wItem =
+        (prefs.getString('active_order_item') ?? _itemController.text)
+            .toString()
+            .trim();
+    final String wBudget =
+        (prefs.getString('active_order_budget') ?? _budgetController.text)
+            .toString()
+            .trim();
+    final String wQty =
+        (prefs.getString('active_order_quantity') ?? _quantityController.text)
+            .toString()
+            .trim();
+    final String wAddr =
+        (prefs.getString('active_order_customer_address') ??
+                _currentAddressFull)
+            .toString()
+            .trim();
+    final bool wasOfferOrder =
+        (prefs.getBool('active_order_is_welcome_offer') ?? false) ||
+        !_hasClaimedFirstOffer;
+    if (wasOfferOrder) {
+      await prefs.setBool('has_claimed_first_offer', false);
+      if (mounted) {
+        setState(() {
+          _hasClaimedFirstOffer = false;
+        });
+      }
+    }
+
+    // 1. Save waiting state & clear active order state locally first so notification polling starts immediately
+    await _saveWaitingPartnerState(
+      prefs,
+      orderId: orderId,
+      isWelcomeOffer: wasOfferOrder,
+    );
+    await prefs.setBool('has_active_order', false);
+    await prefs.setString('active_order_status', 'cancelled');
+    await prefs.setBool('active_order_partner_accepted', false);
+    await prefs.remove('active_order_id');
+
+    // 2. Cancel active order & register waiting customer in backend in parallel (no sequential delay)
+    await Future.wait([
+      http
           .post(
             ApiConfig.orderCancel,
             headers: {'Content-Type': 'application/json'},
@@ -7602,14 +7700,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'cancelled_by': 'system_no_partner',
             }),
           )
-          .timeout(const Duration(seconds: 4));
-    } catch (e) {
-      debugPrint("Auto cancel error: $e");
-    }
-
-    // 2. Register as waiting customer so they get notified when partner is available
-    try {
-      await http
+          .timeout(const Duration(seconds: 4))
+          .catchError((e) {
+            debugPrint("Auto cancel error: $e");
+            return http.Response('', 500);
+          }),
+      http
           .post(
             ApiConfig.orderWaitingCustomer,
             headers: {'Content-Type': 'application/json'},
@@ -7619,21 +7715,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'customer_phone': cPhone,
               'reason': reason,
               'order_id': orderId,
+              'item_name': wItem,
+              'quantity': int.tryParse(wQty) ?? 1,
+              'budget': double.tryParse(wBudget) ?? 0,
+              'delivery_address': wAddr,
+              'order_type': wasOfferOrder ? 'welcome_offer' : 'regular',
+              'is_welcome_offer': wasOfferOrder,
             }),
           )
-          .timeout(const Duration(seconds: 4));
-    } catch (e) {
-      debugPrint("Register waiting customer error: $e");
-    }
+          .timeout(const Duration(seconds: 4))
+          .catchError((e) {
+            debugPrint("Register waiting customer error: $e");
+            return http.Response('', 500);
+          }),
+    ]);
 
-    // 3. Clear active order state in SharedPreferences
-    await prefs.setBool('has_active_order', false);
-    await prefs.setString('active_order_status', 'cancelled');
-    await prefs.setBool('active_order_partner_accepted', false);
-    await prefs.remove('active_order_id');
-    await _checkFirstTimeOfferStatus(forceServerCheck: true);
+    _checkFirstTimeOfferStatus(forceServerCheck: true);
 
-    // 4. Update UI & show dialog
+    // 3. Update UI & show dialog without waiting for offer-status network refresh
     if (mounted) {
       setState(() {
         isSearchingRider = false;
@@ -7655,6 +7754,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       barrierDismissible: false,
       builder: (BuildContext ctx) {
+        _partnerUnavailableDialogCtx = ctx;
         return Dialog(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
@@ -7775,17 +7875,212 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       },
-    );
+    ).then((_) {
+      _partnerUnavailableDialogCtx = null;
+    });
   }
 
-  void _startCustomerNotificationPolling() {
+  Future<void> _saveWaitingPartnerState(
+    SharedPreferences prefs, {
+    Map<String, dynamic>? orderObj,
+    String? orderId,
+    bool? isWelcomeOffer,
+  }) async {
+    final String savedOrderId =
+        (orderObj?['order_id'] ??
+                orderId ??
+                prefs.getString('active_order_id') ??
+                '')
+            .toString()
+            .trim();
+    final String savedItem =
+        (orderObj?['item_name'] ??
+                prefs.getString('active_order_item') ??
+                _itemController.text)
+            .toString()
+            .trim();
+    final String savedBudget =
+        (orderObj?['budget'] ??
+                prefs.getString('active_order_budget') ??
+                _budgetController.text)
+            .toString()
+            .trim();
+    final String savedQty =
+        (orderObj?['quantity'] ??
+                prefs.getString('active_order_quantity') ??
+                _quantityController.text)
+            .toString()
+            .trim();
+    final String savedAddr =
+        (orderObj?['delivery_address'] ??
+                prefs.getString('active_order_customer_address') ??
+                _currentAddressFull)
+            .toString()
+            .trim();
+    final bool savedWelcome =
+        isWelcomeOffer ??
+        (orderObj?['is_welcome_offer'] == true ||
+            (orderObj?['order_type'] ?? '').toString() == 'welcome_offer' ||
+            (prefs.getBool('active_order_is_welcome_offer') ?? false) ||
+            !_hasClaimedFirstOffer);
+
+    await prefs.setBool('is_waiting_for_partner', true);
+    await prefs.setInt(
+      'waiting_partner_since',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (savedOrderId.isNotEmpty) {
+      await prefs.setString('waiting_last_order_id', savedOrderId);
+    }
+    if (savedItem.isNotEmpty) {
+      await prefs.setString('waiting_last_item_name', savedItem);
+    }
+    if (savedBudget.isNotEmpty) {
+      await prefs.setString('waiting_last_budget', savedBudget);
+    }
+    if (savedQty.isNotEmpty) {
+      await prefs.setString('waiting_last_quantity', savedQty);
+    }
+    if (savedAddr.isNotEmpty) {
+      await prefs.setString('waiting_last_address', savedAddr);
+    }
+    await prefs.setBool('waiting_last_is_welcome_offer', savedWelcome);
+    AppNotificationService.resetWaitingNotifThrottle();
+    _startCustomerNotificationPolling(skipImmediateCheck: true);
+  }
+
+  Future<void> _clearWaitingPartnerState({bool clearPrompt = true}) async {
     _customerNotificationTimer?.cancel();
-    _customerNotificationTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
-      await _checkCustomerNotifications();
-    });
-    Future.delayed(const Duration(seconds: 3), () {
-      _checkCustomerNotifications();
-    });
+    _customerNotificationTimer = null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('is_waiting_for_partner', false);
+      if (clearPrompt) {
+        await prefs.remove('pending_partner_available_prompt');
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _checkPendingPartnerAvailablePrompt() async {
+    if (!mounted || _isShowingPartnerAvailableDialog || showDeliveryDetails) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawPrompt = prefs.getString('pending_partner_available_prompt');
+      if (rawPrompt == null || rawPrompt.trim().isEmpty) return;
+
+      final decoded = jsonDecode(rawPrompt);
+      if (decoded is! Map) {
+        await prefs.remove('pending_partner_available_prompt');
+        return;
+      }
+      final prompt = Map<String, dynamic>.from(decoded);
+      final int savedAt = (prompt['saved_at'] as num?)?.toInt() ?? 0;
+      const int maxAgeMs = 6 * 60 * 60 * 1000; // 6 hours expiry
+      if (savedAt > 0 &&
+          (DateTime.now().millisecondsSinceEpoch - savedAt) > maxAgeMs) {
+        await prefs.remove('pending_partner_available_prompt');
+        return;
+      }
+
+      final String itemName =
+          (prompt['item_name'] ??
+                  prefs.getString('waiting_last_item_name') ??
+                  '')
+              .toString()
+              .trim();
+      final String qty =
+          (prompt['quantity'] ??
+                  prefs.getString('waiting_last_quantity') ??
+                  '1')
+              .toString()
+              .trim();
+      final String budget =
+          (prompt['budget'] ??
+                  prefs.getString('waiting_last_budget') ??
+                  '')
+              .toString()
+              .trim();
+      final String address =
+          (prompt['delivery_address'] ??
+                  prefs.getString('waiting_last_address') ??
+                  '')
+              .toString()
+              .trim();
+      final bool isWelcome =
+          prompt['is_welcome_offer'] == true ||
+          (prefs.getBool('waiting_last_is_welcome_offer') ?? false);
+      final String title =
+          (prompt['title'] ?? '🛵 Delivery Partner Available Now!')
+              .toString()
+              .trim();
+      final String message =
+          (prompt['message'] ??
+                  'A delivery partner is now available! Would you like to continue your previous order?')
+              .toString()
+              .trim();
+
+      if (mounted && !_isShowingPartnerAvailableDialog) {
+        _showPartnerAvailableNowDialog(
+          title: title,
+          message: message,
+          lastItemName: itemName,
+          lastQuantity: qty,
+          lastBudget: budget,
+          lastAddress: address,
+          isWelcomeOffer: isWelcome,
+        );
+      }
+    } catch (e) {
+      debugPrint("Pending prompt check error: $e");
+    }
+  }
+
+  /// Smart conditional polling:
+  /// - Runs 1 quick check on startup/resume for all users (no artificial startup delay).
+  /// - Runs periodic 1.5s polling ONLY while this customer is actively waiting
+  ///   for a delivery partner (within 4 hours), avoiding unnecessary load.
+  Future<void> _startCustomerNotificationPolling({
+    bool skipImmediateCheck = false,
+  }) async {
+    _customerNotificationTimer?.cancel();
+    _customerNotificationTimer = null;
+
+    if (!skipImmediateCheck) {
+      Future.microtask(() {
+        if (mounted) _checkCustomerNotifications();
+      });
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final bool isWaiting = prefs.getBool('is_waiting_for_partner') ?? false;
+      final int sinceMs = prefs.getInt('waiting_partner_since') ?? 0;
+      const int maxWaitMs = 4 * 60 * 60 * 1000; // 4 hours window
+      final bool withinWindow =
+          sinceMs > 0 &&
+          (DateTime.now().millisecondsSinceEpoch - sinceMs) <= maxWaitMs;
+
+      if (isWaiting && withinWindow) {
+        _customerNotificationTimer = Timer.periodic(
+          const Duration(milliseconds: 1500),
+          (_) async {
+            final p = await SharedPreferences.getInstance();
+            final stillWaiting = p.getBool('is_waiting_for_partner') ?? false;
+            final sMs = p.getInt('waiting_partner_since') ?? 0;
+            if (!stillWaiting ||
+                (DateTime.now().millisecondsSinceEpoch - sMs) > maxWaitMs) {
+              await _clearWaitingPartnerState(clearPrompt: false);
+              return;
+            }
+            await _checkCustomerNotifications();
+          },
+        );
+      } else if (isWaiting && !withinWindow) {
+        await prefs.setBool('is_waiting_for_partner', false);
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkCustomerNotifications() async {
@@ -7794,37 +8089,85 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final prefs = await SharedPreferences.getInstance();
       final uId = prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
-      if (uId.isEmpty) return;
+      final phone = prefs.getString('mobile_number') ?? '';
+      if (uId.isEmpty && phone.isEmpty) return;
 
-      final res = await http.get(ApiConfig.orderNotifications(uId)).timeout(const Duration(seconds: 5));
+      final lookupId = uId.isNotEmpty ? uId : phone;
+      final res = await http
+          .get(ApiConfig.orderNotifications(lookupId, phone: phone))
+          .timeout(const Duration(seconds: 5));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final notifs = (data['notifications'] as List?) ?? [];
         if (notifs.isNotEmpty) {
-          final List<String> readIds = [];
-          for (final n in notifs) {
+          final List<String> partnerAvailReadIds = [];
+          Map<String, dynamic>? latestAvailNotif;
+
+          for (final raw in notifs) {
+            if (raw is! Map) continue;
+            final n = Map<String, dynamic>.from(raw);
             final nid = n['notification_id']?.toString() ?? '';
-            final title = n['title']?.toString() ?? '🛵 Delivery Partner Available Now!';
-            final msg = n['message']?.toString() ?? 'A delivery partner is now online and available in Kumbakonam! You can place your order now on GETMYE.';
-            if (nid.isNotEmpty) readIds.add(nid);
+            final nType = (n['type'] ?? '').toString().toLowerCase();
+            final title = n['title']?.toString() ?? '';
+            final bool isPartnerAvailableNotif =
+                nType == 'partner_available' ||
+                title.toLowerCase().contains('partner available');
 
-            await AppNotificationService.showNotification(
-              id: nid.hashCode,
-              title: title,
-              body: msg,
-            );
-
-            if (mounted) {
-              _showPartnerAvailableNowDialog(title: title, message: msg);
+            if (isPartnerAvailableNotif) {
+              if (nid.isNotEmpty) partnerAvailReadIds.add(nid);
+              latestAvailNotif ??= n;
             }
           }
 
-          if (readIds.isNotEmpty) {
-            await http.post(
-              ApiConfig.orderNotificationsMarkRead,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'notification_ids': readIds, 'user_id': uId}),
-            ).timeout(const Duration(seconds: 4));
+          if (latestAvailNotif != null) {
+            final nid = latestAvailNotif['notification_id']?.toString() ?? '';
+            final title =
+                latestAvailNotif['title']?.toString() ??
+                '🛵 Delivery Partner Available Now!';
+            final msg =
+                latestAvailNotif['message']?.toString() ??
+                'A delivery partner is now available in your area! Would you like to continue your previous order?';
+
+            await AppNotificationService.persistPartnerAvailablePrompt(
+              latestAvailNotif,
+              emitStream: false,
+            );
+
+            // Show in-app reorder dialog immediately without waiting for local notification or mark-read HTTP
+            if (mounted && !_isShowingPartnerAvailableDialog) {
+              _checkPendingPartnerAvailablePrompt();
+            }
+
+            final payloadStr = jsonEncode({
+              'type': 'partner_available',
+              'notification_id': nid,
+              'title': title,
+              'message': msg,
+              'order_id': (latestAvailNotif['order_id'] ?? '').toString(),
+              'order_snapshot': latestAvailNotif['order_snapshot'],
+            });
+
+            AppNotificationService.showNotification(
+              id: nid.isNotEmpty ? nid.hashCode : 4010,
+              title: title,
+              body: msg,
+              payload: payloadStr,
+            );
+          }
+
+          if (partnerAvailReadIds.isNotEmpty) {
+            http
+                .post(
+                  ApiConfig.orderNotificationsMarkRead,
+                  headers: {'Content-Type': 'application/json'},
+                  body: jsonEncode({
+                    'notification_ids': partnerAvailReadIds,
+                    'user_id': lookupId,
+                    'phone': phone,
+                  }),
+                )
+                .timeout(const Duration(seconds: 3))
+                .catchError((_) => http.Response('', 500));
           }
         }
       }
@@ -7835,14 +8178,86 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _continueLastOrderAfterPartnerAvailable({
+    String? itemName,
+    String? budget,
+    String? quantity,
+    String? address,
+    bool? isWelcomeOffer,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedItem =
+        (itemName ?? prefs.getString('waiting_last_item_name') ?? '').trim();
+    final savedBudget =
+        (budget ?? prefs.getString('waiting_last_budget') ?? '').trim();
+    final savedQty =
+        (quantity ?? prefs.getString('waiting_last_quantity') ?? '').trim();
+    final savedAddr =
+        (address ?? prefs.getString('waiting_last_address') ?? '').trim();
+    final bool continueAsOffer =
+        isWelcomeOffer == true ||
+        (prefs.getBool('waiting_last_is_welcome_offer') ?? false);
+
+    if (mounted) {
+      setState(() {
+        if (savedItem.isNotEmpty) _itemController.text = savedItem;
+        if (savedBudget.isNotEmpty) _budgetController.text = savedBudget;
+        if (savedQty.isNotEmpty) _quantityController.text = savedQty;
+        if (savedAddr.isNotEmpty) _deliveryLocationController.text = savedAddr;
+      });
+    }
+
+    if (continueAsOffer) {
+      await prefs.setBool('has_claimed_first_offer', false);
+      if (mounted) {
+        setState(() {
+          _hasClaimedFirstOffer = false;
+        });
+      }
+      if (mounted) {
+        _openFirstTimeOfferAddressConfirmSheet(
+          context,
+          fallbackTitle: savedItem,
+          fallbackPrice: double.tryParse(savedBudget)?.round(),
+          fallbackAddress: savedAddr,
+        );
+      }
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _hasClaimedFirstOffer = true;
+        _showOrderForm = true;
+      });
+      _scrollToOrderForm();
+    }
+  }
+
   void _showPartnerAvailableNowDialog({
     required String title,
     required String message,
+    String lastItemName = '',
+    String lastQuantity = '1',
+    String lastBudget = '',
+    String lastAddress = '',
+    bool isWelcomeOffer = false,
   }) {
-    if (!mounted) return;
+    if (!mounted || _isShowingPartnerAvailableDialog) return;
+    if (_partnerUnavailableDialogCtx != null && _partnerUnavailableDialogCtx!.mounted) {
+      try {
+        Navigator.of(_partnerUnavailableDialogCtx!).pop();
+      } catch (_) {}
+      _partnerUnavailableDialogCtx = null;
+    }
+    _isShowingPartnerAvailableDialog = true;
+    final String displayMsg =
+        lastItemName.isNotEmpty
+            ? 'A delivery partner is now online! Would you like to continue your previous order?'
+            : message;
     showDialog(
       context: context,
-      barrierDismissible: true,
+      barrierDismissible: false,
       builder: (BuildContext ctx) {
         return Dialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -7883,9 +8298,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: Color(0xFF1E293B),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Text(
-                  message,
+                  displayMsg,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontFamily: 'Montserrat',
@@ -7895,6 +8310,70 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     fontWeight: FontWeight.w500,
                   ),
                 ),
+                if (lastItemName.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.fastfood_rounded,
+                              size: 16,
+                              color: Color(0xFF2E7D32),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                lastItemName,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontFamily: 'Montserrat',
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1E293B),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Qty: ${lastQuantity.isNotEmpty ? lastQuantity : '1'}'
+                          '${lastBudget.isNotEmpty && lastBudget != '0' ? '  •  ₹$lastBudget' : ''}',
+                          style: const TextStyle(
+                            fontFamily: 'Montserrat',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF475569),
+                          ),
+                        ),
+                        if (lastAddress.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            lastAddress,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'Montserrat',
+                              fontSize: 11.5,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 22),
                 Row(
                   children: [
@@ -7902,7 +8381,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: SizedBox(
                         height: 46,
                         child: OutlinedButton(
-                          onPressed: () => Navigator.of(ctx).pop(),
+                          onPressed: () async {
+                            await _clearWaitingPartnerState(clearPrompt: true);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          },
                           style: OutlinedButton.styleFrom(
                             side: const BorderSide(color: Color(0xFFCBD5E1)),
                             shape: RoundedRectangleBorder(
@@ -7926,9 +8408,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: SizedBox(
                         height: 46,
                         child: ElevatedButton(
-                          onPressed: () {
-                            Navigator.of(ctx).pop();
-                            _openOrderFormPopup();
+                          onPressed: () async {
+                            await _clearWaitingPartnerState(clearPrompt: true);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            await _continueLastOrderAfterPartnerAvailable(
+                              itemName: lastItemName,
+                              budget: lastBudget,
+                              quantity: lastQtyOrDefault(lastQuantity),
+                              address: lastAddress,
+                              isWelcomeOffer: isWelcomeOffer,
+                            );
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF2E7D32),
@@ -7956,8 +8445,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       },
-    );
+    ).then((_) {
+      _isShowingPartnerAvailableDialog = false;
+    });
   }
+
+  String lastQtyOrDefault(String q) => q.trim().isNotEmpty ? q.trim() : '1';
 
   Widget _buildAssignedPartnerAvatar() {
     String? img = assignedPartnerProfileImage?.trim();

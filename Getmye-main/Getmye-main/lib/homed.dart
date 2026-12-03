@@ -344,7 +344,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     _isUpdatingLocation = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final pId = prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'DP001';
+      final pId = (prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '').trim();
+      if (pId.isEmpty) return;
       final pos = await Geolocator.getLastKnownPosition();
       if (pos != null) _lastKnownPosition = pos;
       final lat = _lastKnownPosition?.latitude ?? 10.9601;
@@ -424,7 +425,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final pId = prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'DP001';
+      final pId = (prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '').trim();
+      if (pId.isEmpty) return;
       final partnerActiveId = prefs.getString('partner_active_order_id') ?? prefs.getString('active_order_id');
 
       // 🚨 CRITICAL: Check live status of current ongoing order directly so cancellation is NEVER missed!

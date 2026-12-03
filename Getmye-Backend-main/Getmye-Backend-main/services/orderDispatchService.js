@@ -93,145 +93,201 @@ function toCanonicalId(id) {
 }
 
 /**
- * Find all available delivery partners sorted by proximity to customer coordinates.
- * Excludes partners who:
- * 1. Are offline (dp_status !== 'online' or LiveLocation is_online !== true)
- * 2. Do not have active/valid GPS coordinates
- * 3. Already have an active ongoing order (status in ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'])
- * 4. Already have an active pending order offered to them
- * 5. Are in the excludedPartnerIds list (already declined or timed out for this specific order)
+ * Shared helper that computes genuinely ONLINE partners and classifies each into:
+ * - free: 0 active orders (all prior orders completed/cancelled) & no unexpired pending offer
+ * - preBill: 1 active order before Send Bill ('accepted' / 'purchasing_food' & !bill_confirmed) & no queued order
+ * - busy: sent bill ('bill_sent', 'picked_up', 'in_transit', bill_confirmed) OR 2+ / queued orders OR unexpired pending offer
+ *
+ * Online rule:
+ * - DeliveryPerson.dp_status === 'online'
+ * - LiveLocation.is_online === true
+ * - LiveLocation.last_updated within LIVE_HEARTBEAT_WINDOW_MS (45s), refreshed by login/status toggle,
+ *   foreground app polling, and background DeliveryOrderForegroundService (keeps UI-closed online partners active,
+ *   while automatically excluding old/registered accounts and killed/inactive partner apps).
  */
-async function findAvailablePartners(customerLat, customerLng, excludedPartnerIds = [], excludeOrderId = null, customRings = null) {
-  try {
-    // 1. Get all delivery persons who are registered and ONLINE (case-insensitive)
-    const deliveryPersons = await DeliveryPerson.find({
-      dp_status: { $regex: /^online$/i }
-    }).select('DP_id name mobile_number dp_status').lean();
+const LIVE_HEARTBEAT_WINDOW_MS = 45 * 1000;
 
-    // Also include partners actively online in LiveLocation
-    try {
-      const activeLiveLocs = await LiveLocation.find({ is_online: true }).select('partner_id').lean();
-      const locIds = activeLiveLocs.map(l => l.partner_id).filter(Boolean);
-      if (locIds.length > 0) {
-        const extraDPs = await DeliveryPerson.find({
-          $or: [
-            { DP_id: { $in: locIds } },
-            { mobile_number: { $in: locIds } }
-          ]
-        }).select('DP_id name mobile_number dp_status').lean();
+async function getOnlinePartnerState(excludeOrderId = null) {
+  const onlineDPs = await DeliveryPerson.find({
+    dp_status: { $regex: /^online$/i }
+  }).select('DP_id name mobile_number dp_status').lean();
 
-        for (const extra of extraDPs) {
-          if (!deliveryPersons.some(d => partnerIdsMatch(d.DP_id, extra.DP_id))) {
-            deliveryPersons.push(extra);
-          }
-        }
-      }
-    } catch (_) { }
+  if (!onlineDPs || onlineDPs.length === 0) {
+    return {
+      onlinePartners: [],
+      liveLocMap: new Map(),
+      freeIds: new Set(),
+      preBillIds: new Set(),
+      busyIds: new Set()
+    };
+  }
 
-    if (!deliveryPersons || deliveryPersons.length === 0) {
-      return [];
-    }
+  const nowMs = Date.now();
+  const recentThreshold = new Date(nowMs - 12 * 60 * 60 * 1000);
+  const pendingQuery = {
+    status: 'pending',
+    current_assigned_partner_id: { $ne: null },
+    assignment_expires_at: { $gt: new Date() }
+  };
+  if (excludeOrderId) {
+    pendingQuery.order_id = { $ne: excludeOrderId };
+  }
 
-    // 2. Find any partners currently engaged in active orders within the last 12 hours
-    const recentThreshold = new Date(Date.now() - 12 * 60 * 60 * 1000);
-    const activeOrders = await Order.find({
+  const [allLiveLocs, activeOrders, pendingOrders] = await Promise.all([
+    LiveLocation.find({}).lean(),
+    Order.find({
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
       created_at: { $gte: recentThreshold }
-    }).select('partner_id status bill_confirmed').lean();
+    }).select('partner_id status bill_confirmed').lean(),
+    Order.find(pendingQuery).select('current_assigned_partner_id').lean()
+  ]);
 
-    // Also exclude partners who currently have an unexpired pending assignment for another order
-    const pendingQuery = {
-      status: 'pending',
-      current_assigned_partner_id: { $ne: null },
-      assignment_expires_at: { $gt: new Date() }
-    };
-
-    if (excludeOrderId) {
-      pendingQuery.order_id = { $ne: excludeOrderId };
-    }
-    const pendingOrders = await Order.find(pendingQuery).select('current_assigned_partner_id').lean();
-
-    // Group active orders per partner to identify free vs pre-bill (batch eligible) vs fully busy
-    const partnerActiveOrdersMap = new Map();
-    for (const o of activeOrders) {
-      if (o.partner_id) {
-        const idLower = o.partner_id.toString().trim().toLowerCase();
-        const canon = toCanonicalId(o.partner_id);
-        const list = partnerActiveOrdersMap.get(idLower) || [];
-        list.push(o);
-        partnerActiveOrdersMap.set(idLower, list);
-        if (canon) partnerActiveOrdersMap.set(canon, list);
-      }
-    }
-
-    const fullyBusyPartnerIds = new Set();
-    const preBillPartnerIds = new Set(); // Eligible for 2nd order (pre-bill stage)
-
-    for (const o of pendingOrders) {
-      if (o.current_assigned_partner_id) {
-        fullyBusyPartnerIds.add(toCanonicalId(o.current_assigned_partner_id));
-        fullyBusyPartnerIds.add(o.current_assigned_partner_id.toString().trim().toLowerCase());
-      }
-    }
-
-    for (const [pId, orders] of partnerActiveOrdersMap.entries()) {
-      const hasQueued = orders.some(o => o.status === 'queued_accepted');
-      const hasLateStage = orders.some(o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed === true);
-
-      if (orders.length >= 2 || hasQueued || hasLateStage) {
-        fullyBusyPartnerIds.add(pId);
-      } else if (orders.length === 1 && ['accepted', 'purchasing_food'].includes(orders[0].status) && !orders[0].bill_confirmed) {
-        // Exactly 1 active order, still in pre-bill state (haven't sent bill yet) -> eligible for 2nd order!
-        preBillPartnerIds.add(pId);
-      } else {
-        fullyBusyPartnerIds.add(pId);
-      }
-    }
-
-    // 3. Fetch live locations — online partners + explicit offline guard
-    // ✅ FIX 1: Filter at DB level (is_online: true) and separately track is_online: false.
-    // ✅ FIX 2: GPS freshness window reduced from 25 min → 5 min.
-    const [liveLocations, offlineLiveLocs] = await Promise.all([
-      LiveLocation.find({ is_online: true }).lean(),
-      LiveLocation.find({ is_online: false }).select('partner_id').lean()
-    ]);
-
-    const offlinePartnerIds = new Set();
-    for (const offLoc of offlineLiveLocs) {
-      if (offLoc.partner_id) {
-        offlinePartnerIds.add(offLoc.partner_id.toString().trim().toLowerCase());
-        const canon = toCanonicalId(offLoc.partner_id);
-        if (canon) offlinePartnerIds.add(canon);
-      }
-    }
-
-    const liveLocMap = new Map();
-    for (const loc of liveLocations) {
-      if (loc.partner_id) {
-        const idLower = loc.partner_id.toString().trim().toLowerCase();
+  const offlinePartnerKeys = new Set();
+  const liveLocMap = new Map();
+  for (const loc of allLiveLocs) {
+    if (!loc.partner_id) continue;
+    const idLower = loc.partner_id.toString().trim().toLowerCase();
+    const canon = toCanonicalId(loc.partner_id);
+    if (loc.is_online === false) {
+      offlinePartnerKeys.add(idLower);
+      if (canon) offlinePartnerKeys.add(canon);
+    } else if (loc.is_online === true) {
+      const existing = liveLocMap.get(canon || idLower);
+      const existingTs = existing && existing.last_updated ? new Date(existing.last_updated).getTime() : 0;
+      const curTs = loc.last_updated ? new Date(loc.last_updated).getTime() : 0;
+      if (!existing || curTs >= existingTs) {
         liveLocMap.set(idLower, loc);
-        const canon = toCanonicalId(loc.partner_id);
         if (canon) liveLocMap.set(canon, loc);
       }
     }
+  }
 
-    // 4. Candidate matching and distance calculation
+  const onlinePartnersMap = new Map();
+  for (const dp of onlineDPs) {
+    const dpId = (dp.DP_id || '').toString().trim();
+    if (!dpId) continue;
+    const idLower = dpId.toLowerCase();
+    const canon = toCanonicalId(dpId);
+    const mobileLower = (dp.mobile_number || '').toString().trim().toLowerCase();
+    if (
+      offlinePartnerKeys.has(idLower) ||
+      (canon && offlinePartnerKeys.has(canon)) ||
+      (mobileLower && offlinePartnerKeys.has(mobileLower))
+    ) {
+      continue;
+    }
+    const loc =
+      liveLocMap.get(canon) ||
+      liveLocMap.get(idLower) ||
+      (mobileLower ? liveLocMap.get(mobileLower) : null);
+    const lastHeartbeatMs = loc && loc.last_updated ? new Date(loc.last_updated).getTime() : 0;
+    const isLiveActiveNow = Boolean(loc && loc.is_online === true && (nowMs - lastHeartbeatMs) <= LIVE_HEARTBEAT_WINDOW_MS);
+    if (!isLiveActiveNow) {
+      continue;
+    }
+    const key = canon || idLower;
+    if (!onlinePartnersMap.has(key)) {
+      onlinePartnersMap.set(key, dp);
+    }
+  }
+
+  const onlinePartners = Array.from(onlinePartnersMap.values());
+
+  const partnerActiveOrdersMap = new Map();
+  for (const o of activeOrders) {
+    if (!o.partner_id) continue;
+    const idLower = o.partner_id.toString().trim().toLowerCase();
+    const canon = toCanonicalId(o.partner_id);
+    const list = partnerActiveOrdersMap.get(canon || idLower) || [];
+    list.push(o);
+    partnerActiveOrdersMap.set(idLower, list);
+    if (canon) partnerActiveOrdersMap.set(canon, list);
+  }
+
+  const pendingOfferKeys = new Set();
+  for (const o of pendingOrders) {
+    if (!o.current_assigned_partner_id) continue;
+    pendingOfferKeys.add(o.current_assigned_partner_id.toString().trim().toLowerCase());
+    const canon = toCanonicalId(o.current_assigned_partner_id);
+    if (canon) pendingOfferKeys.add(canon);
+  }
+
+  const freeIds = new Set();
+  const preBillIds = new Set();
+  const busyIds = new Set();
+
+  for (const dp of onlinePartners) {
+    const dpIdLower = dp.DP_id.toString().trim().toLowerCase();
+    const canon = toCanonicalId(dp.DP_id);
+    const key = canon || dpIdLower;
+
+    if (pendingOfferKeys.has(dpIdLower) || (canon && pendingOfferKeys.has(canon))) {
+      busyIds.add(key);
+      continue;
+    }
+
+    const orders = partnerActiveOrdersMap.get(canon) || partnerActiveOrdersMap.get(dpIdLower) || [];
+    if (orders.length === 0) {
+      freeIds.add(key);
+      continue;
+    }
+
+    const hasQueued = orders.some(o => o.status === 'queued_accepted');
+    const hasLateStage = orders.some(
+      o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed === true
+    );
+
+    if (orders.length >= 2 || hasQueued || hasLateStage) {
+      busyIds.add(key);
+    } else if (
+      orders.length === 1 &&
+      ['accepted', 'purchasing_food'].includes(orders[0].status) &&
+      orders[0].bill_confirmed !== true
+    ) {
+      preBillIds.add(key);
+    } else {
+      busyIds.add(key);
+    }
+  }
+
+  return { onlinePartners, liveLocMap, freeIds, preBillIds, busyIds };
+}
+
+/**
+ * Find all available delivery partners sorted by proximity to customer coordinates.
+ * Includes online partners who are free (completed/no active order) OR in pre-bill stage (haven't sent bill yet).
+ * Excludes partners who are offline, already sent bill / in transit, have 2+ orders, have an unexpired pending offer, or declined/timed out this order.
+ */
+async function findAvailablePartners(customerLat, customerLng, excludedPartnerIds = [], excludeOrderId = null, customRings = null) {
+  try {
+    const {
+      onlinePartners,
+      liveLocMap,
+      preBillIds,
+      busyIds
+    } = await getOnlinePartnerState(excludeOrderId);
+
+    if (!onlinePartners || onlinePartners.length === 0) {
+      return [];
+    }
+
+    // Candidate matching and distance calculation
     const activeCandidates = [];
     const fallbackCandidates = [];
     const batchCandidates = []; // Pre-bill candidates eligible for stacked / 2nd order
     const now = Date.now();
-    const LOCATION_ACTIVE_WINDOW_MS = 5 * 60 * 1000; // ✅ FIX 2: 5 minutes freshness (was 25 min — too stale)
+    const LOCATION_ACTIVE_WINDOW_MS = 5 * 60 * 1000;
 
     const custLat = (customerLat != null && !isNaN(Number(customerLat))) ? Number(customerLat) : KUMBAKONAM_GEOFENCE.center.latitude;
     const custLng = (customerLng != null && !isNaN(Number(customerLng))) ? Number(customerLng) : KUMBAKONAM_GEOFENCE.center.longitude;
 
-    for (const dp of deliveryPersons) {
+    for (const dp of onlinePartners) {
       const dpId = dp.DP_id.toString().trim();
       const dpIdLower = dpId.toLowerCase();
       const canonId = toCanonicalId(dpId);
+      const key = canonId || dpIdLower;
 
-      // Check if fully busy (e.g. 2 orders, or in late stage delivering with bill sent)
-      if (fullyBusyPartnerIds.has(dpIdLower) || (canonId && fullyBusyPartnerIds.has(canonId))) {
+      if (busyIds.has(key)) {
         continue;
       }
 
@@ -240,15 +296,7 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
         continue;
       }
 
-      // 🛑 LOCATION & ONLINE CHECK:
-      // If partner is explicitly offline in LiveLocation, skip even if DeliveryPerson.dp_status is stale
-      if (offlinePartnerIds.has(dpIdLower) || (canonId && offlinePartnerIds.has(canonId))) {
-        continue;
-      }
       const loc = liveLocMap.get(dpIdLower) || (canonId ? liveLocMap.get(canonId) : null);
-      if (loc && loc.is_online === false) {
-        continue;
-      }
 
       // Determine partner coordinates (from LiveLocation if valid, otherwise fallback to Kumbakonam town center)
       let partnerLat = KUMBAKONAM_GEOFENCE.center.latitude;
@@ -278,9 +326,7 @@ async function findAvailablePartners(customerLat, customerLng, excludedPartnerId
         distance_km: distance
       };
 
-      const isPreBillPartner = preBillPartnerIds.has(dpIdLower) || (canonId && preBillPartnerIds.has(canonId));
-
-      if (isPreBillPartner) {
+      if (preBillIds.has(key)) {
         // Pre-bill partner (already has 1 order, still at shop / hasn't sent bill yet)
         batchCandidates.push(candidateObj);
       } else if (isLocationActiveNow) {
@@ -497,6 +543,12 @@ async function checkAndReassignExpiredOrders() {
                   customer_phone: order.customer_phone || '',
                   reason: cancelReasonCode,
                   order_id: order.order_id,
+                  item_name: order.item_name || '',
+                  quantity: Number(order.quantity) || 1,
+                  budget: Number(order.budget) || 0,
+                  delivery_address: order.delivery_address || '',
+                  order_type: order.order_type || 'regular',
+                  is_welcome_offer: order.is_welcome_offer === true,
                   requested_at: new Date(),
                   notified: false
                 },
@@ -525,70 +577,36 @@ async function checkAndReassignExpiredOrders() {
 }
 
 /**
- * Calculates current real-time delivery partner availability metrics.
+ * Calculates current real-time delivery partner availability metrics
+ * using the exact same rules as findAvailablePartners:
+ * - Online: DeliveryPerson.dp_status === 'online' AND LiveLocation.is_online !== false
+ * - Available: Free (0 active orders) OR Pre-Bill (1 order before Send Bill)
+ * - Busy: Sent bill / delivering / queued / 2+ orders / unexpired pending offer
  */
 async function getPartnerAvailabilityStats() {
   try {
-    const onlineDPs = await DeliveryPerson.find({
-      dp_status: { $regex: /^online$/i }
-    }).select('DP_id mobile_number').lean();
+    const {
+      onlinePartners,
+      freeIds,
+      preBillIds,
+      busyIds
+    } = await getOnlinePartnerState();
 
-    // Check LiveLocation to exclude partners explicitly offline
-    const offlineLiveLocs = await LiveLocation.find({ is_online: false }).select('partner_id').lean();
-    const offlinePartners = new Set();
-    for (const loc of offlineLiveLocs) {
-      if (loc.partner_id) {
-        offlinePartners.add(loc.partner_id.toString().trim().toLowerCase());
-        const canon = toCanonicalId(loc.partner_id);
-        if (canon) offlinePartners.add(canon);
-      }
-    }
-
-    const onlineLiveLocs = await LiveLocation.find({ is_online: true }).select('partner_id').lean();
-    const onlinePartnersMap = new Map();
-
-    for (const dp of onlineDPs) {
-      const idLower = dp.DP_id.toString().trim().toLowerCase();
-      const canon = toCanonicalId(dp.DP_id);
-      if (!offlinePartners.has(idLower) && (!canon || !offlinePartners.has(canon))) {
-        onlinePartnersMap.set(canon || idLower, dp);
-      }
-    }
-    for (const loc of onlineLiveLocs) {
-      const idLower = loc.partner_id.toString().trim().toLowerCase();
-      const canon = toCanonicalId(loc.partner_id);
-      if (canon && !onlinePartnersMap.has(canon) && !offlinePartners.has(idLower)) {
-        onlinePartnersMap.set(canon, { DP_id: loc.partner_id });
-      }
-    }
-
-    const totalOnline = onlinePartnersMap.size;
-
-    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    const activeOrders = await Order.find({
-      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] },
-      created_at: { $gte: twoHoursAgo }
-    }).select('partner_id').lean();
-
-    const busyPartners = new Set();
-    for (const o of activeOrders) {
-      if (o.partner_id) {
-        const canon = toCanonicalId(o.partner_id);
-        if (canon && onlinePartnersMap.has(canon)) {
-          busyPartners.add(canon);
-        }
-      }
-    }
-
-    const busyCount = busyPartners.size;
-    const freeCount = Math.max(0, totalOnline - busyCount);
+    const totalOnline = onlinePartners.length;
+    const strictlyFreeCount = freeIds.size;
+    const preBillCount = preBillIds.size;
+    const availableCount = strictlyFreeCount + preBillCount;
+    const busyCount = busyIds.size;
     const zeroOnline = totalOnline === 0;
-    const allBusy = totalOnline > 0 && freeCount === 0;
+    const allBusy = totalOnline > 0 && availableCount === 0;
 
     return {
       total_online: totalOnline,
       busy_count: busyCount,
-      free_count: freeCount,
+      free_count: availableCount,
+      strictly_free_count: strictlyFreeCount,
+      pre_bill_count: preBillCount,
+      available_count: availableCount,
       zero_online: zeroOnline,
       all_busy: allBusy
     };
@@ -598,17 +616,65 @@ async function getPartnerAvailabilityStats() {
       total_online: 0,
       busy_count: 0,
       free_count: 0,
+      strictly_free_count: 0,
+      pre_bill_count: 0,
+      available_count: 0,
       zero_online: true,
       all_busy: false
     };
   }
 }
 
+let isNotifyingWaitingCustomers = false;
+let pendingWaitingNotifyRetry = false;
+
 /**
- * Notifies all customers who previously placed an order but couldn't get a delivery partner,
- * as soon as any delivery partner comes online or completes a delivery.
+ * Helper to check whether a waiting customer actually has an eligible available partner right now.
+ */
+async function hasEligiblePartnerForWaitingCustomer(customer, triggerPartnerId = '') {
+  if (!customer) return false;
+  if (customer.reason === 'zero_online' || customer.reason === 'all_busy') {
+    return true;
+  }
+  let excluded = [];
+  let lat = KUMBAKONAM_GEOFENCE.center.latitude;
+  let lng = KUMBAKONAM_GEOFENCE.center.longitude;
+  if (customer.order_id) {
+    try {
+      const ord = await Order.findOne({ order_id: customer.order_id })
+        .select('declined_partners timed_out_partners customer_latitude customer_longitude is_welcome_offer order_type')
+        .lean();
+      if (ord) {
+        excluded = [...(ord.declined_partners || []), ...(ord.timed_out_partners || [])];
+        if (ord.is_welcome_offer === true || ord.order_type === 'welcome_offer') {
+          lat = MAHAMAHAM_KULAM_CENTER.latitude;
+          lng = MAHAMAHAM_KULAM_CENTER.longitude;
+        } else if (ord.customer_latitude != null && ord.customer_longitude != null) {
+          lat = ord.customer_latitude;
+          lng = ord.customer_longitude;
+        }
+      }
+    } catch (_) {}
+  }
+  // If a specific partner explicitly toggled online or completed an order just now, allow re-notifying
+  const effectiveExcluded = triggerPartnerId
+    ? excluded.filter(id => !partnerIdsMatch(id, triggerPartnerId))
+    : excluded;
+  const candidates = await findAvailablePartners(lat, lng, effectiveExcluded, customer.order_id || null);
+  return candidates.length > 0;
+}
+
+/**
+ * Notifies customers who previously placed an order but couldn't get a delivery partner,
+ * ONLY when at least 1 online partner is genuinely available (completed/free OR pre-bill).
  */
 async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
+  if (isNotifyingWaitingCustomers) {
+    pendingWaitingNotifyRetry = true;
+    return 0;
+  }
+  isNotifyingWaitingCustomers = true;
+  let notifiedCount = 0;
   try {
     const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
     const waitingList = await WaitingCustomer.find({
@@ -618,24 +684,84 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
     if (!waitingList || waitingList.length === 0) return 0;
 
-    console.log(`🔔 [Partner Available] Notifying ${waitingList.length} unserved waiting customer(s) that a delivery partner is now available!`);
+    // Never notify customers if no online partner is genuinely free or pre-bill right now
+    const stats = await getPartnerAvailabilityStats();
+    if (stats.available_count <= 0) {
+      return 0;
+    }
 
-    let notifiedCount = 0;
+    const triggerPartnerId = (partnerInfo && partnerInfo.partner_id)
+      ? partnerInfo.partner_id.toString().trim()
+      : '';
+
     for (const customer of waitingList) {
       try {
+        const eligible = await hasEligiblePartnerForWaitingCustomer(customer, triggerPartnerId);
+        if (!eligible) {
+          continue;
+        }
+
+        const targetRecipient = (customer.user_id || customer.customer_phone || '').toString().trim();
+        if (!targetRecipient) {
+          customer.notified = true;
+          await customer.save();
+          continue;
+        }
+
+        let itemName = (customer.item_name || '').toString().trim();
+        let quantity = Number(customer.quantity) || 1;
+        let budget = Number(customer.budget) || 0;
+        let deliveryAddress = (customer.delivery_address || '').toString().trim();
+        let orderType = (customer.order_type || 'regular').toString();
+        let isWelcomeOffer = customer.is_welcome_offer === true;
+
+        if ((!itemName || !budget) && customer.order_id) {
+          try {
+            const ord = await Order.findOne({ order_id: customer.order_id })
+              .select('item_name quantity budget delivery_address order_type is_welcome_offer')
+              .lean();
+            if (ord) {
+              if (!itemName && ord.item_name) itemName = ord.item_name.toString().trim();
+              if (ord.quantity) quantity = Number(ord.quantity) || 1;
+              if (!budget && ord.budget) budget = Number(ord.budget) || 0;
+              if (!deliveryAddress && ord.delivery_address) deliveryAddress = ord.delivery_address.toString().trim();
+              if (ord.order_type) orderType = ord.order_type.toString();
+              if (ord.is_welcome_offer === true) isWelcomeOffer = true;
+            }
+          } catch (_) {}
+        }
+
+        const orderSnapshot = {
+          order_id: customer.order_id || '',
+          item_name: itemName,
+          quantity,
+          budget,
+          delivery_address: deliveryAddress,
+          order_type: orderType,
+          is_welcome_offer: isWelcomeOffer
+        };
+
+        const notifMessage = itemName
+          ? `A delivery partner is now available! Would you like to continue your previous order for "${itemName}"${budget > 0 ? ` (Qty: ${quantity}, ₹${budget})` : ''}?`
+          : 'A delivery partner is now online and available in your area! Would you like to continue your previous order?';
+
         const notifId = await getNextSequence('notification_id', 'NOTIF-', 4);
         await Notification.create({
           notification_id: notifId,
-          recipient_id: customer.user_id,
+          recipient_id: targetRecipient,
           recipient_type: 'customer',
+          order_id: customer.order_id || null,
+          order_snapshot: orderSnapshot,
+          type: 'partner_available',
           title: '🛵 Delivery Partner Available Now!',
-          message: 'A delivery partner is now online and available in Kumbakonam! You can place your order now on GETMYE.',
+          message: notifMessage,
           is_read: false
         });
 
         customer.notified = true;
         await customer.save();
         notifiedCount++;
+        console.log(`🔔 [Partner Available] Notified waiting customer ${targetRecipient} (available partners: ${stats.available_count})`);
       } catch (err) {
         console.error(`Error notifying waiting customer ${customer.user_id}:`, err.message);
       }
@@ -643,6 +769,34 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
     return notifiedCount;
   } catch (err) {
     console.error('Error in notifyWaitingCustomersThatPartnerIsAvailable:', err);
+    return 0;
+  } finally {
+    isNotifyingWaitingCustomers = false;
+    if (pendingWaitingNotifyRetry) {
+      pendingWaitingNotifyRetry = false;
+      setImmediate(() => {
+        notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo).catch(() => {});
+      });
+    }
+  }
+}
+
+/**
+ * Background safety check: if any customer is waiting and a genuinely online
+ * available (free or pre-bill) partner exists, notify immediately even if an event was missed.
+ */
+async function checkAndNotifyWaitingCustomersIfPartnerAvailable() {
+  if (isNotifyingWaitingCustomers) return 0;
+  try {
+    const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const hasWaiting = await WaitingCustomer.exists({
+      notified: false,
+      requested_at: { $gte: fourHoursAgo }
+    });
+    if (!hasWaiting) return 0;
+
+    return await notifyWaitingCustomersThatPartnerIsAvailable({ source: 'background_check' });
+  } catch (err) {
     return 0;
   }
 }
@@ -685,5 +839,6 @@ module.exports = {
   checkAndReassignExpiredOrders,
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable,
+  checkAndNotifyWaitingCustomersIfPartnerAvailable,
   calculateDeliveryFee
 };

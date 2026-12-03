@@ -502,7 +502,8 @@ class DeliveryOrderForegroundService : Service() {
 
         val prefs = getSharedPreferences("getmye_service_prefs", Context.MODE_PRIVATE)
         val bUrl = baseUrl ?: prefs.getString("base_url", null) ?: "http://192.168.29.196:5000"
-        val pId = partnerId ?: prefs.getString("partner_id", null) ?: "DP001"
+        val pId = (partnerId ?: prefs.getString("partner_id", null) ?: "").trim()
+        if (pId.isEmpty()) return
 
         var conn: HttpURLConnection? = null
         try {

@@ -48,6 +48,7 @@ Future<void> _initServicesAsync() async {
     debugPrint("Failed to load .env file: $e");
   }
   try {
+    AppNotificationService.navigatorKey = MyApp.navigatorKey;
     await initNotifications();
     await AppNotificationService.init();
     AppNotificationService.startGlobalChatPolling();
@@ -58,8 +59,8 @@ Future<void> _initServicesAsync() async {
     final prefs = await SharedPreferences.getInstance();
     final accountType = prefs.getString('account_type');
     final isOnline = prefs.getBool('d_is_online') ?? true;
-    final pId = prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'DP001';
-    if (accountType == 'partner' && isOnline) {
+    final pId = (prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '').trim();
+    if (accountType == 'partner' && isOnline && pId.isNotEmpty) {
       AlarmService.startOrderListeningService(
         baseUrl: ApiConfig.baseUrl,
         partnerId: pId,

@@ -20,6 +20,15 @@ const NotificationSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  order_snapshot: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null
+  },
+  type: {
+    type: String,
+    default: 'general',
+    index: true
+  },
   title: {
     type: String,
     required: true
@@ -36,5 +45,7 @@ const NotificationSchema = new mongoose.Schema({
   collection: 'notifications',
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' }
 });
+
+NotificationSchema.index({ recipient_id: 1, recipient_type: 1, is_read: 1, created_at: -1 });
 
 module.exports = mongoose.model('Notification', NotificationSchema);
