@@ -246,7 +246,7 @@ class _PaymentPageState extends State<PaymentPage> {
     final rawPPhone = prefs.getString('active_order_partner_phone') ?? prefs.getString('partner_phone') ?? "";
     final pPhone = rawPPhone.isNotEmpty ? rawPPhone : "";
     String cAddress = prefs.getString('active_order_customer_address') ?? prefs.getString('customer_address_full') ?? "Live Delivery Location";
-    final savedOtp = prefs.getString('active_cod_otp');
+    final savedOtp = prefs.getString('active_cod_otp') ?? prefs.getString('customer_fixed_order_otp');
     final savedMethod = prefs.getString('payment_method');
     final onlinePaid = prefs.getBool('is_online_paid') ?? false;
 
@@ -508,6 +508,7 @@ class _PaymentPageState extends State<PaymentPage> {
               (pPic != null && pPic.isNotEmpty && partnerProfilePicture != pPic) ||
               customerAddress != dAddr ||
               itemName != iName ||
+              (bOtp != null && bOtp.isNotEmpty && activeOtp != bOtp) ||
               checklistChanged ||
               billConfirmedChanged ||
               imgsChanged ||
@@ -595,6 +596,9 @@ class _PaymentPageState extends State<PaymentPage> {
                 uploadedBillImages = [orderBillImg];
               }
             });
+            if (bOtp != null && bOtp.isNotEmpty && prefs.getString('active_cod_otp') != bOtp) {
+              await prefs.setString('active_cod_otp', bOtp);
+            }
             if (uploadedBillImages.isNotEmpty) {
               await prefs.setStringList('order_${currentOrderId}_bill_images', uploadedBillImages);
               await prefs.setStringList('active_order_bill_images', uploadedBillImages);
@@ -1790,7 +1794,12 @@ class _PaymentPageState extends State<PaymentPage> {
                       else
                         _buildBillDetailsCard(),
 
-                      const SizedBox(height: 18),
+                      const SizedBox(height: 16),
+
+                      // ORDER OTP CARD (Shown below the customer bill and above the cancel button)
+                      _buildOrderOtpCard(),
+
+                      const SizedBox(height: 16),
 
                       // Cancel Order button for customer (Active if not delivered)
                       if (orderStatus != 'delivered' && orderStatus != 'cancelled')
@@ -3728,6 +3737,169 @@ class _PaymentPageState extends State<PaymentPage> {
                 ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ORDER DELIVERY OTP CARD (Shown below Customer Bill & above Cancel Button)
+  Widget _buildOrderOtpCard() {
+    final otpValue = (activeOtp ?? '').trim();
+    final hasValidOtp = otpValue.isNotEmpty;
+    final digits = hasValidOtp ? otpValue.split('') : ['-', '-', '-', '-'];
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.2), width: 1.4),
+        boxShadow: AppColors.subtleShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.vpn_key_rounded, color: AppColors.primary, size: 20),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Order Delivery OTP",
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      "Share this code with your delivery partner on arrival",
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (orderId.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.primarySubtle,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Text(
+                    orderId,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFA7F3D0), width: 1.3),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: digits.map((digit) {
+                      return Container(
+                        width: 44,
+                        height: 48,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFF6EE7B7), width: 1.4),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF047857).withValues(alpha: 0.08),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          digit,
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFF047857),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                if (hasValidOtp) ...[
+                  const SizedBox(width: 10),
+                  IconButton(
+                    tooltip: 'Copy OTP',
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: otpValue));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Order OTP copied to clipboard'),
+                          behavior: SnackBarBehavior.floating,
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.copy_rounded, color: Color(0xFF047857), size: 20),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Icon(Icons.verified_user_outlined, size: 14, color: Color(0xFF047857)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  hasValidOtp
+                      ? (isOnlinePaid
+                          ? "Payment verified • Give this OTP to $partnerName upon delivery"
+                          : "Keep this OTP handy • Tell $partnerName to complete delivery")
+                      : "Fetching verification OTP for this order...",
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

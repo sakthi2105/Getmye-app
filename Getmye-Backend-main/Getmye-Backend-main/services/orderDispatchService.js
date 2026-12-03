@@ -649,28 +649,12 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
 /**
  * Calculate delivery fee based on distance from hotel/shop (partner location) to customer.
- * Pricing: First 1 km = ₹20 flat, every additional km = ₹8/km
- * Fee is LOCKED at the moment customer clicks "Proceed to Pay" (price_range accept).
+ * Delivery charges are currently disabled (FREE / ₹0).
  * @param {number} distanceKm - Distance in km from partner (hotel) to customer
- * @returns {number} Delivery fee in rupees (rounded to nearest rupee)
+ * @returns {number} Delivery fee in rupees (0)
  */
 function calculateDeliveryFee(distanceKm) {
-  const BASE_FARE_RS = 20;   // ₹20 flat for first 1 km
-  const BASE_DISTANCE_KM = 1;  // First 1 km covered by base fare
-  const PER_KM_RATE_RS = 8;    // ₹8 per km after first km
-
-  if (distanceKm == null || isNaN(Number(distanceKm)) || Number(distanceKm) <= 0) {
-    return BASE_FARE_RS; // Minimum fee even if distance unknown
-  }
-
-  const d = Number(distanceKm);
-  if (d <= BASE_DISTANCE_KM) {
-    return BASE_FARE_RS;
-  }
-
-  const extraKm = d - BASE_DISTANCE_KM;
-  const fee = BASE_FARE_RS + (extraKm * PER_KM_RATE_RS);
-  return Math.round(fee * 10) / 10; // Round to 1 decimal place (e.g. ₹28.5)
+  return 0;
 }
 module.exports = {
   KUMBAKONAM_GEOFENCE,

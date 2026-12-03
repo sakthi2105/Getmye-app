@@ -4,7 +4,7 @@ const Bill = require('../models/Bill');
 const Order = require('../models/Order');
 const LiveLocation = require('../models/LiveLocation');
 const { getNextSequence } = require('../models/Counter');
-const { calculateDistanceKm, calculateDeliveryFee } = require('../services/orderDispatchService');
+const { calculateDistanceKm } = require('../services/orderDispatchService');
 
 // POST /api/bill/submit - Delivery partner submits bill after buying food
 router.post('/submit', async (req, res) => {
@@ -85,9 +85,8 @@ router.post('/submit', async (req, res) => {
     const effectiveTip = hasValidReqTip ? parsedTip : existingTip;
     const finalItemTotal = Number(item_total) || 0;
 
-    // ✅ DELIVERY FEE: Auto-calculate from partner GPS (hotel) → customer location at Send Bill moment
-    // This is the accurate fee — partner is at the hotel when Send Bill is clicked
-    let finalDelFee = 20; // default minimum ₹20
+    // ✅ DELIVERY FEE: Delivery charges removed (FREE / ₹0)
+    const finalDelFee = 0;
     let feeDistanceKm = null;
     let partnerHotelLat = null;
     let partnerHotelLng = null;
@@ -98,32 +97,22 @@ router.post('/submit', async (req, res) => {
       const customerLng = existingOrder && existingOrder.customer_longitude ? Number(existingOrder.customer_longitude) : null;
 
       if (resolvedPartnerId && customerLat && customerLng && !isNaN(customerLat) && !isNaN(customerLng)) {
-        // Fetch partner's current GPS (they are at the hotel right now)
         const partnerLoc = await LiveLocation.findOne({ partner_id: resolvedPartnerId }).lean();
-
         if (partnerLoc && partnerLoc.latitude != null && partnerLoc.longitude != null) {
           const pLat = Number(partnerLoc.latitude);
           const pLng = Number(partnerLoc.longitude);
-
           if (!isNaN(pLat) && !isNaN(pLng) && (pLat !== 0 || pLng !== 0)) {
-            const distKm = calculateDistanceKm(pLat, pLng, customerLat, customerLng);
-            const calculatedFee = calculateDeliveryFee(distKm);
-            finalDelFee = calculatedFee;
-            feeDistanceKm = distKm;
+            feeDistanceKm = calculateDistanceKm(pLat, pLng, customerLat, customerLng);
             partnerHotelLat = pLat;
             partnerHotelLng = pLng;
-            console.log('[Bill Submit] Order ' + order_id + ': Hotel GPS (' + pLat + ',' + pLng + ') -> Customer (' + customerLat + ',' + customerLng + ') = ' + distKm + 'km, Fee: Rs.' + calculatedFee);
           }
-        } else {
-          console.log(`[Bill Submit] Order ${order_id}: Partner GPS not found - applying minimum fee Rs.20`);
         }
       }
     } catch (feeErr) {
-      console.error('[Bill Submit] Delivery fee calculation error:', feeErr.message);
-      // Don't block bill submit — use minimum ₹20
+      console.error('[Bill Submit] Hotel GPS snapshot error:', feeErr.message);
     }
 
-    const finalGrandTotal = finalItemTotal + finalDelFee + effectiveTip;
+    const finalGrandTotal = finalItemTotal + effectiveTip;
 
     const newBill = new Bill({
       bill_id: billId,
@@ -187,7 +176,7 @@ router.post('/submit', async (req, res) => {
         recipient_type: 'customer',
         order_id: order_id,
         title: '🧾 Order Confirmed & Bill Sent',
-        message: `Delivery Partner has confirmed order #${order_id} and sent the store bill (₹${Number(grand_total).toFixed(0)}). Tap to review and pay!`
+        message: `Delivery Partner has confirmed order #${order_id} and sent the store bill (₹${Number(finalGrandTotal).toFixed(0)}). Tap to review and pay!`
       });
     } catch (notifErr) {
       console.error('Error saving bill notification in DB:', notifErr.message);
@@ -249,25 +238,24 @@ router.post('/tip', async (req, res) => {
       : 0;
     const bill = await Bill.findOne({ order_id }).sort({ created_at: -1 });
     let foodPrice = 0;
-    let delFee = 0;
+    const delFee = 0;
     if (bill) {
       bill.tip_amount = tip;
-      bill.grand_total = (Number(bill.item_total) || 0) + (Number(bill.delivery_fee) || 0) + tip;
+      bill.delivery_fee = delFee;
+      bill.grand_total = (Number(bill.item_total) || 0) + tip;
       await bill.save();
       foodPrice = Number(bill.item_total) || 0;
-      delFee = Number(bill.delivery_fee) || 0;
     }
 
     const order = await Order.findOne({ order_id });
     if (order) {
       if (!foodPrice && order.item_total) foodPrice = order.item_total;
       if (!foodPrice && order.budget) foodPrice = order.budget;
-      if (!delFee && order.delivery_fee) delFee = order.delivery_fee;
 
       order.tip_amount = tip;
       order.item_total = foodPrice;
       order.delivery_fee = delFee;
-      order.grand_total = foodPrice + delFee + tip;
+      order.grand_total = foodPrice + tip;
       await order.save();
       return res.json({ success: true, message: 'Tip updated', bill: bill || null, order });
     }

@@ -21,8 +21,7 @@ const {
   assignNextClosestPartner,
   checkAndReassignExpiredOrders,
   getPartnerAvailabilityStats,
-  notifyWaitingCustomersThatPartnerIsAvailable,
-  calculateDeliveryFee
+  notifyWaitingCustomersThatPartnerIsAvailable
 } = require('../services/orderDispatchService');
 
 // POST /api/order/create - Customer places a new order
@@ -731,8 +730,10 @@ router.post('/price-range/respond', async (req, res) => {
     if (isAccepted) {
       order.status = 'purchasing_food';
 
-      // 🔒 DELIVERY FEE LOCK: Snapshot partner GPS at hotel → calculate distance to customer → lock fee
-      // This runs ONLY once when customer clicks Proceed to Pay. Fee never changes after this point.
+      // Delivery charges removed (FREE / ₹0); still capture hotel GPS distance if available
+      order.delivery_fee = 0;
+      order.delivery_fee_locked_at = new Date();
+      order.grand_total = (order.item_total || 0) + (order.tip_amount || 0);
       try {
         const partnerId = order.partner_id || order.current_assigned_partner_id;
         if (partnerId) {
@@ -745,29 +746,14 @@ router.post('/price-range/respond', async (req, res) => {
 
             if (!isNaN(pLat) && !isNaN(pLng) && !isNaN(cLat) && !isNaN(cLng)) {
               const { calculateDistanceKm } = require('../services/orderDispatchService');
-              const distanceKm = calculateDistanceKm(pLat, pLng, cLat, cLng);
-              const fee = calculateDeliveryFee(distanceKm);
-
-              // Lock the fee — store partner snapshot + fee in order
-              order.delivery_fee = fee;
-              order.delivery_fee_distance_km = distanceKm;
-              order.delivery_fee_locked_at = new Date();
+              order.delivery_fee_distance_km = calculateDistanceKm(pLat, pLng, cLat, cLng);
               order.partner_hotel_latitude = pLat;
               order.partner_hotel_longitude = pLng;
-              order.grand_total = (order.item_total || 0) + (order.tip_amount || 0) + fee;
-
-              console.log(`💰 [Delivery Fee] Order ${order.order_id}: Partner at hotel (${pLat},${pLng}) → Customer (${cLat},${cLng}) = ${distanceKm}km → Fee: ₹${fee} | Grand Total: ₹${order.grand_total}`);
             }
-          } else {
-            // Partner GPS not available — apply minimum fee
-            order.delivery_fee = 20;
-            order.grand_total = (order.item_total || 0) + (order.tip_amount || 0) + 20;
-            console.log(`⚠️ [Delivery Fee] Order ${order.order_id}: Partner GPS unavailable, applying minimum fee ₹20`);
           }
         }
       } catch (feeErr) {
-        console.error('Delivery fee calculation error:', feeErr.message);
-        // Don't block the accept — just log and continue without fee update
+        console.error('Hotel GPS snapshot error:', feeErr.message);
       }
     }
 
