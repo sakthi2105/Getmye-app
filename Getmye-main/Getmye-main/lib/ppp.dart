@@ -319,6 +319,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _showOrderForm = false;
   bool _hasClaimedFirstOffer = false;
   bool _isOfferStatusResolved = false;
+  bool _isOfferBannerStockResolved = false;
   String _lastCheckedIstDate = '';
 
   // Promotional Banner Carousel Controller & Timer (Regular User Home Page)
@@ -504,6 +505,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (srvStock != null && mounted) {
                   setState(() {
                     _remainingBiryaniCount = max(0, srvStock);
+                    _isOfferBannerStockResolved = true;
                   });
                   await prefs.setInt('remaining_biryani_count', _remainingBiryaniCount);
                   await prefs.setInt('cached_banner_stock_remaining', _remainingBiryaniCount);
@@ -1382,7 +1384,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (mounted && !_isOfferBannerStockResolved) {
+        setState(() {
+          _isOfferBannerStockResolved = true;
+        });
+      }
+    }
   }
 
   // Load cached sliding banners instantly from local storage (Zero flicker on startup)
@@ -3166,13 +3175,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ),
                       ),
                     ))
-              : (!_isOfferStatusResolved
+              : (!(_isOfferStatusResolved &&
+                      (_isOfferBannerStockResolved ||
+                          _hasClaimedFirstOffer ||
+                          _remainingBiryaniCount <= 0))
                   ? const Center(
                       child: CircularProgressIndicator(
                         color: AppColors.primary,
                       ),
                     )
-                  : (!_hasClaimedFirstOffer
+                  : (!_hasClaimedFirstOffer && _remainingBiryaniCount > 0
                   // -----------------------------------------------------------
                   // 1. FIRST-TIME USER OFFER PAGE (Current UI)
                   // -----------------------------------------------------------
@@ -7218,13 +7230,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
               // Refresh live stock count from server (server atomically decrements OfferBanner stock on delivery)
               final bool alreadyReduced = p.getBool('biryani_reduced_$curOId') ?? false;
-              if (!alreadyReduced) {
+              if (!alreadyReduced && _isWelcomeOfferOrder(order)) {
                 await p.setBool('biryani_reduced_$curOId', true);
                 if (_remainingBiryaniCount > 0) {
-                  final int qty = int.tryParse(order['quantity']?.toString() ?? '') ??
-                                  int.tryParse(p.getString('active_order_quantity') ?? '') ?? 1;
+                  // Only the offer order itself (1 unit) counts toward Holding On;
+                  // extra items added via "Add Item" must not reduce offer stock.
                   setState(() {
-                    _remainingBiryaniCount = max(0, _remainingBiryaniCount - qty);
+                    _remainingBiryaniCount = max(0, _remainingBiryaniCount - 1);
                   });
                   await p.setInt('remaining_biryani_count', _remainingBiryaniCount);
                   await p.setInt('cached_banner_stock_remaining', _remainingBiryaniCount);

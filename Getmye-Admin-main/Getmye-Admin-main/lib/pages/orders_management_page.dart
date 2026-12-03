@@ -21,6 +21,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   String selectedFilter = 'all';
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
+  final Set<String> _expandedOrderIds = {};
 
   int get todayOrdersCount => overviewStats?['today_orders'] ?? 0;
   int get todayRemainingCount => overviewStats?['today_remaining_orders'] ?? 0;
@@ -92,6 +93,30 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     } catch (_) {
       return '';
     }
+  }
+
+  DateTime? _parseTimestamp(dynamic timestamp) {
+    if (timestamp == null) return null;
+    try {
+      return DateTime.parse(timestamp.toString()).toLocal();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _formatDetailedTime(DateTime? dt) {
+    if (dt == null) return 'Pending';
+    return DateFormat('hh:mm:ss a • dd MMM').format(dt);
+  }
+
+  String _formatDuration(Duration duration) {
+    if (duration.isNegative) return '0s';
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60);
+    final seconds = duration.inSeconds.remainder(60);
+    if (hours > 0) return '${hours}h ${minutes}m ${seconds}s';
+    if (minutes > 0) return '${minutes}m ${seconds}s';
+    return '${seconds}s';
   }
 
   @override
@@ -771,10 +796,14 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Customer: $customer ($phone)',
-                style: const TextStyle(fontSize: 12, color: AdminColors.textSecondary, fontWeight: FontWeight.w500),
+              Expanded(
+                child: Text(
+                  'Customer: $customer ($phone)',
+                  style: const TextStyle(fontSize: 12, color: AdminColors.textSecondary, fontWeight: FontWeight.w500),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
+              const SizedBox(width: 8),
               Text(
                 partnerName != null ? 'Partner: $partnerName (#$partnerId)' : 'Partner: Not Assigned',
                 style: TextStyle(
@@ -785,6 +814,286 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+
+          // Order Tracking & Timings Section
+          _buildOrderTrackingSection(ord),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderTrackingSection(dynamic ord) {
+    final orderId = (ord['order_id'] ?? '').toString();
+    final isExpanded = _expandedOrderIds.contains(orderId);
+    final status = (ord['status'] ?? '').toString().toLowerCase();
+
+    final createdAt = _parseTimestamp(ord['created_at']);
+    final acceptedAt = _parseTimestamp(ord['accepted_at']);
+    final itemAddedAt = _parseTimestamp(ord['item_added_at']);
+    final billSentAt = _parseTimestamp(ord['bill_sent_at'] ?? ord['delivery_fee_locked_at']);
+    final arrivedAt = _parseTimestamp(ord['arrived_at_customer_at']);
+    final deliveredAt = _parseTimestamp(ord['delivered_at']);
+
+    final steps = <({String label, DateTime? time, IconData icon})>[
+      (label: '1. Partner Accepted', time: acceptedAt, icon: Icons.how_to_reg_rounded),
+      (label: '2. Add Item Clicked', time: itemAddedAt, icon: Icons.add_shopping_cart_rounded),
+      (label: '3. Send Bill Clicked', time: billSentAt, icon: Icons.receipt_rounded),
+      (label: '4. I Have Reached', time: arrivedAt, icon: Icons.location_on_rounded),
+      (label: '5. Delivery Completed', time: deliveredAt, icon: Icons.check_circle_rounded),
+    ];
+
+    final completedCount = steps.where((s) => s.time != null).length;
+
+    String? totalDurationLabel;
+    String? partnerDurationLabel;
+    if (createdAt != null && deliveredAt != null) {
+      totalDurationLabel = _formatDuration(deliveredAt.difference(createdAt));
+    } else if (createdAt != null && status != 'cancelled' && status != 'declined' && status != 'rejected') {
+      totalDurationLabel = 'Elapsed ${_formatDuration(DateTime.now().difference(createdAt))}';
+    }
+    if (acceptedAt != null && deliveredAt != null) {
+      partnerDurationLabel = _formatDuration(deliveredAt.difference(acceptedAt));
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AdminColors.border),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              setState(() {
+                if (isExpanded) {
+                  _expandedOrderIds.remove(orderId);
+                } else {
+                  _expandedOrderIds.add(orderId);
+                }
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.timeline_rounded, size: 16, color: AdminColors.primaryDark),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Order Tracking ($completedCount/5 steps)',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AdminColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (totalDurationLabel != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: deliveredAt != null ? AdminColors.primaryLight : const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.timer_outlined,
+                            size: 12,
+                            color: deliveredAt != null ? AdminColors.primaryDark : const Color(0xFFB45309),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            deliveredAt != null ? 'Total: $totalDurationLabel' : totalDurationLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: deliveredAt != null ? AdminColors.primaryDark : const Color(0xFFB45309),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Icon(
+                    isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: AdminColors.textSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (isExpanded) ...[
+            const Divider(height: 1, color: AdminColors.border),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (createdAt != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.schedule_rounded, size: 13, color: AdminColors.textMuted),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Order Placed: ${_formatDetailedTime(createdAt)}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: AdminColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ...List.generate(steps.length, (i) {
+                    final step = steps[i];
+                    final isDone = step.time != null;
+                    final isLast = i == steps.length - 1;
+
+                    // Compute delta from previous known timestamp (or created_at for step 0)
+                    DateTime? prevTime = i == 0 ? createdAt : null;
+                    if (i > 0) {
+                      for (int j = i - 1; j >= 0; j--) {
+                        if (steps[j].time != null) {
+                          prevTime = steps[j].time;
+                          break;
+                        }
+                      }
+                      prevTime ??= createdAt;
+                    }
+                    String? deltaText;
+                    if (isDone && prevTime != null) {
+                      deltaText = '+${_formatDuration(step.time!.difference(prevTime))}';
+                    }
+
+                    return IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            child: Column(
+                              children: [
+                                Container(
+                                  width: 18,
+                                  height: 18,
+                                  decoration: BoxDecoration(
+                                    color: isDone ? AdminColors.primary : const Color(0xFFE2E8F0),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    step.icon,
+                                    size: 11,
+                                    color: isDone ? Colors.white : AdminColors.textMuted,
+                                  ),
+                                ),
+                                if (!isLast)
+                                  Expanded(
+                                    child: Container(
+                                      width: 2,
+                                      color: isDone ? AdminColors.primaryLight : const Color(0xFFE2E8F0),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(bottom: isLast ? 4 : 12),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          step.label,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: isDone ? AdminColors.textPrimary : AdminColors.textMuted,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          _formatDetailedTime(step.time),
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: isDone ? FontWeight.w600 : FontWeight.w500,
+                                            color: isDone ? AdminColors.textSecondary : AdminColors.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (deltaText != null)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: AdminColors.border),
+                                      ),
+                                      child: Text(
+                                        deltaText,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: AdminColors.primaryDark,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                  if (partnerDurationLabel != null || (deliveredAt != null && totalDurationLabel != null)) ...[
+                    const Divider(height: 14, color: AdminColors.border),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      children: [
+                        if (deliveredAt != null && totalDurationLabel != null)
+                          Text(
+                            'Order Placed → Delivered: $totalDurationLabel',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: AdminColors.primaryDark,
+                            ),
+                          ),
+                        if (partnerDurationLabel != null)
+                          Text(
+                            'Accept → Delivered: $partnerDurationLabel',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AdminColors.textSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

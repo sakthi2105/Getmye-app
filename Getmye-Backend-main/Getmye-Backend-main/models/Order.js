@@ -179,6 +179,14 @@ const OrderSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  item_added_at: {
+    type: Date,
+    default: null
+  },
+  bill_sent_at: {
+    type: Date,
+    default: null
+  },
   price_range: {
     type: String,
     default: null

@@ -21,8 +21,7 @@ const {
   assignNextClosestPartner,
   checkAndReassignExpiredOrders,
   getPartnerAvailabilityStats,
-  notifyWaitingCustomersThatPartnerIsAvailable,
-  calculateDeliveryFee
+  notifyWaitingCustomersThatPartnerIsAvailable
 } = require('../services/orderDispatchService');
 
 // POST /api/order/create - Customer places a new order
@@ -758,8 +757,10 @@ router.post('/price-range/respond', async (req, res) => {
     if (isAccepted) {
       order.status = 'purchasing_food';
 
-      // 🔒 DELIVERY FEE LOCK: Snapshot partner GPS at hotel → calculate distance to customer → lock fee
-      // This runs ONLY once when customer clicks Proceed to Pay. Fee never changes after this point.
+      // Delivery charges removed (FREE / ₹0); still capture hotel GPS distance if available
+      order.delivery_fee = 0;
+      order.delivery_fee_locked_at = new Date();
+      order.grand_total = (order.item_total || 0) + (order.tip_amount || 0);
       try {
         const partnerId = order.partner_id || order.current_assigned_partner_id;
         if (partnerId) {
@@ -772,29 +773,14 @@ router.post('/price-range/respond', async (req, res) => {
 
             if (!isNaN(pLat) && !isNaN(pLng) && !isNaN(cLat) && !isNaN(cLng)) {
               const { calculateDistanceKm } = require('../services/orderDispatchService');
-              const distanceKm = calculateDistanceKm(pLat, pLng, cLat, cLng);
-              const fee = calculateDeliveryFee(distanceKm);
-
-              // Lock the fee — store partner snapshot + fee in order
-              order.delivery_fee = fee;
-              order.delivery_fee_distance_km = distanceKm;
-              order.delivery_fee_locked_at = new Date();
+              order.delivery_fee_distance_km = calculateDistanceKm(pLat, pLng, cLat, cLng);
               order.partner_hotel_latitude = pLat;
               order.partner_hotel_longitude = pLng;
-              order.grand_total = (order.item_total || 0) + (order.tip_amount || 0) + fee;
-
-              console.log(`💰 [Delivery Fee] Order ${order.order_id}: Partner at hotel (${pLat},${pLng}) → Customer (${cLat},${cLng}) = ${distanceKm}km → Fee: ₹${fee} | Grand Total: ₹${order.grand_total}`);
             }
-          } else {
-            // Partner GPS not available — apply minimum fee
-            order.delivery_fee = 20;
-            order.grand_total = (order.item_total || 0) + (order.tip_amount || 0) + 20;
-            console.log(`⚠️ [Delivery Fee] Order ${order.order_id}: Partner GPS unavailable, applying minimum fee ₹20`);
           }
         }
       } catch (feeErr) {
-        console.error('Delivery fee calculation error:', feeErr.message);
-        // Don't block the accept — just log and continue without fee update
+        console.error('Hotel GPS snapshot error:', feeErr.message);
       }
     }
 
@@ -812,7 +798,7 @@ router.post('/price-range/respond', async (req, res) => {
 // POST /api/order/checklist/update - Delivery partner updates items checklist in real-time
 router.post('/checklist/update', async (req, res) => {
   try {
-    const { order_id, items } = req.body;
+    const { order_id, items, item_added } = req.body;
     if (!order_id) {
       return res.status(400).json({ error: 'order_id is required' });
     }
@@ -837,9 +823,17 @@ router.post('/checklist/update', async (req, res) => {
         is_collected: Boolean(it.is_collected ?? it.isCollected)
       }));
       const totalItemQty = order.items.reduce((sum, it) => sum + (it.quantity || 1), 0);
-      if (totalItemQty > 0) {
+      const isOfferOrder =
+        order.is_welcome_offer === true || order.order_type === 'welcome_offer';
+      if (totalItemQty > 0 && !isOfferOrder) {
         order.quantity = totalItemQty;
       }
+      if (item_added === true && !order.item_added_at) {
+        order.item_added_at = new Date();
+      }
+      await order.save();
+    } else if (item_added === true && !order.item_added_at) {
+      order.item_added_at = new Date();
       await order.save();
     }
 
@@ -1449,7 +1443,7 @@ router.get('/partner/:partner_id', async (req, res) => {
     }
 
     // High performance projection: select only lightweight metadata fields (skip massive base64 images)
-    const projection = 'order_id user_id customer_name customer_phone delivery_address item_name quantity budget partner_id partner_name partner_phone status queued_behind_order_id is_batch_order decline_reason delivery_fee item_total tip_amount grand_total payment_method payment_status cancel_reason accepted_at picked_up_at delivered_at cod_otp price_range price_range_status created_at updated_at items';
+    const projection = 'order_id user_id customer_name customer_phone delivery_address item_name quantity budget partner_id partner_name partner_phone status queued_behind_order_id is_batch_order decline_reason delivery_fee item_total tip_amount grand_total payment_method payment_status cancel_reason accepted_at item_added_at bill_sent_at delivery_fee_locked_at arrived_at_customer_at picked_up_at delivered_at cod_otp price_range price_range_status created_at updated_at items';
 
     let orders = await Order.find(query)
       .select(projection)
