@@ -290,12 +290,7 @@ class DeliveryPersonJoinPage extends StatelessWidget {
                   ),
                 ),
                 onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const DeliveryPersonDetailsPage(),
-                    ),
-                  );
+                  _showPoliteRegistrationDialog(context);
                 },
                 icon: const Icon(Icons.person_add_alt_1_rounded, color: Colors.white),
                 label: const Text(
