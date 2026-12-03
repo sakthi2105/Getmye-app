@@ -152,6 +152,7 @@ router.post('/submit', async (req, res) => {
       tip_amount: effectiveTip,
       delivery_fee: finalDelFee,              // ✅ Auto-calculated at Send Bill moment
       delivery_fee_locked_at: new Date(),     // ✅ Fee lock timestamp
+      bill_sent_at: new Date(),               // ✅ Send Bill clicked timestamp
       bill_image_url: primaryBillImage,
       bill_images: imagesList,
       items: processedItems.map(it => ({

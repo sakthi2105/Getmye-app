@@ -785,7 +785,7 @@ router.post('/price-range/respond', async (req, res) => {
 // POST /api/order/checklist/update - Delivery partner updates items checklist in real-time
 router.post('/checklist/update', async (req, res) => {
   try {
-    const { order_id, items } = req.body;
+    const { order_id, items, item_added } = req.body;
     if (!order_id) {
       return res.status(400).json({ error: 'order_id is required' });
     }
@@ -815,6 +815,12 @@ router.post('/checklist/update', async (req, res) => {
       if (totalItemQty > 0 && !isOfferOrder) {
         order.quantity = totalItemQty;
       }
+      if (item_added === true && !order.item_added_at) {
+        order.item_added_at = new Date();
+      }
+      await order.save();
+    } else if (item_added === true && !order.item_added_at) {
+      order.item_added_at = new Date();
       await order.save();
     }
 
@@ -1417,7 +1423,7 @@ router.get('/partner/:partner_id', async (req, res) => {
     }
 
     // High performance projection: select only lightweight metadata fields (skip massive base64 images)
-    const projection = 'order_id user_id customer_name customer_phone delivery_address item_name quantity budget partner_id partner_name partner_phone status queued_behind_order_id is_batch_order decline_reason delivery_fee item_total tip_amount grand_total payment_method payment_status cancel_reason accepted_at picked_up_at delivered_at cod_otp price_range price_range_status created_at updated_at items';
+    const projection = 'order_id user_id customer_name customer_phone delivery_address item_name quantity budget partner_id partner_name partner_phone status queued_behind_order_id is_batch_order decline_reason delivery_fee item_total tip_amount grand_total payment_method payment_status cancel_reason accepted_at item_added_at bill_sent_at delivery_fee_locked_at arrived_at_customer_at picked_up_at delivered_at cod_otp price_range price_range_status created_at updated_at items';
 
     let orders = await Order.find(query)
       .select(projection)

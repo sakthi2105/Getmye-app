@@ -1378,13 +1378,14 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     super.dispose();
   }
 
-  Future<void> _syncChecklistToBackend() async {
+  Future<void> _syncChecklistToBackend({bool isItemAdded = false}) async {
     try {
       await http.post(
         ApiConfig.orderUpdateChecklist,
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'order_id': _order.orderId,
+          if (isItemAdded) 'item_added': true,
           'items': _items.map((i) => {
             'name': i.name,
             'hotel_name': i.hotelName,
@@ -1892,7 +1893,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                                 hotelName: hotelName,
                               ));
                             });
-                            _syncChecklistToBackend();
+                            _syncChecklistToBackend(isItemAdded: true);
                             Navigator.pop(ctx);
 
                             ScaffoldMessenger.of(context).showSnackBar(
