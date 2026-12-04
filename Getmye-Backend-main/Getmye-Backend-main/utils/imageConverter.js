@@ -11,7 +11,7 @@ const axios = require('axios');
  * - If `image_url` is a local asset path (e.g. `assets/...`), it is left untouched.
  * - If fetching an external `image_url` fails, the original `image_url` is preserved as fallback.
  */
-async function convertToWebp({ image_base64, image_url, quality = 82 } = {}) {
+async function convertToWebp({ image_base64, image_url, quality = 78, maxWidth = 1200, maxHeight = 800 } = {}) {
   let inputBuffer = null;
 
   if (image_base64 && typeof image_base64 === 'string' && image_base64.trim() !== '') {
@@ -25,6 +25,7 @@ async function convertToWebp({ image_base64, image_url, quality = 82 } = {}) {
 
     const webpBuffer = await sharp(inputBuffer)
       .rotate()
+      .resize({ width: maxWidth, height: maxHeight, fit: 'inside', withoutEnlargement: true })
       .webp({ quality })
       .toBuffer();
 
@@ -45,6 +46,7 @@ async function convertToWebp({ image_base64, image_url, quality = 82 } = {}) {
         inputBuffer = Buffer.from(response.data);
         const webpBuffer = await sharp(inputBuffer)
           .rotate()
+          .resize({ width: maxWidth, height: maxHeight, fit: 'inside', withoutEnlargement: true })
           .webp({ quality })
           .toBuffer();
 

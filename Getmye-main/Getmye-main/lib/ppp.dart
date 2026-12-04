@@ -425,9 +425,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _startRegularBannerAutoSlide() {
     _bannerTimer?.cancel();
-    if (_carouselBanners.isEmpty) return;
+    if (_carouselBanners.length <= 1) return;
     _bannerTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
-      if (_bannerPageController.hasClients && _carouselBanners.isNotEmpty) {
+      if (_bannerPageController.hasClients && _carouselBanners.length > 1) {
         int nextPage = (_currentBannerIndex + 1) % _carouselBanners.length;
         _bannerPageController.animateToPage(
           nextPage,
@@ -1405,33 +1405,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final validList = list.where((e) {
           if (e is! Map) return false;
           final id = (e['id'] ?? '').toString();
-          final img = (e['image'] ?? '').toString();
-          if (id.startsWith('DEFAULT-') || img.contains('banner_biryani_crushing.jpg')) {
-            return false;
+          return !id.startsWith('DEFAULT-');
+        }).map((e) {
+          final map = Map<String, dynamic>.from(e as Map);
+          final img = (map['image'] ?? '').toString();
+          if (img.startsWith('data:image') || (img.length > 500 && !img.contains('/'))) {
+            try {
+              final clean = (img.contains(',') ? img.split(',').last : img)
+                  .replaceAll(RegExp(r'\s+'), '');
+              map['decodedBytes'] = base64Decode(clean);
+            } catch (_) {}
           }
-          return true;
-        }).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          return map;
+        }).toList();
 
-        if (validList.isNotEmpty && mounted) {
+        if (validList.isNotEmpty && mounted && _carouselBanners.isEmpty) {
           setState(() {
             _carouselBanners = validList;
             _isLoadingSlidingBanners = false;
           });
           _startRegularBannerAutoSlide();
-        } else if (mounted) {
+        } else if (mounted && _carouselBanners.isEmpty) {
           setState(() {
             _carouselBanners = [];
             _isLoadingSlidingBanners = false;
           });
         }
-      } else if (mounted) {
+      } else if (mounted && _carouselBanners.isEmpty) {
         setState(() {
           _carouselBanners = [];
           _isLoadingSlidingBanners = false;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && _carouselBanners.isEmpty) {
         setState(() {
           _carouselBanners = [];
           _isLoadingSlidingBanners = false;
@@ -1488,7 +1495,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🎠 Dynamic Sliding Banners loaded from Admin Portal
   Future<void> _loadActiveSlidingBanners() async {
     try {
-      final response = await http.get(ApiConfig.bannerSlidingActive).timeout(const Duration(seconds: 4));
+      final response = await http.get(ApiConfig.bannerSlidingActive).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data is Map<String, dynamic> && data['success'] == true && data['banners'] is List) {
@@ -1530,13 +1537,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Uint8List? decodedBytes;
               if (base64 != null && base64.isNotEmpty) {
                 try {
-                  final clean = base64.contains(',') ? base64.split(',')[1] : base64;
+                  final clean = (base64.contains(',') ? base64.split(',').last : base64)
+                      .replaceAll(RegExp(r'\s+'), '');
                   decodedBytes = base64Decode(clean);
                 } catch (_) {}
               }
 
               parsedBanners.add({
-                'id': b['banner_id'] ?? b['_id'] ?? '',
+                'id': (b['banner_id'] ?? b['_id'] ?? '').toString(),
                 'image': effectiveImg,
                 'decodedBytes': decodedBytes,
                 'fallback': fallback,
@@ -1547,8 +1555,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 'item': item,
                 'budget': budget,
                 'isAnyDeal': false,
-                'icon': Icons.restaurant_rounded,
-                'color': const Color(0xFFEA580C),
               });
             }
 
