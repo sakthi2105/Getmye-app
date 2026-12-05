@@ -3129,11 +3129,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         SystemNavigator.pop();
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: const SystemUiOverlayStyle(
-          statusBarColor: Colors.transparent,
-          statusBarIconBrightness: Brightness.light,
-          statusBarBrightness: Brightness.dark,
-        ),
+        value: (showDeliveryDetails && !hasRiderAccepted)
+            ? const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.dark,
+                statusBarBrightness: Brightness.light,
+              )
+            : const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.light,
+                statusBarBrightness: Brightness.dark,
+              ),
         child: Scaffold(
           backgroundColor: AppColors.background,
           body: showDeliveryDetails
@@ -3161,22 +3167,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     )
                   : SafeArea(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                         child: Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 520),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                // 1. Delivery Partner Card (with Hotel Carousel 1 & SINGLE Cancel Order button inside)
-                                _buildExpandedContainer(),
-
-                                const SizedBox(height: 10),
-
-                                // 2. Featured Partner Kitchens (Hotel Carousel 2 in the space below)
-                                _buildWaitingHotelsShowcase(),
-                              ],
-                            ),
+                            child: _buildExpandedContainer(),
                           ),
                         ),
                       ),
@@ -10053,8 +10048,10 @@ class BikeRoadSearchingAnimation extends StatefulWidget {
 }
 
 class _BikeRoadSearchingAnimationState
-    extends State<BikeRoadSearchingAnimation> {
+    extends State<BikeRoadSearchingAnimation>
+    with SingleTickerProviderStateMixin {
   late PageController _spotlightController;
+  late AnimationController _radarController;
   Timer? _spotlightTimer;
   int _spotlightIndex = 0;
 
@@ -10062,6 +10059,10 @@ class _BikeRoadSearchingAnimationState
   void initState() {
     super.initState();
     _spotlightController = PageController();
+    _radarController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat();
     _spotlightTimer = Timer.periodic(const Duration(milliseconds: 3200), (_) {
       if (!mounted) return;
       if (_HomePageState._kPartnerHotels.isEmpty) return;
@@ -10078,41 +10079,36 @@ class _BikeRoadSearchingAnimationState
   @override
   void dispose() {
     _spotlightTimer?.cancel();
+    _radarController.dispose();
     _spotlightController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: EdgeInsets.zero,
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: AppColors.primary.withValues(alpha: 0.3),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primary.withValues(alpha: 0.08),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // 1. Partner Spotlight Carousel (Replaces the bike scene)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              height: 165,
-              width: double.infinity,
-              decoration: const BoxDecoration(color: Color(0xFF0F172A)),
-              child: Stack(
+    return Column(
+      children: [
+        // 1. Standalone Partner Spotlight Banner (Covers first half of the page)
+        Expanded(
+          flex: 1,
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.14),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(22),
+              child: Container(
+                width: double.infinity,
+                decoration: const BoxDecoration(color: Color(0xFF0B1324)),
+                child: Stack(
                 children: [
                   PageView.builder(
                     controller: _spotlightController,
@@ -10124,10 +10120,24 @@ class _BikeRoadSearchingAnimationState
                       return Stack(
                         fit: StackFit.expand,
                         children: [
-                          Image.asset(
-                            hotel['image'] as String,
-                            fit: BoxFit.cover,
-                            filterQuality: FilterQuality.high,
+                          // Subtle ambient backdrop so landscape artwork never crops
+                          Opacity(
+                            opacity: 0.28,
+                            child: Image.asset(
+                              hotel['image'] as String,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          // Crisp full-frame banner artwork
+                          Padding(
+                            padding: const EdgeInsets.only(top: 36, bottom: 52),
+                            child: Center(
+                              child: Image.asset(
+                                hotel['image'] as String,
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.high,
+                              ),
+                            ),
                           ),
                           // Dual gradient overlay for text readability
                           Container(
@@ -10136,9 +10146,9 @@ class _BikeRoadSearchingAnimationState
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
                                 colors: [
-                                  Colors.black.withValues(alpha: 0.65),
+                                  const Color(0xFF0B1324).withValues(alpha: 0.78),
                                   Colors.transparent,
-                                  Colors.black.withValues(alpha: 0.88),
+                                  const Color(0xFF0B1324).withValues(alpha: 0.94),
                                 ],
                                 stops: const [0.0, 0.35, 1.0],
                               ),
@@ -10338,107 +10348,355 @@ class _BikeRoadSearchingAnimationState
               ),
             ),
           ),
+        ),
+        ),
 
-          const SizedBox(height: 12),
+        const SizedBox(height: 14),
 
-          // Status Heading
-          const Text(
-            "Matching Closest Delivery Partner...",
-            style: TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w900,
-              color: AppColors.textPrimary,
-              letterSpacing: -0.3,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            "Routing order to the closest delivery partner in Kumbakonam. Automatically forwards to the next closest partner if unanswered within 2 minutes.",
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.textSecondary,
-              height: 1.3,
-            ),
-          ),
-          const SizedBox(height: 10),
-
-          // Linear loading indicator
-          const SizedBox(
-            width: 140,
-            child: LinearProgressIndicator(
-              backgroundColor: AppColors.primaryLight,
-              color: AppColors.primary,
-              minHeight: 3.5,
-            ),
-          ),
-          const SizedBox(height: 10),
-
-          // Live Waiting Status Badge
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        // 2. Matching Closest Delivery Partner Container (Covers remaining half of the page)
+        Expanded(
+          flex: 1,
+          child: Container(
+            width: double.infinity,
+            margin: EdgeInsets.zero,
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
             decoration: BoxDecoration(
-              color: AppColors.primarySubtle,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.wifi_tethering_rounded,
-                  color: AppColors.primary,
-                  size: 15,
-                ),
-                SizedBox(width: 7),
-                Text(
-                  "Waiting for Delivery Partner Acceptance",
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 11.5,
-                  ),
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: const Color(0xFFE2E8F0),
+                width: 1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.06),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
                 ),
               ],
             ),
-          ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Live Sweeping Radar Map (Covers most of the container space)
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F6FA),
+                        border: Border.all(
+                          color: const Color(0xFFE2E8F0),
+                          width: 1,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: AnimatedBuilder(
+                        animation: _radarController,
+                        builder: (context, _) {
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CustomPaint(
+                                painter: _RadarMapPainter(
+                                  progress: _radarController.value,
+                                ),
+                              ),
+                              // Top-left LIVE pill badge
+                              Positioned(
+                                top: 10,
+                                left: 10,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF0F172A)
+                                        .withValues(alpha: 0.84),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xFF22C55E),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      const Text(
+                                        "LIVE",
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.6,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              // Center pulsing pin
+                              Center(
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEF4444),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 2.5,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: const Color(0xFFEF4444)
+                                            .withValues(alpha: 0.38),
+                                        blurRadius: 10,
+                                        spreadRadius: 2,
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                    Icons.location_on_rounded,
+                                    color: Colors.white,
+                                    size: 17,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
 
-          // Quick Cancel Order button right inside the card
-          if (widget.onCancel != null) ...[
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: widget.onCancel,
-                icon: const Icon(
-                  Icons.cancel_outlined,
-                  size: 16,
-                  color: AppColors.danger,
-                ),
-                label: const Text(
-                  "Cancel Order",
+                const SizedBox(height: 12),
+
+                // Short & Crisp Status Copy
+                const Text(
+                  "Matching Closest Delivery Partner",
                   style: TextStyle(
-                    color: AppColors.danger,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                    letterSpacing: -0.4,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 3),
+                const Text(
+                  "Connecting with the nearest rider",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
                     fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
                   ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: Color(0xFFFCA5A5), width: 1.2),
-                  backgroundColor: const Color(0xFFFEF2F2),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+
+                // Bottom Cancel Order Button
+                if (widget.onCancel != null) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: widget.onCancel,
+                      icon: const Icon(
+                        Icons.cancel_outlined,
+                        size: 17,
+                        color: AppColors.danger,
+                      ),
+                      label: const Text(
+                        "Cancel Order",
+                        style: TextStyle(
+                          color: AppColors.danger,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(
+                          color: Color(0xFFFCA5A5),
+                          width: 1.2,
+                        ),
+                        backgroundColor: const Color(0xFFFEF2F2),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 11,
+                        ),
+                      ),
+                    ),
                   ),
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                ),
-              ),
+                ],
+              ],
             ),
-          ],
-        ],
-      ),
+          ),
+        ),
+      ],
     );
   }
+}
+
+
+
+class _RadarMapPainter extends CustomPainter {
+  final double progress;
+  const _RadarMapPainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+
+    // Subtle green park patches on the map
+    final parkPaint = Paint()..color = const Color(0xFFDDF0D5);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(size.width * 0.08, size.height * 0.12, size.width * 0.22, size.height * 0.34),
+        const Radius.circular(10),
+      ),
+      parkPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(size.width * 0.68, size.height * 0.56, size.width * 0.24, size.height * 0.32),
+        const Radius.circular(10),
+      ),
+      parkPaint,
+    );
+
+    // Subtle street grid lines
+    final roadPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.round;
+    final roadBorderPaint = Paint()
+      ..color = const Color(0xFFE2E6EE)
+      ..strokeWidth = 8
+      ..strokeCap = StrokeCap.round;
+
+    final roads = [
+      [Offset(0, size.height * 0.42), Offset(size.width, size.height * 0.48)],
+      [Offset(size.width * 0.72, 0), Offset(size.width * 0.64, size.height)],
+      [Offset(size.width * 0.26, 0), Offset(size.width * 0.34, size.height)],
+      [Offset(0, size.height * 0.78), Offset(size.width, size.height * 0.72)],
+    ];
+
+    for (final r in roads) {
+      canvas.drawLine(r[0], r[1], roadBorderPaint);
+    }
+    for (final r in roads) {
+      canvas.drawLine(r[0], r[1], roadPaint);
+    }
+
+    final maxR = (size.shortestSide * 0.44);
+    final greenR = maxR;
+    final blueR = maxR * 0.72;
+    final redR = maxR * 0.44;
+
+    // 1. Outer Green Radar Zone
+    canvas.drawCircle(
+      center,
+      greenR,
+      Paint()..color = const Color(0xFF22C55E).withValues(alpha: 0.12),
+    );
+    canvas.drawCircle(
+      center,
+      greenR,
+      Paint()
+        ..color = const Color(0xFF16A34A).withValues(alpha: 0.75)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // 2. Middle Blue Radar Zone
+    canvas.drawCircle(
+      center,
+      blueR,
+      Paint()..color = const Color(0xFF2563EB).withValues(alpha: 0.14),
+    );
+    canvas.drawCircle(
+      center,
+      blueR,
+      Paint()
+        ..color = const Color(0xFF1D4ED8).withValues(alpha: 0.78)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // 3. Inner Red Radar Zone
+    canvas.drawCircle(
+      center,
+      redR,
+      Paint()..color = const Color(0xFFEF4444).withValues(alpha: 0.16),
+    );
+    canvas.drawCircle(
+      center,
+      redR,
+      Paint()
+        ..color = const Color(0xFFDC2626).withValues(alpha: 0.8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // Rotating radar sweep sector
+    final sweepAngle = progress * 2 * pi;
+    final sweepRect = Rect.fromCircle(center: center, radius: greenR);
+    final sweepPaint = Paint()
+      ..shader = SweepGradient(
+        startAngle: 0.0,
+        endAngle: pi * 0.55,
+        colors: [
+          const Color(0xFF2563EB).withValues(alpha: 0.0),
+          const Color(0xFF2563EB).withValues(alpha: 0.22),
+        ],
+        transform: GradientRotation(sweepAngle),
+      ).createShader(sweepRect);
+    canvas.drawCircle(center, greenR, sweepPaint);
+
+    // Subtle nearby rider dots on the radar
+    final riderAngles = [0.85, 2.75, 4.4];
+    final riderRadii = [blueR * 0.92, greenR * 0.84, blueR * 0.75];
+    for (int i = 0; i < riderAngles.length; i++) {
+      final rx = center.dx + riderRadii[i] * cos(riderAngles[i]);
+      final ry = center.dy + riderRadii[i] * sin(riderAngles[i]);
+      canvas.drawCircle(
+        Offset(rx, ry),
+        4.5,
+        Paint()..color = Colors.white,
+      );
+      canvas.drawCircle(
+        Offset(rx, ry),
+        3.0,
+        Paint()..color = const Color(0xFF16A34A),
+      );
+    }
+
+    // Animated expanding radar pulse wave
+    final pulseR = maxR * (0.2 + 0.8 * progress);
+    final pulseAlpha = (1.0 - progress).clamp(0.0, 1.0) * 0.45;
+    canvas.drawCircle(
+      center,
+      pulseR,
+      Paint()
+        ..color = const Color(0xFF1D4ED8).withValues(alpha: pulseAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarMapPainter oldDelegate) =>
+      oldDelegate.progress != progress;
 }
 
 /// Split-card Waiting Hotels Carousel (Carousel 2)
