@@ -18,7 +18,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        DeliveryOrderForegroundService.isAppInForeground = true
         enableLockScreenAndTurnScreenOn()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        DeliveryOrderForegroundService.isAppInForeground = false
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -114,6 +120,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "requestBatteryOptimizationExemption" -> {
                     requestIgnoreBatteryOptimizations()
+                    result.success(true)
+                }
+                "setSocketConnected" -> {
+                    DeliveryOrderForegroundService.isFlutterSocketConnected = call.argument<Boolean>("connected") ?: false
                     result.success(true)
                 }
                 else -> result.notImplemented()

@@ -23,6 +23,13 @@ const {
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable
 } = require('../services/orderDispatchService');
+const {
+  emitPartnerNewOrder,
+  emitPartnerOrderUnassigned,
+  emitPartnerOrderCancelled,
+  emitOrderStatusUpdated,
+  emitOrderMessage
+} = require('../services/socketService');
 
 // POST /api/order/create - Customer places a new order
 router.post('/create', async (req, res) => {
@@ -141,6 +148,11 @@ router.post('/create', async (req, res) => {
     const assignedPartner = await assignNextClosestPartner(newOrder, originLat, originLng);
 
     await newOrder.save();
+    if (assignedPartner && assignedPartner.partner_id) {
+      emitPartnerNewOrder(assignedPartner.partner_id, newOrder);
+    } else {
+      emitOrderStatusUpdated(newOrder, { event: 'created' });
+    }
     const stats = await getPartnerAvailabilityStats();
     res.status(201).json({
       success: true,
@@ -588,6 +600,7 @@ router.post('/accept', async (req, res) => {
     }
 
     const orderObj = await enrichOrderWithPartner(order.toObject(), req);
+    emitOrderStatusUpdated(orderObj, { event: 'accepted' });
     res.json({ success: true, message: 'Order accepted successfully', order: orderObj });
   } catch (err) {
     console.error('Error accepting order:', err);
@@ -625,6 +638,7 @@ router.post('/price-range/send', async (req, res) => {
     }
 
     const orderObj = await enrichOrderWithPartner(order.toObject(), req);
+    emitOrderStatusUpdated(orderObj, { event: 'price_range_sent' });
     console.log(`💰 Price range "${price_range}" sent for order ${order.order_id} by partner`);
     res.json({ success: true, message: 'Price range sent to customer successfully', order: orderObj });
   } catch (err) {
@@ -695,6 +709,15 @@ router.post('/price-range/respond', async (req, res) => {
       );
       await order.save();
 
+      if (currentPartnerId && (!nextPartner || !partnerIdsMatch(currentPartnerId, nextPartner.partner_id))) {
+        emitPartnerOrderUnassigned(currentPartnerId, { order_id: order.order_id, reason: 'price_range_declined' });
+      }
+      if (nextPartner && nextPartner.partner_id) {
+        emitPartnerNewOrder(nextPartner.partner_id, order);
+      } else {
+        emitOrderStatusUpdated(order, { event: 'reassigned' });
+      }
+
       console.log(`🔄 Customer requested another partner for order ${order.order_id}. Assigned to next closest partner: ${nextPartner ? nextPartner.partner_id : 'None available'}`);
       return res.json({
         success: true,
@@ -723,6 +746,8 @@ router.post('/price-range/respond', async (req, res) => {
       order.cancelled_at = new Date();
       order.price_range_status = 'rejected';
       await order.save();
+
+      emitPartnerOrderCancelled(currentPartnerId, order);
 
       if (currentPartnerId) {
         try {
@@ -787,6 +812,7 @@ router.post('/price-range/respond', async (req, res) => {
     await order.save();
 
     const orderObj = await enrichOrderWithPartner(order.toObject(), req);
+    emitOrderStatusUpdated(orderObj, { event: 'price_range_responded' });
     console.log(`✅ Customer ${actionStr}ed price range for order ${order.order_id}`);
     res.json({ success: true, message: `Price range ${actionStr}ed successfully`, order: orderObj });
   } catch (err) {
@@ -838,6 +864,7 @@ router.post('/checklist/update', async (req, res) => {
     }
 
     const orderObj = await enrichOrderWithPartner(order.toObject(), req);
+    emitOrderStatusUpdated(orderObj, { event: 'checklist_updated' });
     res.json({ success: true, message: 'Checklist updated successfully', items: order.items, order: orderObj });
   } catch (err) {
     console.error('Error updating checklist:', err);
@@ -952,6 +979,13 @@ router.post('/decline', async (req, res) => {
       }
     }
     await order.save();
+
+    emitPartnerOrderUnassigned(pId, { order_id: order.order_id, reason: 'declined' });
+    if (nextPartner && nextPartner.partner_id) {
+      emitPartnerNewOrder(nextPartner.partner_id, order);
+    } else if (order.status === 'cancelled') {
+      emitOrderStatusUpdated(order, { event: 'cancelled' });
+    }
 
     console.log(`🚴 Order ${order_id} declined by ${pId}. Next assignment: ${nextPartner ? nextPartner.partner_id : 'No partners available (order cancelled)'}`);
 
@@ -1073,6 +1107,9 @@ router.post('/update-status', async (req, res) => {
       try {
         // Activate any queued 2nd order for this partner, or set LiveLocation to idle
         const nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
+        if (nextActiveOrder) {
+          emitOrderStatusUpdated(nextActiveOrder, { event: 'queued_activated' });
+        }
         if (!nextActiveOrder) {
           const LiveLocation = require('../models/LiveLocation');
           if (order.partner_id) {
@@ -1112,6 +1149,7 @@ router.post('/update-status', async (req, res) => {
       }
     }
 
+    emitOrderStatusUpdated(order, { event: status || 'status_updated' });
     res.json({ success: true, order });
   } catch (err) {
     console.error('Error updating order status:', err);
@@ -1194,6 +1232,11 @@ router.post('/verify-delivery-otp', async (req, res) => {
 
     // Notify waiting customers ONLY when partner has no queued next order (already fired above, avoid duplicate)
 
+    if (nextActiveOrder) {
+      emitOrderStatusUpdated(nextActiveOrder, { event: 'queued_activated' });
+    }
+    emitOrderStatusUpdated(order, { event: 'delivered' });
+
     res.json({ success: true, message: 'OTP verified successfully! Order delivered.', order });
   } catch (err) {
     console.error('Error verifying delivery OTP:', err);
@@ -1268,6 +1311,7 @@ router.post('/arrived-at-location', async (req, res) => {
     if (!order.arrived_at_customer_at) {
       order.arrived_at_customer_at = new Date();
       await order.save();
+      emitOrderStatusUpdated(order, { event: 'arrived_at_location' });
       console.log(`📍 Delivery partner ${partner_id || order.partner_id} arrived at customer location for order #${order.order_id} at ${order.arrived_at_customer_at}`);
     }
 
@@ -1363,7 +1407,9 @@ router.post('/cancel', async (req, res) => {
       const partnerIdToFree = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
       if (partnerIdToFree) {
         const activatedNext = await activateNextQueuedOrder(partnerIdToFree, existing.order_id);
-        if (!activatedNext) {
+        if (activatedNext) {
+          emitOrderStatusUpdated(activatedNext, { event: 'queued_activated' });
+        } else {
           const LiveLocation = require('../models/LiveLocation');
           await LiveLocation.updateMany(
             { partner_id: partnerIdToFree, is_online: true },
@@ -1408,6 +1454,9 @@ router.post('/cancel', async (req, res) => {
     } catch (notifErr) {
       console.error('Error saving cancel notification in DB:', notifErr.message);
     }
+
+    const partnerTargetToEmit = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
+    emitPartnerOrderCancelled(partnerTargetToEmit, existing);
 
     res.json({
       success: true,
@@ -1522,6 +1571,7 @@ const handlePostOrderMessage = async (req, res) => {
     if (!order.messages) order.messages = [];
     order.messages.push(newMsg);
     await order.save();
+    emitOrderMessage(order.order_id, newMsg, order);
     res.json({ success: true, message: newMsg, messages: order.messages });
   } catch (err) {
     console.error('Error posting order message:', err);

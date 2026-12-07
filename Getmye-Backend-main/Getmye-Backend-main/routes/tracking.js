@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const LiveLocation = require('../models/LiveLocation');
 
+const { emitTrackingUpdate } = require('../services/socketService');
+
 // POST /api/tracking/update - Partner sends live GPS coordinates
 router.post('/update', async (req, res) => {
   try {
@@ -89,6 +91,7 @@ router.post('/update', async (req, res) => {
       } catch (_) {}
     }
 
+    emitTrackingUpdate(loc);
     res.json({ success: true, location: loc });
   } catch (err) {
     console.error('Error updating live location:', err);

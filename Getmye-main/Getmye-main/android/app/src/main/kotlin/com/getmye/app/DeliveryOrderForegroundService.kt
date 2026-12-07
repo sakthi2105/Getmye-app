@@ -69,6 +69,10 @@ class DeliveryOrderForegroundService : Service() {
         var instance: DeliveryOrderForegroundService? = null
         var isAlarmActive = false
         var currentAlarmOrderId: String? = null
+        @Volatile
+        var isAppInForeground = false
+        @Volatile
+        var isFlutterSocketConnected = false
 
         fun startCustomerService(context: Context, baseUrl: String, orderId: String) {
             val intent = Intent(context, DeliveryOrderForegroundService::class.java).apply {
@@ -482,6 +486,8 @@ class DeliveryOrderForegroundService : Service() {
 
     private fun checkPendingOrders() {
         if (!isServiceRunning) return
+        // When Flutter UI is in foreground and Socket.IO is live, skip redundant native HTTP polling.
+        if (isAppInForeground && isFlutterSocketConnected) return
         if (isCustomerMode) {
             checkCustomerOrder()
             return
