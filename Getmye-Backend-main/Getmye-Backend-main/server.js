@@ -3,6 +3,7 @@ if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
 
+const http = require('http');
 const express = require('express');
 const compression = require('compression');
 const cors = require('cors');
@@ -100,7 +101,11 @@ setInterval(async () => {
   }
 }, 1500);
 
-app.listen(PORT, '0.0.0.0', () => {
+const { initSocket } = require('./services/socketService');
+const server = http.createServer(app);
+initSocket(server);
+
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`[Server] Running on port ${PORT}`);
 });
 

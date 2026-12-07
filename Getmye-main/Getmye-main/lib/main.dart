@@ -11,6 +11,7 @@ import 'ppp.dart';
 import 'api_config.dart';
 import 'services/app_notification_service.dart';
 import 'services/alarm_service.dart';
+import 'services/socket_service.dart';
 import 'splash_screen.dart';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
@@ -54,6 +55,7 @@ Future<void> _initServicesAsync() async {
     AppNotificationService.startGlobalChatPolling();
     AppNotificationService.startGlobalPartnerOrderPolling();
     AppNotificationService.startGlobalCustomerOrderPolling();
+    await SocketService.instance.syncFromPrefs();
 
     // 🟢 Start background foreground listening service on startup if partner is logged in & online
     final prefs = await SharedPreferences.getInstance();
@@ -103,6 +105,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final bool foreground = state == AppLifecycleState.resumed;
+    AppNotificationService.isAppInForeground = foreground;
+    if (foreground) {
+      SocketService.instance.syncFromPrefs();
+    }
   }
 
 

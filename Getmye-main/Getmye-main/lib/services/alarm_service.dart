@@ -70,6 +70,13 @@ class AlarmService {
     }
   }
 
+  /// Notify native Android foreground service whether Flutter Socket.IO is connected
+  static Future<void> setSocketConnected(bool connected) async {
+    try {
+      await _channel.invokeMethod('setSocketConnected', {'connected': connected});
+    } catch (_) {}
+  }
+
   /// Request exemption from Android Doze battery optimization so background polling continues with screen off
   static Future<void> requestBatteryOptimizationExemption() async {
     try {

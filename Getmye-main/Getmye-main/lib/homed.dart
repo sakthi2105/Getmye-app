@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'services/alarm_service.dart';
 import 'services/app_notification_service.dart';
+import 'services/socket_service.dart';
 import 'widgets/delivery_bottom_nav_bar.dart';
 import 'widgets/price_range_dialogs.dart';
 import 'theme/app_theme.dart';
@@ -55,6 +56,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
   int pendingOrderCount = 0;
   Timer? _pendingOrdersTimer;
   StreamSubscription<Map<String, dynamic>>? _orderAlertSubscription;
+  StreamSubscription<Map<String, dynamic>>? _socketNewOrderSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<Map<String, dynamic>>? _socketUnassignedSub;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<bool>? _socketConnSub;
   StreamSubscription<ServiceStatus>? _locationServiceStatusSubscription;
   final Set<String> _notifiedCancelledOrderIds = {};
   bool _isFirstOrdersCheckDone = false;
@@ -73,9 +79,43 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
   @override
   void initState() {
     super.initState();
+    AppNotificationService.isPartnerDashboardActive = true;
     _loadPartnerData().then((_) {
       if (mounted) {
+        SocketService.instance.syncFromPrefs();
         _startOrdersPolling();
+      }
+    });
+    _socketNewOrderSub = SocketService.instance.onPartnerNewOrder.listen((_) {
+      if (mounted && isOnline) {
+        _checkPendingOrders();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      if (mounted) {
+        _checkPendingOrders();
+      }
+    });
+    _socketUnassignedSub = SocketService.instance.onPartnerOrderUnassigned.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString();
+      if (oid.isNotEmpty && AlarmService.currentAlarmOrderId == oid) {
+        AlarmService.silenceOrder(oid);
+        AlarmService.stopAlarm();
+      }
+      if (mounted) {
+        _checkPendingOrders();
+      }
+    });
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString();
+      final activeId = activeDeliveryOrder?['order_id']?.toString();
+      if (mounted && isOnline && oid.isNotEmpty && (oid == activeId || activeId == null)) {
+        _checkPendingOrders();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted && isOnline) {
+        _checkPendingOrders();
       }
     });
     _orderAlertSubscription = AppNotificationService.onNewOrderReceived.listen((order) async {
@@ -100,8 +140,14 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
   @override
   void dispose() {
+    AppNotificationService.isPartnerDashboardActive = false;
     _locationServiceStatusSubscription?.cancel();
     _orderAlertSubscription?.cancel();
+    _socketNewOrderSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketUnassignedSub?.cancel();
+    _socketStatusSub?.cancel();
+    _socketConnSub?.cancel();
     _pendingOrdersTimer?.cancel();
     AlarmService.stopAlarm();
     super.dispose();
@@ -329,13 +375,36 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         }
       }
       _pollCount++;
-      if (_pollCount % 4 == 0) {
-        _updateLiveLocationToBackend();
+      final bool socketLive = SocketService.instance.isConnected;
+      if (isOnline) {
+        if (activeDeliveryOrder != null) {
+          // Active delivery in progress: keep 4-second live GPS HTTP tracking for customer map
+          if (_pollCount % 4 == 0) {
+            _updateLiveLocationToBackend();
+          }
+        } else if (socketLive) {
+          // Idle with live Socket.IO: send silent socket heartbeat every 20s (0 HTTP requests)
+          if (_pollCount % 20 == 0) {
+            final pId = SocketService.instance.joinedPartnerId;
+            if (pId != null && pId.isNotEmpty) {
+              SocketService.instance.emitHeartbeat(
+                pId,
+                latitude: _lastKnownPosition?.latitude,
+                longitude: _lastKnownPosition?.longitude,
+              );
+            }
+          }
+        } else if (_pollCount % 12 == 0) {
+          _updateLiveLocationToBackend();
+        }
       }
       if (_pollCount % 25 == 0) {
         _checkMilestoneReset();
       }
-      _checkPendingOrders();
+      // Pure event-driven when Socket.IO is connected; HTTP /pending runs only on socket events, reconnect, or disconnect fallback
+      if (!socketLive && _pollCount % 3 == 0) {
+        _checkPendingOrders();
+      }
     });
   }
 
@@ -2199,9 +2268,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                         } catch (_) {}
 
                         if (!val) {
+                          SocketService.instance.leavePartner(pId);
                           AlarmService.stopAlarm();
                           AlarmService.stopOrderListeningService();
                         } else {
+                          SocketService.instance.joinPartner(pId);
                           AlarmService.startOrderListeningService(
                             baseUrl: ApiConfig.baseUrl,
                             partnerId: pId,

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api_config.dart';
 import 'alarm_service.dart';
+import 'socket_service.dart';
 
 class AppNotificationService {
   static final FlutterLocalNotificationsPlugin _notificationsPlugin =
@@ -23,6 +24,9 @@ class AppNotificationService {
   // Track chat state so notifications don't spam if user is actively looking at the chat sheet
   static bool isChatOpen = false;
   static String? activeChatOrderId;
+  static bool isPartnerDashboardActive = false;
+  static bool isAppInForeground = true;
+  static bool _socketListenersAttached = false;
 
   static Timer? _globalChatPollingTimer;
   static int _lastCustomerNotifPollMs = 0;
@@ -573,10 +577,13 @@ class AppNotificationService {
 
   // 4. Global Background Chat Polling System for Both Models (Customer & Partner)
   static void startGlobalChatPolling() {
+    attachSocketListeners();
     _globalChatPollingTimer?.cancel();
     _globalChatPollingTimer = Timer.periodic(
-      const Duration(milliseconds: 3000),
+      const Duration(seconds: 3),
       (_) async {
+        // Pure event-driven when Socket.IO is connected; HTTP fallback runs only if socket drops
+        if (SocketService.instance.isConnected) return;
         await checkAndNotifyNewMessages();
       },
     );
@@ -726,12 +733,161 @@ class AppNotificationService {
     }
   }
 
+  static void attachSocketListeners() {
+    if (_socketListenersAttached) return;
+    _socketListenersAttached = true;
+
+    SocketService.instance.onConnectionChanged.listen((connected) async {
+      if (connected) {
+        await checkAndNotifyPendingOrders();
+        await checkAndNotifyCustomerOrderStatus();
+        await checkAndNotifyNewMessages();
+      }
+    });
+
+    SocketService.instance.onPartnerNewOrder.listen((payload) async {
+      final rawOrder = payload['order'];
+      if (rawOrder is! Map) return;
+      final order = Map<String, dynamic>.from(rawOrder);
+      await _handlePartnerIncomingOrderEvent(order);
+    });
+
+    SocketService.instance.onPartnerOrderCancelled.listen((payload) async {
+      final orderId = (payload['order_id'] ?? '').toString();
+      final reason = (payload['cancel_reason'] ?? 'Order was cancelled by customer').toString();
+      if (orderId.isEmpty) return;
+      if (AlarmService.isPlaying && AlarmService.currentAlarmOrderId == orderId) {
+        AlarmService.stopAlarm();
+        AlarmService.silenceOrder(orderId);
+        await showOrderCancelledNotification(orderId: orderId, reason: reason);
+      }
+    });
+
+    SocketService.instance.onPartnerOrderUnassigned.listen((payload) {
+      final orderId = (payload['order_id'] ?? '').toString();
+      if (orderId.isEmpty) return;
+      if (AlarmService.isPlaying && AlarmService.currentAlarmOrderId == orderId) {
+        AlarmService.stopAlarm();
+        AlarmService.silenceOrder(orderId);
+      }
+    });
+
+    SocketService.instance.onOrderMessage.listen((payload) async {
+      final orderId = (payload['order_id'] ?? '').toString();
+      final rawMsg = payload['message'];
+      if (orderId.isEmpty || rawMsg is! Map) return;
+      await _handleIncomingSocketChatMessage(orderId, Map<String, dynamic>.from(rawMsg));
+    });
+
+    SocketService.instance.onOrderStatusUpdated.listen((payload) async {
+      await checkAndNotifyCustomerOrderStatus();
+    });
+
+    SocketService.instance.onCustomerPartnerAvailable.listen((payload) async {
+      await checkAndNotifyCustomerOrderStatus();
+    });
+  }
+
+  static Future<void> _handleIncomingSocketChatMessage(
+    String orderId,
+    Map<String, dynamic> msg,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool('is_logged_in') ?? false)) return;
+      final String accountType = prefs.getString('account_type') ?? 'customer';
+      final String? activeOrderId = prefs.getString('active_order_id');
+      if (activeOrderId == null || activeOrderId != orderId) return;
+
+      final sender = msg['sender']?.toString() ?? '';
+      final text = msg['text']?.toString() ?? '';
+      if (text.trim().isEmpty) return;
+
+      final key = getMessageKey(orderId, msg, text.hashCode);
+      final canNotify = await shouldNotifyMessage(key);
+      if (!canNotify) return;
+
+      if (accountType == 'customer' && sender == 'partner') {
+        if (!isChatOpen || activeChatOrderId != orderId) {
+          final pName = prefs.getString('active_order_partner_name') ?? 'Delivery Partner';
+          await showChatMessageNotification(senderName: pName, message: text);
+        }
+      } else if (accountType == 'partner' && sender == 'customer') {
+        if (!isChatOpen || activeChatOrderId != orderId) {
+          final cName = prefs.getString('active_order_customer_name') ?? 'Customer';
+          await showChatMessageNotification(senderName: cName, message: text);
+        }
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _handlePartnerIncomingOrderEvent(Map<String, dynamic> order) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final String accountType = prefs.getString('account_type') ?? 'customer';
+      final pId = (prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '').trim();
+      final bool isOnline = prefs.getBool('d_is_online') ?? true;
+      if (accountType != 'partner' || !isOnline || pId.isEmpty) return;
+
+      final declinedIds = prefs.getStringList('partner_declined_order_ids') ?? [];
+      final partnerActiveId = prefs.getString('partner_active_order_id');
+      if (!_isOrderEligibleForPartnerAlert(order, pId, declinedIds, partnerActiveId)) {
+        return;
+      }
+      _triggerIncomingAlarmAndStream(order);
+    } catch (_) {}
+  }
+
+  static bool _isOrderEligibleForPartnerAlert(
+    Map<String, dynamic> o,
+    String pId,
+    List<String> declinedIds,
+    String? partnerActiveId,
+  ) {
+    final id = o['order_id']?.toString() ?? '';
+    final status = (o['status']?.toString() ?? '').toLowerCase();
+    final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim().toLowerCase();
+    final myPId = pId.trim().toLowerCase();
+    final myDigits = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+    final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+    final bool isAssignedToMe = assignedPartner.isNotEmpty &&
+        (assignedPartner == myPId ||
+            (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits));
+
+    return isAssignedToMe &&
+        !declinedIds.contains(id) &&
+        !AlarmService.isOrderSilenced(id) &&
+        (partnerActiveId == null || partnerActiveId.isEmpty || id != partnerActiveId) &&
+        status == 'pending';
+  }
+
+  static void _triggerIncomingAlarmAndStream(Map<String, dynamic> order) {
+    if (!AlarmService.isPlaying) {
+      final orderId = order['order_id']?.toString() ?? '';
+      final itemName = order['item_name']?.toString() ?? 'Food Order';
+      final custName = order['customer_name']?.toString() ?? 'Customer';
+      final address = order['delivery_address']?.toString() ?? '';
+      final budget = (order['budget'] as num?)?.toDouble() ?? 150.0;
+
+      AlarmService.startAlarm(
+        orderId: orderId,
+        item: itemName,
+        customerName: custName,
+        address: address,
+        budget: budget,
+      );
+    }
+    _newOrderStreamController.add(Map<String, dynamic>.from(order));
+  }
+
   static void startGlobalPartnerOrderPolling() {
+    attachSocketListeners();
     _globalPartnerOrderPollingTimer?.cancel();
-    // ⚡ Fast: 1500ms polling cycle ensures notification reaches partner within 1.5 - 3 seconds!
+    // Pure event-driven when Socket.IO is connected; fallback polls every 3s only when socket drops
     _globalPartnerOrderPollingTimer = Timer.periodic(
-      const Duration(milliseconds: 1500),
+      const Duration(seconds: 3),
       (_) async {
+        if (SocketService.instance.isConnected) return;
         await checkAndNotifyPendingOrders();
       },
     );
@@ -838,59 +994,20 @@ class AppNotificationService {
 
         final unhandledOrders =
             orders.where((o) {
-              final id = o['order_id']?.toString() ?? '';
-              final status = (o['status']?.toString() ?? '').toLowerCase();
-              final assignedPartner =
-                  (o['current_assigned_partner_id'] ?? '')
-                      .toString()
-                      .trim()
-                      .toLowerCase();
-              final myPId = pId.trim().toLowerCase();
-              final myDigits = myPId
-                  .replaceAll(RegExp(r'[^0-9]'), '')
-                  .replaceFirst(RegExp(r'^0+'), '');
-              final assignedDigits = assignedPartner
-                  .replaceAll(RegExp(r'[^0-9]'), '')
-                  .replaceFirst(RegExp(r'^0+'), '');
-              final bool isAssignedToMe =
-                  assignedPartner.isNotEmpty &&
-                  (assignedPartner == myPId ||
-                      (myDigits.isNotEmpty &&
-                          assignedDigits.isNotEmpty &&
-                          myDigits == assignedDigits));
-
-              return isAssignedToMe &&
-                  !declinedIds.contains(id) &&
-                  !AlarmService.isOrderSilenced(id) &&
-                  (partnerActiveId == null ||
-                      partnerActiveId.isEmpty ||
-                      id != partnerActiveId) &&
-                  status == 'pending';
+              if (o is! Map) return false;
+              return _isOrderEligibleForPartnerAlert(
+                Map<String, dynamic>.from(o),
+                pId,
+                declinedIds,
+                partnerActiveId,
+              );
             }).toList();
 
         // 🚨 Trigger loud alarm for unhandled pending orders
         if (unhandledOrders.isNotEmpty && !AlarmService.isPlaying) {
           final firstOrder = unhandledOrders.first;
-          final orderId = firstOrder['order_id']?.toString() ?? '';
-          final itemName = firstOrder['item_name']?.toString() ?? 'Food Order';
-          final custName =
-              firstOrder['customer_name']?.toString() ?? 'Customer';
-          final address = firstOrder['delivery_address']?.toString() ?? '';
-          final budget = (firstOrder['budget'] as num?)?.toDouble() ?? 150.0;
-
-          // 🚨 Alarm sound + Heads-up Notification within 1-2 seconds!
-          AlarmService.startAlarm(
-            orderId: orderId,
-            item: itemName,
-            customerName: custName,
-            address: address,
-            budget: budget,
-          );
-
-          final Map<String, dynamic> safeOrderMap =
-              firstOrder is Map ? Map<String, dynamic>.from(firstOrder) : {};
-          if (safeOrderMap.isNotEmpty) {
-            _newOrderStreamController.add(safeOrderMap);
+          if (firstOrder is Map) {
+            _triggerIncomingAlarmAndStream(Map<String, dynamic>.from(firstOrder));
           }
         }
       }
@@ -906,10 +1023,13 @@ class AppNotificationService {
   static bool _isPollingCustomerOrder = false;
 
   static void startGlobalCustomerOrderPolling() {
+    attachSocketListeners();
     _globalCustomerOrderPollingTimer?.cancel();
     _globalCustomerOrderPollingTimer = Timer.periodic(
-      const Duration(milliseconds: 1000),
+      const Duration(milliseconds: 2500),
       (_) async {
+        // Pure event-driven when Socket.IO is connected; fallback polls only if socket drops
+        if (SocketService.instance.isConnected) return;
         await checkAndNotifyCustomerOrderStatus();
       },
     );
