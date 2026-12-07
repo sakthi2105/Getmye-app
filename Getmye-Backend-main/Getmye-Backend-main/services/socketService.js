@@ -1,0 +1,306 @@
+const { Server } = require('socket.io');
+
+let io = null;
+
+/**
+ * Normalizes a partner ID into a canonical digit/lowercase key
+ * so formats like "dp_0", "DP000", "dp_1", "DP001" share the same room.
+ */
+function normalizePartnerKey(id) {
+  if (id === undefined || id === null) return '';
+  const s = id.toString().trim().toLowerCase();
+  if (!s) return '';
+  const digits = s.replace(/[^0-9]/g, '');
+  if (digits.length > 0) {
+    const stripped = digits.replace(/^0+/, '');
+    return stripped.length > 0 ? stripped : '0';
+  }
+  return s;
+}
+
+function getPartnerRoomNames(partnerId) {
+  if (!partnerId) return [];
+  const raw = partnerId.toString().trim().toLowerCase();
+  if (!raw) return [];
+  const key = normalizePartnerKey(raw);
+  const rooms = new Set([`partner_raw_${raw}`]);
+  if (key) {
+    rooms.add(`partner_key_${key}`);
+  }
+  return Array.from(rooms);
+}
+
+function getOrderRoomName(orderId) {
+  if (!orderId) return '';
+  return `order_${orderId.toString().trim().toUpperCase()}`;
+}
+
+function getCustomerRoomNames(userId, phone) {
+  const rooms = new Set();
+  if (userId && userId.toString().trim()) {
+    rooms.add(`customer_${userId.toString().trim().toLowerCase()}`);
+  }
+  if (phone && phone.toString().trim()) {
+    const p = phone.toString().trim().toLowerCase();
+    rooms.add(`customer_${p}`);
+    rooms.add(`customer_phone_${p}`);
+  }
+  return Array.from(rooms);
+}
+
+function initSocket(httpServer) {
+  io = new Server(httpServer, {
+    cors: {
+      origin: '*',
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+    },
+    transports: ['websocket', 'polling'],
+    pingInterval: 15000,
+    pingTimeout: 20000
+  });
+
+  io.on('connection', (socket) => {
+    const transport = socket.conn?.transport?.name || 'unknown';
+    console.log(`🔌 [Socket.IO] Client connected: ${socket.id} (${transport})`);
+
+    socket.on('join_partner', (payload) => {
+      const pId = typeof payload === 'string' ? payload : payload?.partnerId || payload?.partner_id;
+      const rooms = getPartnerRoomNames(pId);
+      rooms.forEach((r) => socket.join(r));
+      const key = normalizePartnerKey(pId);
+      if (key) socket.join(`partner_track_${key}`);
+      if (rooms.length > 0) {
+        console.log(`🔌 [Socket.IO] Partner joined: ${pId} -> ${rooms.join(', ')}`);
+      }
+    });
+
+    socket.on('leave_partner', (payload) => {
+      const pId = typeof payload === 'string' ? payload : payload?.partnerId || payload?.partner_id;
+      getPartnerRoomNames(pId).forEach((r) => socket.leave(r));
+      const key = normalizePartnerKey(pId);
+      if (key) socket.leave(`partner_track_${key}`);
+    });
+
+    socket.on('join_customer', (payload) => {
+      const userId = typeof payload === 'string' ? payload : payload?.userId || payload?.user_id;
+      const phone = typeof payload === 'object' ? (payload?.phone || payload?.mobile_number) : null;
+      const rooms = getCustomerRoomNames(userId, phone);
+      rooms.forEach((r) => socket.join(r));
+      if (rooms.length > 0) {
+        console.log(`🔌 [Socket.IO] Customer joined: ${rooms.join(', ')}`);
+      }
+    });
+
+    socket.on('join_order', (payload) => {
+      const oId = typeof payload === 'string' ? payload : payload?.orderId || payload?.order_id;
+      const room = getOrderRoomName(oId);
+      if (room) socket.join(room);
+    });
+
+    socket.on('leave_order', (payload) => {
+      const oId = typeof payload === 'string' ? payload : payload?.orderId || payload?.order_id;
+      const room = getOrderRoomName(oId);
+      if (room) socket.leave(room);
+    });
+
+    socket.on('join_tracking_partner', (payload) => {
+      const pId = typeof payload === 'string' ? payload : payload?.partnerId || payload?.partner_id;
+      const key = normalizePartnerKey(pId);
+      if (key) socket.join(`partner_track_${key}`);
+    });
+
+    socket.on('join_admin', () => {
+      socket.join('admin_dashboard');
+    });
+
+    // Lightweight socket heartbeat so online partners remain marked live without HTTP polling
+    socket.on('partner:heartbeat', async (payload) => {
+      try {
+        const pId = typeof payload === 'string' ? payload : payload?.partnerId || payload?.partner_id;
+        if (!pId || !pId.toString().trim()) return;
+        const LiveLocation = require('../models/LiveLocation');
+        const DeliveryPerson = require('../models/DeliveryPerson');
+        const Order = require('../models/Order');
+        const raw = pId.toString().trim();
+        const numPart = raw.replace(/[^0-9]/g, '');
+        const numClean = numPart.replace(/^0+/, '');
+        const pRegex = new RegExp(`^(dp_?0*)?${numClean || numPart}$`, 'i');
+        const partnerDoc = await DeliveryPerson.findOne({
+          $or: [{ DP_id: raw }, { DP_id: pRegex }, { mobile_number: raw }]
+        }).select('DP_id dp_status').lean();
+        if (!partnerDoc || !/^online$/i.test(partnerDoc.dp_status || '')) return;
+
+        const canonicalId = partnerDoc.DP_id;
+        const existingLoc = await LiveLocation.findOne({
+          $or: [{ partner_id: canonicalId }, { partner_id: raw }, { partner_id: pRegex }]
+        }).select('partner_id is_online last_updated').lean();
+
+        const prevUpdatedAt = existingLoc && existingLoc.last_updated ? new Date(existingLoc.last_updated).getTime() : 0;
+        const wasHeartbeatExpired = !existingLoc || existingLoc.is_online !== true || (Date.now() - prevUpdatedAt) > 45 * 1000;
+
+        const setFields = { is_online: true, last_updated: new Date() };
+        if (typeof payload === 'object' && payload?.latitude != null && payload?.longitude != null) {
+          setFields.latitude = Number(payload.latitude);
+          setFields.longitude = Number(payload.longitude);
+        }
+
+        await LiveLocation.findOneAndUpdate(
+          { partner_id: existingLoc ? existingLoc.partner_id : canonicalId },
+          { $set: setFields },
+          { upsert: true }
+        );
+
+        if (wasHeartbeatExpired) {
+          const activeCount = await Order.countDocuments({
+            partner_id: { $in: [canonicalId, raw, pRegex] },
+            status: { $in: ['bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
+          });
+          if (activeCount === 0) {
+            const { notifyWaitingCustomersThatPartnerIsAvailable } = require('./orderDispatchService');
+            notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: canonicalId }).catch(() => {});
+          }
+        }
+      } catch (_) {}
+    });
+  });
+
+  console.log('🔌 [Socket.IO] Real-time server initialized');
+  return io;
+}
+
+function getIO() {
+  return io;
+}
+
+function toPlain(doc) {
+  if (!doc) return null;
+  return typeof doc.toObject === 'function' ? doc.toObject() : doc;
+}
+
+function emitPartnerNewOrder(partnerId, orderDoc) {
+  if (!io || !partnerId || !orderDoc) return;
+  const order = toPlain(orderDoc);
+  const rooms = getPartnerRoomNames(partnerId);
+  if (rooms.length > 0) {
+    let target = io;
+    rooms.forEach((r) => {
+      target = target.to(r);
+    });
+    target.emit('partner:new_order', { order, partner_id: partnerId });
+  }
+  emitOrderStatusUpdated(order, { event: 'assigned' });
+}
+
+function emitPartnerOrderUnassigned(partnerId, payload = {}) {
+  if (!io || !partnerId) return;
+  const rooms = getPartnerRoomNames(partnerId);
+  if (rooms.length > 0) {
+    let target = io;
+    rooms.forEach((r) => {
+      target = target.to(r);
+    });
+    target.emit('partner:order_unassigned', payload);
+  }
+}
+
+function emitPartnerOrderCancelled(partnerId, orderDoc) {
+  if (!io || !orderDoc) return;
+  const order = toPlain(orderDoc);
+  if (partnerId) {
+    const rooms = getPartnerRoomNames(partnerId);
+    if (rooms.length > 0) {
+      let target = io;
+      rooms.forEach((r) => {
+        target = target.to(r);
+      });
+      target.emit('partner:order_cancelled', {
+        order_id: order.order_id,
+        cancel_reason: order.cancel_reason || 'Order was cancelled',
+        cancelled_by: order.cancelled_by || 'customer',
+        order
+      });
+    }
+  }
+  emitOrderStatusUpdated(order, { event: 'cancelled' });
+}
+
+function emitOrderStatusUpdated(orderDoc, extra = {}) {
+  if (!io || !orderDoc) return;
+  const order = toPlain(orderDoc);
+  const payload = { order_id: order.order_id, status: order.status, order, ...extra };
+
+  const targets = new Set();
+  const orderRoom = getOrderRoomName(order.order_id);
+  if (orderRoom) targets.add(orderRoom);
+
+  getCustomerRoomNames(order.user_id, order.customer_phone).forEach((r) => targets.add(r));
+  getPartnerRoomNames(order.partner_id).forEach((r) => targets.add(r));
+  getPartnerRoomNames(order.current_assigned_partner_id).forEach((r) => targets.add(r));
+  targets.add('admin_dashboard');
+
+  let emitter = io;
+  targets.forEach((r) => {
+    emitter = emitter.to(r);
+  });
+  emitter.emit('order:status_updated', payload);
+}
+
+function emitOrderMessage(orderId, message, orderDoc = null) {
+  if (!io || !orderId || !message) return;
+  const targets = new Set();
+  const orderRoom = getOrderRoomName(orderId);
+  if (orderRoom) targets.add(orderRoom);
+  if (orderDoc) {
+    const order = toPlain(orderDoc);
+    getCustomerRoomNames(order.user_id, order.customer_phone).forEach((r) => targets.add(r));
+    getPartnerRoomNames(order.partner_id).forEach((r) => targets.add(r));
+  }
+  let emitter = io;
+  targets.forEach((r) => {
+    emitter = emitter.to(r);
+  });
+  emitter.emit('order:message', { order_id: orderId, message });
+}
+
+function emitTrackingUpdate(locationDoc) {
+  if (!io || !locationDoc) return;
+  const loc = toPlain(locationDoc);
+  const targets = new Set();
+  if (loc.order_id) {
+    const orderRoom = getOrderRoomName(loc.order_id);
+    if (orderRoom) targets.add(orderRoom);
+  }
+  const key = normalizePartnerKey(loc.partner_id);
+  if (key) targets.add(`partner_track_${key}`);
+  if (targets.size === 0) return;
+
+  let emitter = io;
+  targets.forEach((r) => {
+    emitter = emitter.to(r);
+  });
+  emitter.emit('tracking:location_updated', { location: loc });
+}
+
+function emitCustomerPartnerAvailable(recipientId, payload = {}) {
+  if (!io || !recipientId) return;
+  const rooms = getCustomerRoomNames(recipientId, recipientId);
+  if (rooms.length === 0) return;
+  let emitter = io;
+  rooms.forEach((r) => {
+    emitter = emitter.to(r);
+  });
+  emitter.emit('customer:partner_available', payload);
+}
+
+module.exports = {
+  initSocket,
+  getIO,
+  normalizePartnerKey,
+  emitPartnerNewOrder,
+  emitPartnerOrderUnassigned,
+  emitPartnerOrderCancelled,
+  emitOrderStatusUpdated,
+  emitOrderMessage,
+  emitTrackingUpdate,
+  emitCustomerPartnerAvailable
+};

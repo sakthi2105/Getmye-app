@@ -5,6 +5,7 @@ const Payment = require('../models/Payment');
 const Bill = require('../models/Bill');
 const Order = require('../models/Order');
 const { getNextSequence } = require('../models/Counter');
+const { emitOrderStatusUpdated } = require('../services/socketService');
 const { decrementOfferStockForCompletedOrder } = require('../services/offerService');
 
 // Cashfree Gateway Environment Credentials from .env
@@ -147,6 +148,9 @@ router.post('/verify-cod', async (req, res) => {
       console.error('Error decrementing offer stock in verify-cod:', stockErr.message);
     }
 
+    if (updatedOrder) {
+      emitOrderStatusUpdated(updatedOrder, { event: 'delivered' });
+    }
     res.json({ success: true, message: 'COD verified successfully!', payment });
   } catch (err) {
     console.error('Error verifying COD OTP:', err);
@@ -216,6 +220,9 @@ async function markOrderAsPaid(order_id, transaction_reference, amount, paymentM
     console.error('Error saving payment notification in DB:', notifErr.message);
   }
 
+  if (order) {
+    emitOrderStatusUpdated(order, { event: 'paid' });
+  }
   return { order, payment, deliveryOtp };
 }
 

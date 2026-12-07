@@ -455,6 +455,13 @@ async function assignNextClosestPartner(orderDoc, originLat, originLng) {
 
 let isReassigningExpired = false;
 
+const {
+  emitPartnerNewOrder,
+  emitPartnerOrderUnassigned,
+  emitOrderStatusUpdated,
+  emitCustomerPartnerAvailable
+} = require('./socketService');
+
 /**
  * Check all pending orders and automatically reassign any order where the
  * currently assigned partner failed to accept within their timeout window.
@@ -562,6 +569,18 @@ async function checkAndReassignExpiredOrders() {
         }
         await order.save();
         reassignedCount++;
+
+        if (timedOutPartnerId && (!nextPartner || !partnerIdsMatch(timedOutPartnerId, nextPartner.partner_id))) {
+          emitPartnerOrderUnassigned(timedOutPartnerId, {
+            order_id: order.order_id,
+            reason: order.status === 'cancelled' ? 'cancelled' : 'timeout'
+          });
+        }
+        if (nextPartner) {
+          emitPartnerNewOrder(nextPartner.partner_id, order);
+        } else if (order.status === 'cancelled') {
+          emitOrderStatusUpdated(order, { event: 'cancelled' });
+        }
       } catch (orderSaveErr) {
         console.warn(`Safe handling for order ${order.order_id}:`, orderSaveErr.message);
       }
@@ -761,6 +780,13 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
         customer.notified = true;
         await customer.save();
         notifiedCount++;
+        emitCustomerPartnerAvailable(targetRecipient, {
+          notification_id: notifId,
+          title: '🛵 Delivery Partner Available Now!',
+          message: notifMessage,
+          order_id: customer.order_id || '',
+          order_snapshot: orderSnapshot
+        });
         console.log(`🔔 [Partner Available] Notified waiting customer ${targetRecipient} (available partners: ${stats.available_count})`);
       } catch (err) {
         console.error(`Error notifying waiting customer ${customer.user_id}:`, err.message);
