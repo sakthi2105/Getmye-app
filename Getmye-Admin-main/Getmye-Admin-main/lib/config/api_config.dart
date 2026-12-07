@@ -93,6 +93,14 @@ class AdminApiConfig {
   static Uri bannerSlidingDelete(String id) => Uri.parse('$_baseUrl/api/banner/sliding/$id');
   static Uri bannerSlidingToggle(String id) => Uri.parse('$_baseUrl/api/banner/sliding/toggle/$id');
 
+  // Waiting Page Banners Endpoints (Customer Delivery Partner Waiting Screen)
+  static Uri get bannerWaitingActive => Uri.parse('$_baseUrl/api/banner/waiting/active');
+  static Uri get bannerWaitingAll => Uri.parse('$_baseUrl/api/banner/waiting/all');
+  static Uri get bannerWaitingUpload => Uri.parse('$_baseUrl/api/banner/waiting/upload');
+  static Uri bannerWaitingUpdate(String id) => Uri.parse('$_baseUrl/api/banner/waiting/$id');
+  static Uri bannerWaitingDelete(String id) => Uri.parse('$_baseUrl/api/banner/waiting/$id');
+  static Uri bannerWaitingToggle(String id) => Uri.parse('$_baseUrl/api/banner/waiting/toggle/$id');
+
   // Quick Cravings Endpoints (Homepage Food Suggestions)
   static Uri get quickCravingsActive => Uri.parse('$_baseUrl/api/quick-cravings/active');
   static Uri get quickCravingsAll => Uri.parse('$_baseUrl/api/quick-cravings/all');

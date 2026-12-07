@@ -8,8 +8,13 @@ import '../widgets/env_switcher_button.dart';
 
 class DashboardOverviewPage extends StatefulWidget {
   final Function(int) onNavigateToTab;
+  final Function(String)? onOpenOrdersWithTimeframe;
 
-  const DashboardOverviewPage({required this.onNavigateToTab, super.key});
+  const DashboardOverviewPage({
+    required this.onNavigateToTab,
+    this.onOpenOrdersWithTimeframe,
+    super.key,
+  });
 
   @override
   State<DashboardOverviewPage> createState() => _DashboardOverviewPageState();
@@ -1057,6 +1062,7 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
                   accentColor: AdminColors.primary,
                   tintColor: AdminColors.primaryLight,
                   icon: Icons.today_rounded,
+                  onTap: () => (widget.onOpenOrdersWithTimeframe ?? (_) => widget.onNavigateToTab(4))('today'),
                 ),
                 _buildPeriodStatTile(
                   width: cardWidth,
@@ -1070,6 +1076,7 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
                   accentColor: const Color(0xFF2563EB),
                   tintColor: const Color(0xFFEFF6FF),
                   icon: Icons.date_range_rounded,
+                  onTap: () => (widget.onOpenOrdersWithTimeframe ?? (_) => widget.onNavigateToTab(4))('week'),
                 ),
                 _buildPeriodStatTile(
                   width: cardWidth,
@@ -1083,6 +1090,7 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
                   accentColor: const Color(0xFF7C3AED),
                   tintColor: const Color(0xFFF5F3FF),
                   icon: Icons.calendar_month_rounded,
+                  onTap: () => (widget.onOpenOrdersWithTimeframe ?? (_) => widget.onNavigateToTab(4))('month'),
                 ),
                 _buildPeriodStatTile(
                   width: cardWidth,
@@ -1096,6 +1104,7 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
                   accentColor: const Color(0xFF0F766E),
                   tintColor: const Color(0xFFF0FDFA),
                   icon: Icons.insights_rounded,
+                  onTap: () => (widget.onOpenOrdersWithTimeframe ?? (_) => widget.onNavigateToTab(4))('total'),
                 ),
               ],
             );
@@ -1124,41 +1133,49 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
     required Color accentColor,
     required Color tintColor,
     required IconData icon,
+    VoidCallback? onTap,
   }) {
     final regularOrders = (orders - offerOrders) < 0 ? 0 : (orders - offerOrders);
     final revStr = revenue == revenue.roundToDouble() ? revenue.toInt().toString() : revenue.toStringAsFixed(0);
 
-    return Container(
-      width: width.clamp(160.0, 460.0),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AdminColors.border),
-        boxShadow: const [
-          BoxShadow(color: Color(0x05000000), blurRadius: 8, offset: Offset(0, 3)),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(color: tintColor, borderRadius: BorderRadius.circular(8)),
-                child: Icon(icon, size: 16, color: accentColor),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+        child: Container(
+          width: width.clamp(160.0, 460.0),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AdminColors.border),
+            boxShadow: const [
+              BoxShadow(color: Color(0x05000000), blurRadius: 8, offset: Offset(0, 3)),
             ],
           ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(color: tintColor, borderRadius: BorderRadius.circular(8)),
+                    child: Icon(icon, size: 16, color: accentColor),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (onTap != null)
+                    Icon(Icons.chevron_right_rounded, size: 16, color: accentColor.withValues(alpha: 0.75)),
+                ],
+              ),
           const SizedBox(height: 12),
           Text(
             '₹$revStr',
@@ -1186,6 +1203,8 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
           ),
         ],
       ),
+    ),
+    ),
     );
   }
 

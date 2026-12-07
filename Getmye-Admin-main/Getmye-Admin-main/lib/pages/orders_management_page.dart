@@ -7,7 +7,8 @@ import '../theme/admin_theme.dart';
 import '../widgets/env_switcher_button.dart';
 
 class OrdersManagementPage extends StatefulWidget {
-  const OrdersManagementPage({super.key});
+  final ValueNotifier<Map<String, dynamic>>? timeframeSignal;
+  const OrdersManagementPage({this.timeframeSignal, super.key});
 
   @override
   State<OrdersManagementPage> createState() => _OrdersManagementPageState();
@@ -17,7 +18,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   List<dynamic> orders = [];
   Map<String, dynamic>? overviewStats;
   bool isLoading = true;
-  String selectedSide = 'today'; // 'today' (Side 1) or 'total' (Side 2)
+  String selectedSide = 'today'; // 'today', 'week', 'month', 'total'
   String selectedFilter = 'all';
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
@@ -27,16 +28,34 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   int get todayRemainingCount => overviewStats?['today_remaining_orders'] ?? 0;
   int get todayDeliveredCount => overviewStats?['today_delivered_orders'] ?? 0;
   int get todayCancelledCount => overviewStats?['today_cancelled_orders'] ?? 0;
+  int get weeklyOrdersCount => overviewStats?['weekly_orders'] ?? 0;
+  int get monthlyOrdersCount => overviewStats?['monthly_orders'] ?? 0;
   int get totalOrdersAllTimeCount => overviewStats?['total_orders_all_time'] ?? 0;
 
   @override
   void initState() {
     super.initState();
+    final initialTf = widget.timeframeSignal?.value['timeframe']?.toString();
+    if (initialTf != null && initialTf.isNotEmpty) {
+      selectedSide = initialTf;
+    }
+    widget.timeframeSignal?.addListener(_onTimeframeSignal);
+    fetchOrders();
+  }
+
+  void _onTimeframeSignal() {
+    final tf = widget.timeframeSignal?.value['timeframe']?.toString();
+    if (tf == null || tf.isEmpty || !mounted) return;
+    setState(() {
+      selectedSide = tf;
+      selectedFilter = 'all';
+    });
     fetchOrders();
   }
 
   @override
   void dispose() {
+    widget.timeframeSignal?.removeListener(_onTimeframeSignal);
     _searchController.dispose();
     super.dispose();
   }
@@ -44,7 +63,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   Future<void> fetchOrders() async {
     setState(() => isLoading = true);
     try {
-      final timeframe = selectedSide == 'today' ? 'today' : null;
+      final timeframe = selectedSide == 'total' ? null : selectedSide;
       final results = await Future.wait([
         http.get(AdminApiConfig.ordersAll(status: selectedFilter, timeframe: timeframe)),
         http.get(AdminApiConfig.ordersOverview),
@@ -152,7 +171,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 1. Two-Sided Tab Switcher (Today's Orders vs Total Orders)
+                  // 1. Period Tab Switcher (Today | This Week | This Month | All-Time)
                   Container(
                     decoration: BoxDecoration(
                       color: const Color(0xFFF1F5F9),
@@ -160,148 +179,47 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                       border: Border.all(color: AdminColors.border),
                     ),
                     padding: const EdgeInsets.all(4),
-                    child: Row(
-                      children: [
-                        // Side 1: Today's Orders
-                        Expanded(
-                          child: InkWell(
-                            onTap: () {
-                              if (selectedSide != 'today') {
-                                setState(() {
-                                  selectedSide = 'today';
-                                  selectedFilter = 'all';
-                                });
-                                fetchOrders();
-                              }
-                            },
-                            borderRadius: BorderRadius.circular(12),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
-                              decoration: BoxDecoration(
-                                color: selectedSide == 'today' ? Colors.white : Colors.transparent,
-                                borderRadius: BorderRadius.circular(12),
-                                boxShadow: selectedSide == 'today'
-                                    ? [const BoxShadow(color: Color(0x0A000000), blurRadius: 6, offset: Offset(0, 2))]
-                                    : null,
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.today_rounded,
-                                    size: 18,
-                                    color: selectedSide == 'today' ? AdminColors.primaryDark : AdminColors.textSecondary,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    "Today's Orders",
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: selectedSide == 'today' ? AdminColors.primaryDark : AdminColors.textSecondary,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: selectedSide == 'today' ? AdminColors.primaryLight : const Color(0xFFE2E8F0),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      '$todayOrdersCount',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w800,
-                                        color: selectedSide == 'today' ? AdminColors.primaryDark : AdminColors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                  if (todayRemainingCount > 0) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFFEF3C7),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Text(
-                                        '$todayRemainingCount left',
-                                        style: const TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w800,
-                                          color: Color(0xFFB45309),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildTimeframeTab(
+                            id: 'today',
+                            label: 'Today',
+                            count: todayOrdersCount,
+                            icon: Icons.today_rounded,
+                            activeColor: AdminColors.primaryDark,
+                            badgeBg: AdminColors.primaryLight,
                           ),
-                        ),
-
-                        // Side 2: Total Orders (All-Time)
-                        Expanded(
-                          child: InkWell(
-                            onTap: () {
-                              if (selectedSide != 'total') {
-                                setState(() {
-                                  selectedSide = 'total';
-                                  selectedFilter = 'all';
-                                });
-                                fetchOrders();
-                              }
-                            },
-                            borderRadius: BorderRadius.circular(12),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
-                              decoration: BoxDecoration(
-                                color: selectedSide == 'total' ? Colors.white : Colors.transparent,
-                                borderRadius: BorderRadius.circular(12),
-                                boxShadow: selectedSide == 'total'
-                                    ? [const BoxShadow(color: Color(0x0A000000), blurRadius: 6, offset: Offset(0, 2))]
-                                    : null,
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.inventory_2_rounded,
-                                    size: 18,
-                                    color: selectedSide == 'total' ? const Color(0xFF6D28D9) : AdminColors.textSecondary,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Total Orders (All-Time)',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: selectedSide == 'total' ? const Color(0xFF6D28D9) : AdminColors.textSecondary,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: selectedSide == 'total' ? const Color(0xFFF5F3FF) : const Color(0xFFE2E8F0),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      '$totalOrdersAllTimeCount',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w800,
-                                        color: selectedSide == 'total' ? const Color(0xFF6D28D9) : AdminColors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
+                          const SizedBox(width: 4),
+                          _buildTimeframeTab(
+                            id: 'week',
+                            label: 'This Week',
+                            count: weeklyOrdersCount,
+                            icon: Icons.date_range_rounded,
+                            activeColor: const Color(0xFF2563EB),
+                            badgeBg: const Color(0xFFEFF6FF),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          _buildTimeframeTab(
+                            id: 'month',
+                            label: 'This Month',
+                            count: monthlyOrdersCount,
+                            icon: Icons.calendar_month_rounded,
+                            activeColor: const Color(0xFF7C3AED),
+                            badgeBg: const Color(0xFFF5F3FF),
+                          ),
+                          const SizedBox(width: 4),
+                          _buildTimeframeTab(
+                            id: 'total',
+                            label: 'All-Time',
+                            count: totalOrdersAllTimeCount,
+                            icon: Icons.inventory_2_rounded,
+                            activeColor: const Color(0xFF0F766E),
+                            badgeBg: const Color(0xFFF0FDFA),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -466,7 +384,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                               _buildFilterChip('cancelled', '❌ Cancelled ($todayCancelledCount)'),
                             ]
                           : [
-                              _buildFilterChip('all', 'All Orders ($totalOrdersAllTimeCount)'),
+                              _buildFilterChip(
+                                'all',
+                                'All Orders (${selectedSide == 'week' ? weeklyOrdersCount : selectedSide == 'month' ? monthlyOrdersCount : totalOrdersAllTimeCount})',
+                              ),
                               const SizedBox(width: 8),
                               _buildFilterChip('pending', 'Pending Dispatch'),
                               const SizedBox(width: 8),
@@ -487,7 +408,11 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                       Text(
                         selectedSide == 'today'
                             ? "Today's Orders List (${filteredOrders.length})"
-                            : 'All-Time Orders Archive (${filteredOrders.length})',
+                            : selectedSide == 'week'
+                                ? "This Week's Orders (${filteredOrders.length})"
+                                : selectedSide == 'month'
+                                    ? "This Month's Orders (${filteredOrders.length})"
+                                    : 'All-Time Orders Archive (${filteredOrders.length})',
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
@@ -1095,6 +1020,74 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildTimeframeTab({
+    required String id,
+    required String label,
+    required int count,
+    required IconData icon,
+    required Color activeColor,
+    required Color badgeBg,
+  }) {
+    final isSelected = selectedSide == id;
+    return InkWell(
+      onTap: () {
+        if (selectedSide != id) {
+          setState(() {
+            selectedSide = id;
+            selectedFilter = 'all';
+          });
+          fetchOrders();
+        }
+      },
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: isSelected
+              ? [const BoxShadow(color: Color(0x0A000000), blurRadius: 6, offset: Offset(0, 2))]
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: isSelected ? activeColor : AdminColors.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: isSelected ? activeColor : AdminColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: isSelected ? badgeBg : const Color(0xFFE2E8F0),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '$count',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: isSelected ? activeColor : AdminColors.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

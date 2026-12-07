@@ -1560,10 +1560,24 @@ router.get('/admin/all', async (req, res) => {
     const { status, limit = 200, timeframe } = req.query;
     const filter = {};
 
-    if (timeframe === 'today') {
-      const startOfToday = new Date();
-      startOfToday.setHours(0, 0, 0, 0);
-      filter.created_at = { $gte: startOfToday };
+    if (timeframe === 'today' || timeframe === 'week' || timeframe === 'month') {
+      const now = new Date();
+      const istOffsetMs = 5.5 * 60 * 60 * 1000;
+      const nowIst = new Date(now.getTime() + istOffsetMs);
+      const istYear = nowIst.getUTCFullYear();
+      const istMonth = nowIst.getUTCMonth();
+      const istDate = nowIst.getUTCDate();
+      const istDayOfWeek = nowIst.getUTCDay();
+      const istMidnightUtc = (y, m, d) => new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - istOffsetMs);
+
+      if (timeframe === 'today') {
+        filter.created_at = { $gte: istMidnightUtc(istYear, istMonth, istDate) };
+      } else if (timeframe === 'week') {
+        const daysSinceMonday = (istDayOfWeek + 6) % 7;
+        filter.created_at = { $gte: istMidnightUtc(istYear, istMonth, istDate - daysSinceMonday) };
+      } else if (timeframe === 'month') {
+        filter.created_at = { $gte: istMidnightUtc(istYear, istMonth, 1) };
+      }
     }
 
     if (status && status !== 'all') {

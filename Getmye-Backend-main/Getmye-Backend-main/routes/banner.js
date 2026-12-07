@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const OfferBanner = require('../models/OfferBanner');
 const SlidingBanner = require('../models/SlidingBanner');
+const WaitingBanner = require('../models/WaitingBanner');
 const { getNextSequence } = require('../models/Counter');
 const { convertToWebp } = require('../utils/imageConverter');
 const {
@@ -471,6 +472,222 @@ router.post('/sliding/toggle/:id', async (req, res) => {
     res.json({ success: true, message: `Banner is now ${banner.is_active ? 'active' : 'inactive'}`, banner });
   } catch (err) {
     console.error('Error toggling sliding banner:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// ⏳ WAITING PAGE BANNERS (DELIVERY PARTNER WAITING SCREEN CAROUSEL)
+// =========================================================================
+
+const waitingImageCache = new Map();
+
+// GET /api/banner/waiting/image/:id - Serve decoded binary image for a waiting banner
+router.get('/waiting/image/:id', async (req, res) => {
+  try {
+    const cleanId = String(req.params.id || '').trim();
+    if (!cleanId) return res.status(400).send('Invalid banner id');
+
+    const cached = waitingImageCache.get(cleanId);
+    if (cached) {
+      res.set('Content-Type', cached.mime);
+      res.set('Cache-Control', 'public, max-age=86400');
+      return res.send(cached.buffer);
+    }
+
+    const filter = buildIdFilter(cleanId);
+    const banner = await WaitingBanner.findOne(filter).select('banner_id image_base64').lean();
+    if (!banner || !banner.image_base64) {
+      return res.status(404).send('Image not found');
+    }
+
+    const raw = banner.image_base64.trim();
+    let mime = 'image/webp';
+    let b64 = raw;
+    if (raw.startsWith('data:')) {
+      const commaIdx = raw.indexOf(',');
+      if (commaIdx !== -1) {
+        const header = raw.slice(5, commaIdx);
+        const semiIdx = header.indexOf(';');
+        if (semiIdx !== -1) mime = header.slice(0, semiIdx) || mime;
+        b64 = raw.slice(commaIdx + 1);
+      }
+    }
+
+    const buffer = Buffer.from(b64, 'base64');
+    waitingImageCache.set(cleanId, { mime, buffer });
+    if (banner.banner_id) waitingImageCache.set(banner.banner_id, { mime, buffer });
+
+    res.set('Content-Type', mime);
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Error serving waiting banner image:', err);
+    return res.status(500).send('Failed to load image');
+  }
+});
+
+// GET /api/banner/waiting/active - Retrieve all active waiting banners for Customer Waiting Screen
+router.get('/waiting/active', async (req, res) => {
+  try {
+    const banners = await WaitingBanner.find({ is_active: true })
+      .select('-image_base64')
+      .sort({ order_index: 1, updated_at: -1 })
+      .lean();
+
+    const baseOrigin = `${req.protocol}://${req.get('host')}`;
+    const formatted = (banners || []).map((b) => {
+      if (!b.image_url && b.banner_id) {
+        const ver = b.updated_at ? new Date(b.updated_at).getTime() : 1;
+        return {
+          ...b,
+          image_url: `${baseOrigin}/api/banner/waiting/image/${encodeURIComponent(b.banner_id)}?v=${ver}`
+        };
+      }
+      return b;
+    });
+    return res.json({ success: true, count: formatted.length, banners: formatted });
+  } catch (err) {
+    console.error('Error fetching active waiting banners:', err);
+    res.status(500).json({ error: 'Failed to fetch waiting banners', banners: [] });
+  }
+});
+
+// GET /api/banner/waiting/all - Retrieve all waiting banners for Admin list
+router.get('/waiting/all', async (req, res) => {
+  try {
+    const banners = await WaitingBanner.find()
+      .sort({ order_index: 1, updated_at: -1 })
+      .lean();
+    res.json({ success: true, count: banners.length, banners });
+  } catch (err) {
+    console.error('Error fetching all waiting banners:', err);
+    res.status(500).json({ error: 'Failed to fetch waiting banners' });
+  }
+});
+
+// POST /api/banner/waiting/upload - Admin uploads a new waiting banner
+router.post('/waiting/upload', async (req, res) => {
+  try {
+    const {
+      name,
+      badge,
+      rating,
+      location,
+      specialty,
+      prep_time,
+      image_base64,
+      image_url,
+      fallback_asset,
+      order_index,
+      is_active
+    } = req.body;
+
+    const bannerId = await getNextSequence('waiting_banner_id', 'WTG-', 3);
+    const converted = await convertToWebp({ image_base64, image_url });
+
+    const newBanner = new WaitingBanner({
+      banner_id: bannerId,
+      name: name || 'Partner Kitchen',
+      badge: badge || 'ICONIC SPOT',
+      rating: rating || '4.9',
+      location: location || 'Kumbakonam',
+      specialty: specialty || 'Freshly Prepared',
+      prep_time: prep_time || '10-15m',
+      image_base64: converted.image_base64,
+      image_url: converted.image_url,
+      fallback_asset: fallback_asset || 'assets/banner_biryani_crushing.jpg',
+      order_index: order_index != null ? Number(order_index) : 0,
+      is_active: is_active !== false
+    });
+
+    await newBanner.save();
+    waitingImageCache.delete(bannerId);
+    res.status(201).json({
+      success: true,
+      message: 'Waiting banner created successfully!',
+      banner: newBanner
+    });
+  } catch (err) {
+    console.error('Error uploading waiting banner:', err);
+    res.status(500).json({ error: 'Failed to save waiting banner', details: err.message });
+  }
+});
+
+// PUT /api/banner/waiting/:id - Admin updates an existing waiting banner
+router.put('/waiting/:id', async (req, res) => {
+  try {
+    const filter = buildIdFilter(req.params.id);
+    const updates = { ...req.body };
+    delete updates._id;
+    delete updates.banner_id;
+
+    if (updates.order_index != null) updates.order_index = Number(updates.order_index);
+
+    if (updates.image_base64 !== undefined || updates.image_url !== undefined) {
+      const converted = await convertToWebp({
+        image_base64: updates.image_base64,
+        image_url: updates.image_url
+      });
+      updates.image_base64 = converted.image_base64;
+      updates.image_url = converted.image_url;
+    }
+
+    const updated = await WaitingBanner.findOneAndUpdate(
+      filter,
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Waiting banner not found' });
+    }
+
+    waitingImageCache.clear();
+    res.json({ success: true, message: 'Waiting banner updated', banner: updated });
+  } catch (err) {
+    console.error('Error updating waiting banner:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/banner/waiting/:id - Admin deletes a waiting banner
+router.delete('/waiting/:id', async (req, res) => {
+  try {
+    const cleanId = String(req.params.id || '').trim();
+    const filter = buildIdFilter(cleanId);
+    const deleted = await WaitingBanner.findOneAndDelete(filter);
+
+    waitingImageCache.clear();
+    res.json({
+      success: true,
+      message: 'Waiting banner deleted successfully',
+      banner: deleted || { banner_id: cleanId }
+    });
+  } catch (err) {
+    console.error('Error deleting waiting banner:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/banner/waiting/toggle/:id - Toggle active status of a waiting banner
+router.post('/waiting/toggle/:id', async (req, res) => {
+  try {
+    const cleanId = String(req.params.id || '').trim();
+    const filter = buildIdFilter(cleanId);
+    const banner = await WaitingBanner.findOne(filter);
+
+    if (!banner) {
+      return res.status(404).json({ error: 'Waiting banner not found' });
+    }
+
+    banner.is_active = !banner.is_active;
+    await banner.save();
+
+    waitingImageCache.clear();
+    res.json({ success: true, message: `Banner is now ${banner.is_active ? 'active' : 'inactive'}`, banner });
+  } catch (err) {
+    console.error('Error toggling waiting banner:', err);
     res.status(500).json({ error: err.message });
   }
 });

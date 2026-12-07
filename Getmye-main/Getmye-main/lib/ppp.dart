@@ -10054,6 +10054,8 @@ class _BikeRoadSearchingAnimationState
   late AnimationController _radarController;
   Timer? _spotlightTimer;
   int _spotlightIndex = 0;
+  List<Map<String, dynamic>> _waitingBanners =
+      List<Map<String, dynamic>>.from(_HomePageState._kPartnerHotels);
 
   @override
   void initState() {
@@ -10063,17 +10065,165 @@ class _BikeRoadSearchingAnimationState
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     )..repeat();
+    _loadCachedWaitingBanners();
+    _loadActiveWaitingBanners();
     _spotlightTimer = Timer.periodic(const Duration(milliseconds: 3200), (_) {
       if (!mounted) return;
-      if (_HomePageState._kPartnerHotels.isEmpty) return;
-      final next =
-          (_spotlightIndex + 1) % _HomePageState._kPartnerHotels.length;
-      _spotlightController.animateToPage(
-        next,
-        duration: const Duration(milliseconds: 400),
-        curve: Curves.easeInOut,
-      );
+      if (_waitingBanners.length <= 1) return;
+      final next = (_spotlightIndex + 1) % _waitingBanners.length;
+      if (_spotlightController.hasClients) {
+        _spotlightController.animateToPage(
+          next,
+          duration: const Duration(milliseconds: 400),
+          curve: Curves.easeInOut,
+        );
+      }
     });
+  }
+
+  Future<void> _loadCachedWaitingBanners() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('cached_waiting_banners_json');
+      if (raw != null && raw.isNotEmpty) {
+        final list = json.decode(raw);
+        if (list is List && list.isNotEmpty && mounted) {
+          final parsed = list
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (parsed.isNotEmpty) {
+            setState(() {
+              _waitingBanners = parsed;
+              if (_spotlightIndex >= _waitingBanners.length) {
+                _spotlightIndex = 0;
+              }
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadActiveWaitingBanners() async {
+    try {
+      final response = await http
+          .get(ApiConfig.bannerWaitingActive)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['banners'] is List) {
+          final incoming = data['banners'] as List;
+          if (incoming.isEmpty) {
+            // Fall back to built-in partner hotels if no custom waiting banners are active
+            if (mounted) {
+              setState(() {
+                _waitingBanners = List<Map<String, dynamic>>.from(
+                  _HomePageState._kPartnerHotels,
+                );
+                _spotlightIndex = 0;
+              });
+            }
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.remove('cached_waiting_banners_json');
+            } catch (_) {}
+            return;
+          }
+
+          final parsed = <Map<String, dynamic>>[];
+          for (final b in incoming) {
+            if (b is! Map) continue;
+            final imgUrl = b['image_url'] as String?;
+            final base64Str = b['image_base64'] as String?;
+            final fallback =
+                (b['fallback_asset'] ?? 'assets/banner_biryani_crushing.jpg')
+                    .toString();
+            final effectiveImg = (imgUrl != null && imgUrl.isNotEmpty)
+                ? imgUrl
+                : (base64Str != null && base64Str.isNotEmpty
+                    ? base64Str
+                    : fallback);
+            parsed.add({
+              'id': (b['banner_id'] ?? b['_id'] ?? '').toString(),
+              'name': (b['name'] ?? 'Partner Kitchen').toString(),
+              'badge': (b['badge'] ?? 'ICONIC SPOT').toString(),
+              'rating': (b['rating'] ?? '4.9').toString(),
+              'location': (b['location'] ?? 'Kumbakonam').toString(),
+              'specialty': (b['specialty'] ?? 'Freshly Prepared').toString(),
+              'prepTime': (b['prep_time'] ?? '10-15m').toString(),
+              'image': effectiveImg,
+              'fallback': fallback,
+            });
+          }
+
+          if (parsed.isNotEmpty && mounted) {
+            setState(() {
+              _waitingBanners = parsed;
+              if (_spotlightIndex >= _waitingBanners.length) {
+                _spotlightIndex = 0;
+              }
+            });
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(
+                'cached_waiting_banners_json',
+                json.encode(parsed),
+              );
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Widget _buildWaitingBannerImage(
+    Map<String, dynamic> hotel, {
+    required BoxFit fit,
+  }) {
+    final img = (hotel['image'] ?? '').toString();
+    final fallback =
+        (hotel['fallback'] ?? 'assets/banner_biryani_crushing.jpg').toString();
+    final fallbackWidget = Image.asset(
+      fallback,
+      fit: fit,
+      filterQuality: FilterQuality.high,
+    );
+
+    if (img.startsWith('http://') || img.startsWith('https://')) {
+      return Image.network(
+        img,
+        fit: fit,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => fallbackWidget,
+      );
+    } else if (img.startsWith('data:image') ||
+        (img.length > 500 && !img.contains('/'))) {
+      try {
+        final clean = (img.contains(',') ? img.split(',').last : img)
+            .replaceAll(RegExp(r'\s+'), '');
+        return Image.memory(
+          base64Decode(clean),
+          fit: fit,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.high,
+          errorBuilder: (_, __, ___) => fallbackWidget,
+        );
+      } catch (_) {
+        return fallbackWidget;
+      }
+    } else if (img.isNotEmpty) {
+      return Image.asset(
+        img,
+        fit: fit,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => fallbackWidget,
+      );
+    }
+    return fallbackWidget;
   }
 
   @override
@@ -10112,45 +10262,32 @@ class _BikeRoadSearchingAnimationState
                 children: [
                   PageView.builder(
                     controller: _spotlightController,
-                    itemCount: _HomePageState._kPartnerHotels.length,
+                    itemCount: _waitingBanners.length,
                     onPageChanged:
                         (idx) => setState(() => _spotlightIndex = idx),
                     itemBuilder: (context, index) {
-                      final hotel = _HomePageState._kPartnerHotels[index];
+                      final hotel = _waitingBanners[index];
                       return Stack(
                         fit: StackFit.expand,
                         children: [
-                          // Subtle ambient backdrop so landscape artwork never crops
-                          Opacity(
-                            opacity: 0.28,
-                            child: Image.asset(
-                              hotel['image'] as String,
-                              fit: BoxFit.cover,
-                            ),
+                          // Single crisp full-bleed banner artwork
+                          _buildWaitingBannerImage(
+                            hotel,
+                            fit: BoxFit.cover,
                           ),
-                          // Crisp full-frame banner artwork
-                          Padding(
-                            padding: const EdgeInsets.only(top: 36, bottom: 52),
-                            child: Center(
-                              child: Image.asset(
-                                hotel['image'] as String,
-                                fit: BoxFit.contain,
-                                filterQuality: FilterQuality.high,
-                              ),
-                            ),
-                          ),
-                          // Dual gradient overlay for text readability
+                          // Subtle top/bottom gradient overlay for badge & text readability
                           Container(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
                                 colors: [
-                                  const Color(0xFF0B1324).withValues(alpha: 0.78),
+                                  const Color(0xFF0B1324).withValues(alpha: 0.65),
                                   Colors.transparent,
-                                  const Color(0xFF0B1324).withValues(alpha: 0.94),
+                                  Colors.transparent,
+                                  const Color(0xFF0B1324).withValues(alpha: 0.90),
                                 ],
-                                stops: const [0.0, 0.35, 1.0],
+                                stops: const [0.0, 0.22, 0.64, 1.0],
                               ),
                             ),
                           ),
@@ -10168,9 +10305,9 @@ class _BikeRoadSearchingAnimationState
                                     vertical: 4,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: (hotel['color'] as Color).withValues(
-                                      alpha: 0.90,
-                                    ),
+                                    color: ((hotel['color'] as Color?) ??
+                                            const Color(0xFFEA580C))
+                                        .withValues(alpha: 0.90),
                                     borderRadius: BorderRadius.circular(20),
                                     boxShadow: [
                                       BoxShadow(
@@ -10327,7 +10464,7 @@ class _BikeRoadSearchingAnimationState
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: List.generate(
-                        _HomePageState._kPartnerHotels.length,
+                        _waitingBanners.length,
                         (i) {
                           final isActive = _spotlightIndex == i;
                           return AnimatedContainer(

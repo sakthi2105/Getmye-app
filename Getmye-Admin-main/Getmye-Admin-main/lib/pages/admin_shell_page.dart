@@ -16,19 +16,36 @@ class AdminShellPage extends StatefulWidget {
 
 class _AdminShellPageState extends State<AdminShellPage> {
   int _currentIndex = 0;
+  final ValueNotifier<Map<String, dynamic>> _ordersTimeframeSignal =
+      ValueNotifier<Map<String, dynamic>>({'timeframe': 'today', 'seq': 0});
+
+  @override
+  void dispose() {
+    _ordersTimeframeSignal.dispose();
+    super.dispose();
+  }
 
   void _onTabSelect(int index) {
     setState(() => _currentIndex = index);
   }
 
+  void _openOrdersWithTimeframe(String timeframe) {
+    final nextSeq = (_ordersTimeframeSignal.value['seq'] as int? ?? 0) + 1;
+    setState(() => _currentIndex = 4);
+    _ordersTimeframeSignal.value = {'timeframe': timeframe, 'seq': nextSeq};
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
-      DashboardOverviewPage(onNavigateToTab: _onTabSelect),
+      DashboardOverviewPage(
+        onNavigateToTab: _onTabSelect,
+        onOpenOrdersWithTimeframe: _openOrdersWithTimeframe,
+      ),
       const KycVerificationPage(),
       const OfferBannerPage(),
       const SupportManagementPage(),
-      const OrdersManagementPage(),
+      OrdersManagementPage(timeframeSignal: _ordersTimeframeSignal),
       const AdminSettingsPage(),
     ];
 

@@ -101,6 +101,22 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   final _hotelNameController = TextEditingController();
   final _hotelAreaController = TextEditingController();
 
+  // Waiting Page Banners Manager States
+  List<dynamic> waitingBanners = [];
+  bool isLoadingWaiting = false;
+  bool isUploadingWaiting = false;
+  final _waitingNameController = TextEditingController(text: 'Devan Biriyani');
+  final _waitingBadgeController = TextEditingController(text: 'ICONIC SPOT');
+  final _waitingRatingController = TextEditingController(text: '4.9');
+  final _waitingLocationController = TextEditingController(text: 'Kumbakonam Main Road');
+  final _waitingSpecialtyController = TextEditingController(text: 'Woodfired Seeraga Samba');
+  final _waitingPrepTimeController = TextEditingController(text: '10-15m');
+  final _waitingImageUrlController = TextEditingController();
+  String _selectedWaitingUploadTab = 'device'; // 'device' or 'url'
+  Uint8List? _waitingPickedBytes;
+  String? _waitingPickedBase64;
+  String? _waitingPickedName;
+
   final _slidingTitleController = TextEditingController(text: 'Chicken Biryani Special');
   final _slidingItemController = TextEditingController(text: 'Chicken Biryani');
   final _slidingTagController = TextEditingController(text: 'CRUSHING OFFER');
@@ -1305,6 +1321,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                         icon: Icon(Icons.apartment_rounded),
                         label: Text('Preferred Hotels', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                       ),
+                      ButtonSegment<int>(
+                        value: 4,
+                        icon: Icon(Icons.hourglass_top_rounded),
+                        label: Text('Waiting Banners', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      ),
                     ],
                     selected: {_selectedBannerType},
                     onSelectionChanged: (newSelection) {
@@ -1315,6 +1336,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                         fetchQuickCravings();
                       } else if (_selectedBannerType == 3) {
                         fetchPreferredHotels();
+                      } else if (_selectedBannerType == 4) {
+                        fetchWaitingBanners();
                       }
                     },
                   ),
@@ -1407,9 +1430,12 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
               ] else if (_selectedBannerType == 2) ...[
                 // Quick Cravings (Food Suggestions) Manager
                 _buildQuickCravingsSection(),
-              ] else ...[
+              ] else if (_selectedBannerType == 3) ...[
                 // Preferred Hotels (Dropdown List) Manager
                 _buildPreferredHotelsSection(),
+              ] else ...[
+                // Waiting Page Banners (Customer Delivery Partner Waiting Screen)
+                _buildWaitingBannersSection(),
               ],
             ],
           ),
@@ -4599,6 +4625,417 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                             onPressed: () => _deletePreferredHotel(id, name),
                             icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
                             tooltip: 'Delete Hotel',
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // ⏳ WAITING PAGE BANNERS HANDLERS & UI
+  // =========================================================================
+
+  Future<void> fetchWaitingBanners() async {
+    setState(() => isLoadingWaiting = true);
+    try {
+      final res = await http.get(AdminApiConfig.bannerWaitingAll);
+      if (res.statusCode == 200) {
+        final decoded = json.decode(res.body);
+        if (mounted && decoded is Map<String, dynamic> && decoded['banners'] is List) {
+          setState(() {
+            waitingBanners = decoded['banners'] as List;
+            isLoadingWaiting = false;
+          });
+          return;
+        }
+      }
+    } catch (_) {}
+    if (mounted) setState(() => isLoadingWaiting = false);
+  }
+
+  Future<void> _pickWaitingImage(ImageSource source) async {
+    try {
+      final file = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1200,
+        maxHeight: 800,
+        imageQuality: 85,
+      );
+      if (file != null) {
+        final bytes = await file.readAsBytes();
+        final base64Str = base64Encode(bytes);
+        final mime = _detectMimeType(file.name);
+        setState(() {
+          _waitingPickedBytes = bytes;
+          _waitingPickedBase64 = 'data:$mime;base64,$base64Str';
+          _waitingPickedName = file.name;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error selecting image: $e'), backgroundColor: AdminColors.danger),
+        );
+      }
+    }
+  }
+
+  Future<void> _publishWaitingBanner() async {
+    final name = _waitingNameController.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a hotel / banner name'), backgroundColor: AdminColors.danger),
+      );
+      return;
+    }
+
+    String? finalBase64;
+    String? finalUrl;
+    if (_selectedWaitingUploadTab == 'device') {
+      if (_waitingPickedBase64 == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please select an image from your device first!'), backgroundColor: AdminColors.danger),
+        );
+        return;
+      }
+      finalBase64 = _waitingPickedBase64;
+    } else {
+      final url = _waitingImageUrlController.text.trim();
+      if (url.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please enter an image URL!'), backgroundColor: AdminColors.danger),
+        );
+        return;
+      }
+      finalUrl = url;
+    }
+
+    setState(() => isUploadingWaiting = true);
+    try {
+      final res = await http.post(
+        AdminApiConfig.bannerWaitingUpload,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'name': name,
+          'badge': _waitingBadgeController.text.trim().isNotEmpty ? _waitingBadgeController.text.trim() : 'ICONIC SPOT',
+          'rating': _waitingRatingController.text.trim().isNotEmpty ? _waitingRatingController.text.trim() : '4.9',
+          'location': _waitingLocationController.text.trim().isNotEmpty ? _waitingLocationController.text.trim() : 'Kumbakonam',
+          'specialty': _waitingSpecialtyController.text.trim().isNotEmpty ? _waitingSpecialtyController.text.trim() : 'Freshly Prepared',
+          'prep_time': _waitingPrepTimeController.text.trim().isNotEmpty ? _waitingPrepTimeController.text.trim() : '10-15m',
+          'image_base64': finalBase64,
+          'image_url': finalUrl,
+          'is_active': true,
+        }),
+      );
+      if (!mounted) return;
+      setState(() => isUploadingWaiting = false);
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Waiting banner uploaded & live on Customer Waiting Page!'),
+            backgroundColor: AdminColors.success,
+          ),
+        );
+        setState(() {
+          _waitingPickedBytes = null;
+          _waitingPickedBase64 = null;
+          _waitingPickedName = null;
+          _waitingImageUrlController.clear();
+        });
+        fetchWaitingBanners();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Upload failed (${res.statusCode})'), backgroundColor: AdminColors.danger),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => isUploadingWaiting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: AdminColors.danger),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggleWaitingBanner(String id) async {
+    try {
+      final res = await http.post(AdminApiConfig.bannerWaitingToggle(id));
+      if (res.statusCode == 200) {
+        fetchWaitingBanners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _deleteWaitingBanner(String id, String name) async {
+    try {
+      final res = await http.delete(AdminApiConfig.bannerWaitingDelete(id));
+      if (res.statusCode == 200) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Deleted "$name"'), backgroundColor: AdminColors.success),
+          );
+        }
+        fetchWaitingBanners();
+      }
+    } catch (_) {}
+  }
+
+  Widget _buildWaitingBannersSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AdminColors.primaryLight,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AdminColors.primarySubtle),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.hourglass_top_rounded, color: AdminColors.primaryDark, size: 24),
+              ),
+              const SizedBox(width: 14),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Delivery Partner Waiting Page Banners',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: AdminColors.primaryDark),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Upload banners shown in the top half of the customer Delivery Partner Waiting screen.',
+                      style: TextStyle(fontSize: 12, color: AdminColors.textSecondary, height: 1.35),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        // Upload Card
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AdminColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Upload New Waiting Banner',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  ChoiceChip(
+                    label: const Text('From Device'),
+                    selected: _selectedWaitingUploadTab == 'device',
+                    onSelected: (_) => setState(() => _selectedWaitingUploadTab = 'device'),
+                  ),
+                  const SizedBox(width: 10),
+                  ChoiceChip(
+                    label: const Text('Image URL'),
+                    selected: _selectedWaitingUploadTab == 'url',
+                    onSelected: (_) => setState(() => _selectedWaitingUploadTab = 'url'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_selectedWaitingUploadTab == 'device') ...[
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: () => _pickWaitingImage(ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library_rounded, size: 18),
+                      label: const Text('Choose Image'),
+                    ),
+                    if (_waitingPickedName != null)
+                      Text(_waitingPickedName!, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+                if (_waitingPickedBytes != null) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(_waitingPickedBytes!, height: 140, width: double.infinity, fit: BoxFit.cover),
+                  ),
+                ],
+              ] else ...[
+                TextField(
+                  controller: _waitingImageUrlController,
+                  decoration: const InputDecoration(
+                    labelText: 'Image URL (https://...)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _waitingNameController,
+                      decoration: const InputDecoration(labelText: 'Restaurant / Title', border: OutlineInputBorder()),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _waitingBadgeController,
+                      decoration: const InputDecoration(labelText: 'Badge (e.g. ICONIC SPOT)', border: OutlineInputBorder()),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _waitingRatingController,
+                      decoration: const InputDecoration(labelText: 'Rating (e.g. 4.9)', border: OutlineInputBorder()),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _waitingPrepTimeController,
+                      decoration: const InputDecoration(labelText: 'Prep Time (e.g. 10-15m)', border: OutlineInputBorder()),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _waitingLocationController,
+                      decoration: const InputDecoration(labelText: 'Location', border: OutlineInputBorder()),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _waitingSpecialtyController,
+                      decoration: const InputDecoration(labelText: 'Specialty', border: OutlineInputBorder()),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: isUploadingWaiting ? null : _publishWaitingBanner,
+                  icon: isUploadingWaiting
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.cloud_upload_rounded),
+                  label: Text(isUploadingWaiting ? 'Uploading...' : 'Publish Waiting Banner'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AdminColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // Existing Waiting Banners List
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AdminColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Uploaded Waiting Banners (${waitingBanners.length})',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+                  ),
+                  IconButton(
+                    onPressed: fetchWaitingBanners,
+                    icon: const Icon(Icons.refresh_rounded),
+                    tooltip: 'Refresh',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (isLoadingWaiting)
+                const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator()))
+              else if (waitingBanners.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Text('No custom waiting banners uploaded yet. Default partner banners are shown.', style: TextStyle(color: AdminColors.textSecondary)),
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: waitingBanners.length,
+                  separatorBuilder: (_, __) => const Divider(height: 16),
+                  itemBuilder: (context, index) {
+                    final b = waitingBanners[index] as Map<String, dynamic>;
+                    final id = (b['banner_id'] ?? b['_id'] ?? '').toString();
+                    final name = (b['name'] ?? '').toString();
+                    final badge = (b['badge'] ?? '').toString();
+                    final loc = (b['location'] ?? '').toString();
+                    final isActive = b['is_active'] == true;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: CircleAvatar(
+                        backgroundColor: isActive ? AdminColors.primaryLight : Colors.grey.shade200,
+                        child: Icon(Icons.image_rounded, color: isActive ? AdminColors.primary : Colors.grey),
+                      ),
+                      title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text('$badge • $loc', style: const TextStyle(fontSize: 12)),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Switch(
+                            value: isActive,
+                            activeThumbColor: AdminColors.success,
+                            onChanged: (_) => _toggleWaitingBanner(id),
+                          ),
+                          IconButton(
+                            onPressed: () => _deleteWaitingBanner(id, name),
+                            icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                            tooltip: 'Delete Banner',
                           ),
                         ],
                       ),
