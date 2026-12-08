@@ -2504,16 +2504,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _showTopMenu() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
                   width: 40,
@@ -2611,6 +2616,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ],
             ),
+            ),
           ),
         );
       },
@@ -2661,59 +2667,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               isFetchingList = false;
             }
 
-            return Container(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx).size.height * 0.75,
-              ),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              child: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 44,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: Colors.grey.shade300,
-                            borderRadius: BorderRadius.circular(2),
+            return Padding(
+              padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+                ),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 16,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 44,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade300,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                "Delivery Location",
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.textPrimary,
-                                ),
+                        const SizedBox(height: 16),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    "Delivery Location",
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    "Choose or add address for quick delivery",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              Text(
-                                "Choose or add address for quick delivery",
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
-                          TextButton.icon(
+                            ),
+                            TextButton.icon(
                             icon: const Icon(
                               Icons.settings_outlined,
                               size: 16,
@@ -2980,52 +2990,51 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                       const SizedBox(height: 8),
 
-                      Flexible(
-                        child:
-                            isFetchingList
-                                ? const Center(
-                                  child: Padding(
-                                    padding: EdgeInsets.all(16),
-                                    child: CircularProgressIndicator(
-                                      color: AppColors.primary,
-                                      strokeWidth: 2,
+                      isFetchingList
+                          ? const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(16),
+                                child: CircularProgressIndicator(
+                                  color: AppColors.primary,
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            )
+                          : savedAddresses.isEmpty
+                          ? Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 14,
+                                horizontal: 16,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.background,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.home_work_outlined,
+                                    color: AppColors.textMuted,
+                                    size: 22,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      "Current: $_currentAddressShort\nTap 'Enter Location Manually' above to save home/work.",
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.textSecondary,
+                                      ),
                                     ),
                                   ),
-                                )
-                                : savedAddresses.isEmpty
-                                ? Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                    horizontal: 16,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.background,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.home_work_outlined,
-                                        color: AppColors.textMuted,
-                                        size: 22,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          "Current: $_currentAddressShort\nTap 'Enter Location Manually' above to save home/work.",
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            color: AppColors.textSecondary,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                )
-                                : ListView.separated(
-                                  shrinkWrap: true,
-                                  itemCount: savedAddresses.length,
+                                ],
+                              ),
+                            )
+                          : ListView.separated(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: savedAddresses.length,
                                   separatorBuilder:
                                       (_, __) => const SizedBox(height: 8),
                                   itemBuilder: (itemCtx, index) {
@@ -3267,10 +3276,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     );
                                   },
                                 ),
-                      ),
                     ],
                   ),
                 ),
+              ),
               ),
             );
           },
@@ -3341,8 +3350,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     )
                   : SafeArea(
+<<<<<<< HEAD
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+=======
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                         child: Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 520),
@@ -3370,6 +3384,62 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         // Blue background header ONLY for the Location area
                         _buildWineHeader(context, isCompact: true),
 
+<<<<<<< HEAD
+                        // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
+                        Expanded(
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              if (constraints.maxHeight < 420) {
+                                return SingleChildScrollView(
+                                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                                  child: Center(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 520),
+                                      child: _buildOffersCarouselBanner(isScrollable: true),
+                                    ),
+                                  ),
+                                );
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 520),
+                                    child: _buildOffersCarouselBanner(),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    )
+                  // -----------------------------------------------------------
+                  // 2. REGULAR USER PAGE (Design from images / backup)
+                  // -----------------------------------------------------------
+                  : SingleChildScrollView(
+                      controller: _scrollController,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Header with Location (Compact: Location & Profile Bar only)
+                          _buildWineHeader(context, isCompact: true),
+
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _buildRegularOrderFormCard(),
+                                    if (_carouselBanners.isNotEmpty) ...[
+                                      const SizedBox(height: 16),
+                                      _buildRegularOffersCarouselBanner(),
+                                    ],
+                                  ],
+=======
                               // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
                               Expanded(
                                 child: Padding(
@@ -3387,6 +3457,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       child: _buildOffersCarouselBanner(),
                                     ),
                                   ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 ),
                               ),
                             ],
@@ -3815,6 +3886,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ? _currentAddressFull
                             : "Detecting exact live GPS location..."));
 
+<<<<<<< HEAD
+            return SafeArea(
+              bottom: false,
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.9,
+                ),
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(ctx).viewInsets.bottom,
+                ),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                  boxShadow: [
+                    BoxShadow(color: Colors.black26, blurRadius: 20, offset: Offset(0, -4)),
+                  ],
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Grab handle
+                        Center(
+                          child: Container(
+                            width: 44,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade300,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+=======
             return Container(
               padding: EdgeInsets.only(
                 bottom: MediaQuery.of(ctx).viewInsets.bottom,
@@ -3846,11 +3952,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           decoration: BoxDecoration(
                             color: Colors.grey.shade300,
                             borderRadius: BorderRadius.circular(2),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 16),
+                        const SizedBox(height: 16),
 
+<<<<<<< HEAD
+                        // Header
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Row(
+=======
                       // Header
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -3872,16 +3986,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               const SizedBox(width: 10),
                               const Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 children: [
-                                  Text(
-                                    "Confirm Your Offer",
-                                    style: TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.w800,
-                                      color: AppColors.textPrimary,
-                                      letterSpacing: -0.2,
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFEF3C7),
+                                      borderRadius: BorderRadius.circular(10),
                                     ),
+                                    child: const Icon(Icons.local_offer_rounded, color: Color(0xFFEA580C), size: 20),
                                   ),
+<<<<<<< HEAD
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          "Confirm Your Offer",
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w800,
+                                            color: AppColors.textPrimary,
+                                            letterSpacing: -0.2,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          "Exclusive First Time User Special",
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 11, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                                        ),
+                                      ],
+=======
                                   SizedBox(height: 2),
                                   Text(
                                     "Exclusive First Time User Special",
@@ -3889,10 +4029,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       fontSize: 11,
                                       color: AppColors.textSecondary,
                                       fontWeight: FontWeight.w600,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                     ),
                                   ),
                                 ],
                               ),
+<<<<<<< HEAD
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
+                              onPressed: () => Navigator.pop(sheetContext),
+                            ),
+                          ],
+                        ),
+=======
                             ],
                           ),
                           IconButton(
@@ -3904,6 +4054,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ],
                       ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       const SizedBox(height: 16),
 
                       // Offer Details Card
@@ -4120,8 +4271,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             const SizedBox(height: 10),
                             const Divider(height: 1, color: Color(0xFFE2E8F0)),
                             const SizedBox(height: 8),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              runAlignment: WrapAlignment.center,
+                              spacing: 12,
+                              runSpacing: 4,
                               children: [
                                 TextButton.icon(
                                   onPressed: () async {
@@ -4220,7 +4374,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       // Big Confirm Order Button
                       SizedBox(
                         width: double.infinity,
-                        height: 52,
                         child: ElevatedButton(
                           onPressed: () async {
                             final custAddrRaw = displayAddress;
@@ -4261,6 +4414,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             );
                           },
                           style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 52),
                             backgroundColor: const Color(0xFF142B4A),
                             foregroundColor: Colors.white,
                             elevation: 3,
@@ -4277,12 +4431,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 size: 22,
                               ),
                               const SizedBox(width: 10),
+<<<<<<< HEAD
+                              Flexible(
+                                child: Text(
+                                  "Confirm Order • ₹$offerPrice",
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.3),
+=======
                               Text(
                                 "Confirm Order • ₹$offerPrice",
                                 style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: 0.3,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 ),
                               ),
                             ],
@@ -4292,6 +4454,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+              ),
               ),
             );
           },
@@ -4481,8 +4644,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _buildTimerDigitBox(String value, String unit) {
     return Container(
-      width: 44,
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      constraints: const BoxConstraints(minWidth: 42),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
       decoration: BoxDecoration(
         color: AppColors.primary,
         borderRadius: BorderRadius.circular(10),
@@ -4513,7 +4676,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildOffersCarouselBanner() {
+  Widget _buildOffersCarouselBanner({bool isScrollable = false}) {
     final int secs = _secondsUntilClose > 0 ? _secondsUntilClose : 0;
     final String hrsStr = (secs ~/ 3600).toString().padLeft(2, '0');
     final String minsStr = ((secs % 3600) ~/ 60).toString().padLeft(2, '0');
@@ -4631,12 +4794,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     backgroundColor: Color(0xFFDC2626),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    "Service Closed • Opens at ${_format24to12(_scheduleStartTime)} (Tap for details)",
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF991B1B),
+                  Flexible(
+                    child: Text(
+                      "Service Closed • Opens at ${_format24to12(_scheduleStartTime)} (Tap for details)",
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF991B1B),
+                      ),
                     ),
                   ),
                 ],
@@ -4645,7 +4813,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
 
         // 2. Standalone 1:1 Offer Image (No outer container, no badges)
-        Expanded(
+        if (isScrollable)
+          Center(
+            child: SizedBox(
+              height: 220,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: AspectRatio(
+                  aspectRatio: 2 / 3,
+                  child: InkWell(
+                    onTap: () => _openFirstTimeOfferAddressConfirmSheet(context),
+                    child: _buildBannerImageWidget(),
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          Expanded(
           child: Center(
             child: Container(
               decoration: BoxDecoration(
@@ -4712,7 +4897,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // 4. Primary Order Now Pill Button
         SizedBox(
           width: double.infinity,
-          height: 50,
           child: ElevatedButton(
             onPressed:
                 _remainingBiryaniCount > 0
@@ -4729,27 +4913,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       );
                     },
             style: ElevatedButton.styleFrom(
+<<<<<<< HEAD
+              minimumSize: const Size(double.infinity, 50),
+              backgroundColor: _remainingBiryaniCount > 0 ? AppColors.primary : Colors.grey.shade500,
+=======
               backgroundColor:
                   _remainingBiryaniCount > 0
                       ? AppColors.primary
                       : Colors.grey.shade500,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
               foregroundColor: Colors.white,
               elevation: 4,
               shadowColor: AppColors.primaryDark.withValues(alpha: 0.35),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(25),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(
-                  "Order Now  •  ₹$_selectedOfferUnitPrice",
-                  style: const TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.2,
+                Flexible(
+                  child: Text(
+                    "Order Now  •  ₹$_selectedOfferUnitPrice",
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -5199,17 +5391,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(16),
-            child: AspectRatio(
-              aspectRatio: 3.0, // 3:1 ratio
-              child: PageView.builder(
-                controller: _shopAdPageController,
-                itemCount: _shopAdBanners.length,
-                onPageChanged: (idx) {
-                  setState(() => _currentShopAdIndex = idx);
-                },
-                itemBuilder: (context, index) {
-                  final ad = _shopAdBanners[index];
-                  return Stack(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final h = max(124.0, constraints.maxWidth / 3.0);
+                return SizedBox(
+                  height: h,
+                  child: PageView.builder(
+                    controller: _shopAdPageController,
+                    itemCount: _shopAdBanners.length,
+                    onPageChanged: (idx) {
+                      setState(() => _currentShopAdIndex = idx);
+                    },
+                    itemBuilder: (context, index) {
+                      final ad = _shopAdBanners[index];
+                      return Stack(
                     fit: StackFit.expand,
                     children: [
                       // Food Image Background
@@ -5351,6 +5546,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   );
                 },
               ),
+                );
+              },
             ),
           ),
         ),
@@ -5498,11 +5695,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               children: [
                 Icon(Icons.search_off_rounded, color: AppColors.textSecondary),
                 SizedBox(width: 8),
-                Text(
-                  "No items found. Try another search or toggle VEG filter.",
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textSecondary,
+                Expanded(
+                  child: Text(
+                    "No items found. Try another search or toggle VEG filter.",
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textSecondary,
+                    ),
                   ),
                 ),
               ],
@@ -5670,6 +5869,55 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   ),
                                 ],
                               ),
+<<<<<<< HEAD
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+
+                          // 2. Food Name Below Image
+                          Text(
+                            dish['name'] as String,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: isSelected ? AppColors.primary : const Color(0xFF1E293B),
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+
+                          // 3. Star Rating
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(1.5),
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF15803D),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.star_rounded,
+                                  size: 9.5,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  "${dish['rating']}",
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF334155),
+                                  ),
+                                ),
+                              ),
+=======
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                             ],
                           ),
                         ),
@@ -6593,10 +6841,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ];
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+<<<<<<< HEAD
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select Food Item',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                ),
+                const SizedBox(height: 10),
+                ...foods.map((f) => ListTile(
+                      dense: true,
+                      leading: Text(f['icon']!, style: const TextStyle(fontSize: 20)),
+                      title: Text(
+                        f['name']!,
+                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+                      ),
+                      trailing: _itemController.text.trim().toLowerCase() == f['name']!.toLowerCase()
+                          ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
+                          : null,
+=======
       builder:
           (ctx) => SafeArea(
             child: Padding(
@@ -6638,14 +6913,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 size: 20,
                               )
                               : null,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       onTap: () {
                         setState(() => _itemController.text = f['name']!);
                         Navigator.pop(ctx);
                       },
+<<<<<<< HEAD
+                    )),
+              ],
+=======
                     ),
                   ),
                 ],
               ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
             ),
           ),
     );
@@ -6655,10 +6936,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final amounts = ['50', '100', '150', '200', '300', '500'];
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+<<<<<<< HEAD
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select Budget Range',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                ),
+                const SizedBox(height: 10),
+                ...amounts.map((amt) => ListTile(
+=======
       builder:
           (ctx) => SafeArea(
             child: Padding(
@@ -6678,6 +6977,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                   ...amounts.map(
                     (amt) => ListTile(
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       dense: true,
                       leading: Container(
                         padding: const EdgeInsets.all(6),
@@ -6685,6 +6985,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           color: AppColors.primaryLight,
                           borderRadius: BorderRadius.circular(8),
                         ),
+<<<<<<< HEAD
+                        child: const Icon(Icons.currency_rupee_rounded, color: AppColors.primary, size: 18),
+                      ),
+                      title: Text(
+                        '₹$amt',
+                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                      ),
+                      trailing: _budgetController.text.trim() == amt
+                          ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
+                          : null,
+=======
                         child: const Icon(
                           Icons.currency_rupee_rounded,
                           color: AppColors.primary,
@@ -6707,14 +7018,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 size: 20,
                               )
                               : null,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       onTap: () {
                         setState(() => _budgetController.text = amt);
                         Navigator.pop(ctx);
                       },
+<<<<<<< HEAD
+                    )),
+              ],
+=======
                     ),
                   ),
                 ],
               ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
             ),
           ),
     );
@@ -6723,10 +7040,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _showPreferredHotelsDropdownSheet() {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+<<<<<<< HEAD
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Select Preferred Hotel',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                      ),
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded, color: AppColors.primary, size: 20),
+                    onPressed: () async {
+                      await _loadPreferredHotels();
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      if (mounted) _showPreferredHotelsDropdownSheet();
+=======
       builder:
           (ctx) => SafeArea(
             child: Padding(
@@ -6790,6 +7134,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         _preferredShopController.clear();
                       });
                       Navigator.pop(ctx);
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                     },
                   ),
                   const Divider(height: 8),
@@ -6866,6 +7211,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           ),
+<<<<<<< HEAD
+          ),
+        ),
+      ),
+=======
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
     );
   }
 
@@ -9739,7 +10090,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               children: [
                 Expanded(
                   child: Container(
-                    height: 40,
+                    constraints: const BoxConstraints(minHeight: 40),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF8FAFC),
@@ -9819,23 +10170,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Row(
-                          children: [
-                            Icon(
-                              Icons.receipt_long_rounded,
-                              color: Colors.white,
-                              size: 20,
-                            ),
-                            SizedBox(width: 8),
-                            Text(
-                              "Restaurant Bill Receipt",
-                              style: TextStyle(
+                        const Expanded(
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.receipt_long_rounded,
                                 color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
+                                size: 20,
                               ),
-                            ),
-                          ],
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  "Restaurant Bill Receipt",
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         IconButton(
                           icon: const Icon(
@@ -10217,45 +10574,54 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFF7ED),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFFFEDD5)),
-                    ),
-                    child: const Icon(
-                      Icons.storefront_rounded,
-                      color: Color(0xFFEA580C),
-                      size: 18,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "Partner Kitchens in Kumbakonam",
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w900,
-                          color: AppColors.textPrimary,
-                          letterSpacing: -0.2,
-                        ),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF7ED),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFFEDD5)),
                       ),
-                      Text(
-                        "Orders are prepared fresh at certified spots",
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: AppColors.textSecondary,
-                        ),
+                      child: const Icon(
+                        Icons.storefront_rounded,
+                        color: Color(0xFFEA580C),
+                        size: 18,
                       ),
-                    ],
-                  ),
-                ],
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Partner Kitchens in Kumbakonam",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w900,
+                              color: AppColors.textPrimary,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          Text(
+                            "Orders are prepared fresh at certified spots",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
@@ -10404,9 +10770,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       size: 22,
                     ),
                     SizedBox(width: 8),
-                    Text(
-                      'Reason for cancellation',
-                      style: AppTypography.cardTitle,
+                    Expanded(
+                      child: Text(
+                        'Reason for cancellation',
+                        style: AppTypography.cardTitle,
+                      ),
                     ),
                   ],
                 ),
@@ -10639,11 +11007,12 @@ class NextPage extends StatelessWidget {
           onPressed: () => Navigator.pop(context),
         ),
       ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Container(
                 padding: const EdgeInsets.all(24),
@@ -10690,6 +11059,7 @@ class NextPage extends StatelessWidget {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -11034,7 +11404,7 @@ class _BikeRoadSearchingAnimationState
                           ),
                           // Bottom Hotel Information
                           Positioned(
-                            bottom: 12,
+                            bottom: 18,
                             left: 12,
                             right: 12,
                             child: Row(
@@ -11158,6 +11528,32 @@ class _BikeRoadSearchingAnimationState
             margin: EdgeInsets.zero,
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
             decoration: BoxDecoration(
+<<<<<<< HEAD
+              color: AppColors.primarySubtle,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.wifi_tethering_rounded,
+                  color: AppColors.primary,
+                  size: 15,
+                ),
+                SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    "Waiting for Delivery Partner Acceptance",
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11.5,
+                    ),
+                  ),
+=======
               color: Colors.white,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
@@ -11169,6 +11565,7 @@ class _BikeRoadSearchingAnimationState
                   color: const Color(0xFF0F172A).withValues(alpha: 0.06),
                   blurRadius: 24,
                   offset: const Offset(0, 8),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                 ),
               ],
             ),
@@ -11537,7 +11934,7 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
     return Column(
       children: [
         SizedBox(
-          height: 114,
+          height: 128,
           child: PageView.builder(
             controller: _pageController,
             itemCount: _HomePageState._kPartnerHotels.length,
@@ -11619,33 +12016,39 @@ class _WaitingHotelsCarouselState extends State<_WaitingHotelsCarousel> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: (hotel['color'] as Color).withValues(
-                                      alpha: 0.12,
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
                                     ),
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(
-                                      color: (hotel['color'] as Color)
-                                          .withValues(alpha: 0.40),
-                                      width: 0.8,
+                                    decoration: BoxDecoration(
+                                      color: (hotel['color'] as Color).withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                        color: (hotel['color'] as Color)
+                                            .withValues(alpha: 0.40),
+                                        width: 0.8,
+                                      ),
                                     ),
-                                  ),
-                                  child: Text(
-                                    hotel['badge'] as String,
-                                    style: TextStyle(
-                                      color: hotel['color'] as Color,
-                                      fontSize: 8.5,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 0.3,
+                                    child: Text(
+                                      hotel['badge'] as String,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: hotel['color'] as Color,
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.3,
+                                      ),
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 4),
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     const Icon(
                                       Icons.flash_on_rounded,

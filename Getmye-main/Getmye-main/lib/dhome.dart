@@ -231,12 +231,14 @@ class DeliveryPersonJoinPage extends StatelessWidget {
                         child: const Icon(Icons.two_wheeler_rounded, color: AppColors.primaryDark, size: 24),
                       ),
                       const SizedBox(width: 12),
-                      const Text(
-                        "Become a Delivery Partner",
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.textPrimary,
+                      const Expanded(
+                        child: Text(
+                          "Become a Delivery Partner",
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
                       ),
                     ],
@@ -279,9 +281,9 @@ class DeliveryPersonJoinPage extends StatelessWidget {
             // Buttons for Registration & Login
             SizedBox(
               width: double.infinity,
-              height: 52,
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 52),
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
                   elevation: 1,
@@ -302,9 +304,9 @@ class DeliveryPersonJoinPage extends StatelessWidget {
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
-              height: 52,
               child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 52),
                   side: const BorderSide(color: AppColors.border, width: 1.5),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),

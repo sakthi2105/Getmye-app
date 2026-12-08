@@ -1395,7 +1395,7 @@ class _PaymentPageState extends State<PaymentPage> {
       backgroundColor: Colors.white,
       builder: (BuildContext sheetCtx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1559,7 +1559,9 @@ class _PaymentPageState extends State<PaymentPage> {
           children: [
             Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 28),
             SizedBox(width: 8),
-            Text("Payment Received!", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Expanded(
+              child: Text("Payment Received!", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            ),
           ],
         ),
         content: Column(
@@ -1646,7 +1648,9 @@ class _PaymentPageState extends State<PaymentPage> {
           children: [
             Icon(Icons.vpn_key_rounded, color: Color(0xFFB45309)),
             SizedBox(width: 8),
-            Text("Your COD OTP", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Expanded(
+              child: Text("Your COD OTP", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            ),
           ],
         ),
         content: Column(
@@ -1732,10 +1736,18 @@ class _PaymentPageState extends State<PaymentPage> {
         appBar: AppBar(
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Text("Order Tracking & Bill", style: AppTypography.screenHeading),
+              const Text(
+                "Order Tracking & Bill",
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.toolbarTitle,
+              ),
               Text(
                 orderId,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
               ),
             ],
@@ -1852,7 +1864,9 @@ class _PaymentPageState extends State<PaymentPage> {
               children: [
                 Icon(Icons.cancel_rounded, color: AppColors.danger, size: 22),
                 SizedBox(width: 8),
-                Text('Cancel Order', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                Expanded(
+                  child: Text('Cancel Order', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                ),
               ],
             ),
             content: SingleChildScrollView(
@@ -2500,41 +2514,50 @@ class _PaymentPageState extends State<PaymentPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFEF3C7),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFFDE68A)),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: const Icon(Icons.local_fire_department_rounded, color: Color(0xFFD97706), size: 18),
                     ),
-                    child: const Icon(Icons.local_fire_department_rounded, color: Color(0xFFD97706), size: 18),
-                  ),
-                  const SizedBox(width: 8),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "Trending Kitchen Specials",
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w900,
-                          color: AppColors.textPrimary,
-                          letterSpacing: -0.2,
-                        ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Trending Kitchen Specials",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w900,
+                              color: AppColors.textPrimary,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          Text(
+                            "Certified partner kitchens in Kumbakonam",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        "Certified partner kitchens in Kumbakonam",
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
@@ -3354,9 +3377,13 @@ class _PaymentPageState extends State<PaymentPage> {
                   child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFD97706)),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  "Real-time synced with $partnerName's device",
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFB45309)),
+                Flexible(
+                  child: Text(
+                    "Real-time synced with $partnerName's device",
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFB45309)),
+                  ),
                 ),
               ],
             ),
@@ -3398,16 +3425,23 @@ class _PaymentPageState extends State<PaymentPage> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20),
-                    SizedBox(width: 8),
-                    Text(
-                      "Official Purchase Bill",
-                      style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.primary),
-                    ),
-                  ],
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          "Official Purchase Bill",
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.primary),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
@@ -3494,10 +3528,13 @@ class _PaymentPageState extends State<PaymentPage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      "Total Payable",
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppColors.textPrimary),
+                    const Expanded(
+                      child: Text(
+                        "Total Payable",
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppColors.textPrimary),
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
                       "₹ ${totalAmount.toStringAsFixed(0)}",
                       style: AppTypography.price.copyWith(fontSize: 22, color: AppColors.primaryDark),
@@ -3592,9 +3629,13 @@ class _PaymentPageState extends State<PaymentPage> {
                                             children: [
                                               Icon(Icons.zoom_in_rounded, color: Colors.white, size: 15),
                                               SizedBox(width: 5),
-                                              Text(
-                                                "Tap to expand & inspect full receipt",
-                                                style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                                              Flexible(
+                                                child: Text(
+                                                  "Tap to expand & inspect full receipt",
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                                                ),
                                               ),
                                             ],
                                           ),
@@ -3967,15 +4008,21 @@ class _PaymentPageState extends State<PaymentPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.receipt_long_rounded, color: AppColors.primaryDark, size: 20),
-                        SizedBox(width: 8),
-                        Text(
-                          "Restaurant Bill Receipt",
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.textPrimary),
-                        ),
-                      ],
+                    const Expanded(
+                      child: Row(
+                        children: [
+                          Icon(Icons.receipt_long_rounded, color: AppColors.primaryDark, size: 20),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              "Restaurant Bill Receipt",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.textPrimary),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 22),
@@ -3991,8 +4038,8 @@ class _PaymentPageState extends State<PaymentPage> {
               // Non-overlapping receipt viewer with pan & pinch-to-zoom
               Container(
                 constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx).size.height * 0.72,
-                  minHeight: 260,
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+                  minHeight: 160,
                 ),
                 color: const Color(0xFF0F172A),
                 child: InteractiveViewer(
@@ -4017,9 +4064,13 @@ class _PaymentPageState extends State<PaymentPage> {
                   children: [
                     Icon(Icons.pinch_rounded, size: 16, color: AppColors.textSecondary),
                     SizedBox(width: 6),
-                    Text(
-                      "Pinch or double-tap to zoom & pan receipt items",
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                    Flexible(
+                      child: Text(
+                        "Pinch or double-tap to zoom & pan receipt items",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                      ),
                     ),
                   ],
                 ),
@@ -4172,7 +4223,8 @@ class _PaymentPageState extends State<PaymentPage> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: const TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+        Expanded(child: Text(label, style: const TextStyle(fontSize: 13, color: AppColors.textSecondary))),
+        const SizedBox(width: 8),
         Text(
           value,
           style: TextStyle(
@@ -4258,10 +4310,12 @@ class _GPayPageState extends State<GPayPage> {
             onPressed: _handleBackNavigation,
           ),
         ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(28),
-          child: Column(
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(28),
+            child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Container(
@@ -4375,7 +4429,9 @@ class _GPayPageState extends State<GPayPage> {
                           children: [
                             Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 28),
                             SizedBox(width: 8),
-                            Text("Payment Received!", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                            Expanded(
+                              child: Text("Payment Received!", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                            ),
                           ],
                         ),
                         content: Column(
@@ -4439,6 +4495,7 @@ class _GPayPageState extends State<GPayPage> {
           ),
         ),
       ),
+      ),
     ),
   );
 }
@@ -4492,10 +4549,12 @@ class _PhonePePageState extends State<PhonePePage> {
             onPressed: _handleBackNavigation,
           ),
         ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(28),
-          child: Column(
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(28),
+            child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Container(
@@ -4609,7 +4668,9 @@ class _PhonePePageState extends State<PhonePePage> {
                           children: [
                             Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 28),
                             SizedBox(width: 8),
-                            Text("Payment Received!", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                            Expanded(
+                              child: Text("Payment Received!", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                            ),
                           ],
                         ),
                         content: Column(
@@ -4673,6 +4734,7 @@ class _PhonePePageState extends State<PhonePePage> {
           ),
         ),
       ),
+      ),
     ),
   );
 }
@@ -4719,7 +4781,7 @@ class _BillPageHotelsCarouselWidgetState extends State<_BillPageHotelsCarouselWi
     return Column(
       children: [
         SizedBox(
-          height: 124,
+          height: 136,
           child: PageView.builder(
             controller: _pageController,
             itemCount: _PaymentPageState._kBillPageHotels.length,
@@ -4793,26 +4855,32 @@ class _BillPageHotelsCarouselWidgetState extends State<_BillPageHotelsCarouselWi
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: (hotel['color'] as Color).withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(
-                                      color: (hotel['color'] as Color).withValues(alpha: 0.45),
-                                      width: 0.8,
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: (hotel['color'] as Color).withValues(alpha: 0.15),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                        color: (hotel['color'] as Color).withValues(alpha: 0.45),
+                                        width: 0.8,
+                                      ),
                                     ),
-                                  ),
-                                  child: Text(
-                                    hotel['badge'] as String,
-                                    style: TextStyle(
-                                      color: hotel['color'] as Color,
-                                      fontSize: 8.5,
-                                      fontWeight: FontWeight.w900,
+                                    child: Text(
+                                      hotel['badge'] as String,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: hotel['color'] as Color,
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 4),
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     const Icon(Icons.timer_outlined, size: 11, color: Color(0xFFB45309)),
                                     const SizedBox(width: 2),

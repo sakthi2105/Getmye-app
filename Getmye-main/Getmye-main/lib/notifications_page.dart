@@ -228,12 +228,15 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               ),
                             ),
                             const SizedBox(height: 6),
-                            const Text(
-                              "We'll let you know when something new arrives.",
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textSecondary,
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 24),
+                              child: Text(
+                                "We'll let you know when something new arrives.",
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
+                                ),
                               ),
                             ),
                           ],
@@ -242,7 +245,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                     ],
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+                    padding: EdgeInsets.fromLTRB(16, 16, 16, 28 + MediaQuery.paddingOf(context).bottom),
                     itemCount: _notifications.length + 1,
                     itemBuilder: (context, index) {
                       if (index == _notifications.length) {

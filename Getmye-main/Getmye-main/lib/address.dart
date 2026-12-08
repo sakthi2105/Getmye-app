@@ -772,12 +772,16 @@ class _AddressScreenState extends State<AddressScreen> {
                 children: [
                   Row(
                     children: [
-                      const Text(
-                        "Use Current Location",
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF1E40AF),
+                      const Flexible(
+                        child: Text(
+                          "Use Current Location",
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF1E40AF),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),

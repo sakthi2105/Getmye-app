@@ -145,26 +145,35 @@ class OrderStatusPageState extends State<OrderStatusPage> {
                     onPressed: () => Navigator.pop(context),
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: [
-                      BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 8),
-                    ],
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(Icons.radar_rounded, size: 16, color: AppColors.primary),
-                      SizedBox(width: 8),
-                      Text(
-                        'Live Order Tracking',
-                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
-                      ),
-                    ],
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: [
+                        BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 8),
+                      ],
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.radar_rounded, size: 16, color: AppColors.primary),
+                        SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Live Order Tracking',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+                const SizedBox(width: 8),
                 Container(
                   decoration: BoxDecoration(
                     color: Colors.white,
@@ -232,36 +241,41 @@ class OrderStatusPageState extends State<OrderStatusPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Estimated Delivery',
-                            style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 2),
-                          Row(
-                            children: [
-                              Text(
-                                '20 - 25 mins',
-                                style: AppTypography.screenHeading.copyWith(fontSize: 22, color: AppColors.primaryDark),
-                              ),
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: AppColors.primaryLight,
-                                  borderRadius: BorderRadius.circular(8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Estimated Delivery',
+                              style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 2),
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                Text(
+                                  '20 - 25 mins',
+                                  style: AppTypography.screenHeading.copyWith(fontSize: 22, color: AppColors.primaryDark),
                                 ),
-                                child: const Text(
-                                  'ON TIME',
-                                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppColors.primaryDark),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primaryLight,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Text(
+                                    'ON TIME',
+                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppColors.primaryDark),
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
@@ -331,7 +345,9 @@ class OrderStatusPageState extends State<OrderStatusPage> {
                                 children: [
                                   Icon(Icons.phone_rounded, color: Colors.white, size: 18),
                                   SizedBox(width: 8),
-                                  Text('Calling delivery partner Mario (+91 94421 88920)...'),
+                                  Expanded(
+                                    child: Text('Calling delivery partner Mario (+91 94421 88920)...'),
+                                  ),
                                 ],
                               ),
                               backgroundColor: AppColors.primaryDark,
@@ -350,6 +366,26 @@ class OrderStatusPageState extends State<OrderStatusPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const PaymentPage()),
+                        );
+                      },
+                      icon: const Icon(Icons.payment_rounded),
+                      label: const Text('Pay Now'),
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 50),
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ),
                         ],
                       ),
                     ),
@@ -360,18 +396,6 @@ class OrderStatusPageState extends State<OrderStatusPage> {
           ),
         ],
       ),
-    floatingActionButton: FloatingActionButton.extended(
-      onPressed: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const PaymentPage()),
-        );
-      },
-      label: const Text('Pay Now'),
-      icon: const Icon(Icons.payment_rounded),
-      backgroundColor: AppColors.primary,
-    ),
-    floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
     );
   }
 
@@ -438,12 +462,13 @@ class OrderStatusPageState extends State<OrderStatusPage> {
                 ),
               ),
               const SizedBox(height: 6),
-              SizedBox(
-                width: 65,
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 68),
                 child: Text(
                   step['title'] as String,
                   textAlign: TextAlign.center,
                   maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: isDone ? FontWeight.w700 : FontWeight.w500,

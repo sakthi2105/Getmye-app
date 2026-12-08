@@ -27,6 +27,7 @@ Future<void> initNotifications() async {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -125,6 +126,18 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       title: 'GETMYE',
       theme: AppTheme.lightTheme,
       debugShowCheckedModeBanner: false,
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(
+            textScaler: media.textScaler.clamp(
+              minScaleFactor: 0.85,
+              maxScaleFactor: 1.3,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: widget.initialScreen ?? const SplashScreen(),
     );
   }
@@ -405,17 +418,22 @@ class _LoginPageState extends State<LoginPage> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
-          return Container(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(context).viewInsets.bottom + MediaQuery.paddingOf(context).bottom + 20,
-              top: 20,
-              left: 20,
-              right: 20,
-            ),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-            ),
+          return SafeArea(
+            bottom: false,
+            child: Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+              ),
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom + MediaQuery.paddingOf(context).bottom + 20,
+                top: 20,
+                left: 20,
+                right: 20,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -440,13 +458,15 @@ class _LoginPageState extends State<LoginPage> {
                         child: const Icon(Icons.lock_reset_rounded, color: AppColors.primaryDark, size: 22),
                       ),
                       const SizedBox(width: 10),
-                      Text(
-                        step == 1
-                            ? "Forgot Password"
-                            : step == 2
-                                ? "Verify Email OTP"
-                                : "Set New Password",
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                      Expanded(
+                        child: Text(
+                          step == 1
+                              ? "Forgot Password"
+                              : step == 2
+                                  ? "Verify Email OTP"
+                                  : "Set New Password",
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                        ),
                       ),
                     ],
                   ),
@@ -516,9 +536,9 @@ class _LoginPageState extends State<LoginPage> {
                     const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
-                      height: 50,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 50),
                           backgroundColor: AppColors.primary,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -903,6 +923,7 @@ class _LoginPageState extends State<LoginPage> {
                 ],
               ),
             ),
+          ),
           );
         },
       ),
@@ -1179,10 +1200,10 @@ class _LoginPageState extends State<LoginPage> {
                           // Action Button (Login or Create Account)
                           SizedBox(
                             width: double.infinity,
-                            height: 50,
                             child: ElevatedButton(
                               onPressed: _isLoading ? null : (_isSignUp ? _handleSignUp : _handleLogin),
                               style: ElevatedButton.styleFrom(
+                                minimumSize: const Size(double.infinity, 50),
                                 backgroundColor: _isSignUp ? const Color(0xFFF96E14) : AppColors.primary,
                                 foregroundColor: Colors.white,
                                 elevation: 0,
@@ -1197,9 +1218,12 @@ class _LoginPageState extends State<LoginPage> {
                                   : Row(
                                       mainAxisAlignment: MainAxisAlignment.center,
                                       children: [
-                                        Text(
-                                          _isSignUp ? 'Create Account' : 'Login with Password',
-                                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                        Flexible(
+                                          child: Text(
+                                            _isSignUp ? 'Create Account' : 'Login with Password',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                          ),
                                         ),
                                         const SizedBox(width: 8),
                                         const Icon(Icons.arrow_forward_rounded, size: 18),
@@ -1265,9 +1289,12 @@ class _LoginPageState extends State<LoginPage> {
                       children: const [
                         Icon(Icons.lock_rounded, size: 15, color: AppColors.primaryDark),
                         SizedBox(width: 6),
-                        Text(
-                          'Password Protected & Verified Session',
-                          style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                        Flexible(
+                          child: Text(
+                            'Password Protected & Verified Session',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                          ),
                         ),
                       ],
                     ),

@@ -1184,12 +1184,14 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               children: [
                                 const Icon(Icons.receipt_long_rounded, size: 16, color: Color(0xFF1D4ED8)),
                                 const SizedBox(width: 6),
-                                Text(
-                                  "Total Biriyani Quantity: $orderQuantity",
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF1D4ED8),
+                                Expanded(
+                                  child: Text(
+                                    "Total Biriyani Quantity: $orderQuantity",
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF1D4ED8),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1500,12 +1502,15 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           children: [
                             Icon(Icons.check_circle_rounded, size: 20, color: Colors.white),
                             SizedBox(width: 8),
-                            Text(
-                              "Accept Order",
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 15,
+                            Flexible(
+                              child: Text(
+                                "Accept Order",
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 15,
+                                ),
                               ),
                             ),
                           ],
@@ -2652,21 +2657,19 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
                                 children: [
-                                  const Flexible(
-                                    child: Text(
-                                      "Daily Milestone",
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.textPrimary,
-                                      ),
+                                  const Text(
+                                    "Daily Milestone",
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.textPrimary,
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                                     decoration: BoxDecoration(

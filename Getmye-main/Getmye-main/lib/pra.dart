@@ -88,43 +88,47 @@ class DeliveryDetailsPage extends StatelessWidget {
           },
         ),
       ),
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Column(
-            children: deliveries.map((delivery) {
-              return SizedBox(
-                width: double.infinity, // Makes it full width
-                height: 160, // Ensures uniform height
-                child: Container(
-                  margin: EdgeInsets.all(10),
-                  padding: EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(10),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.grey.shade300,
-                        blurRadius: 5,
-                        spreadRadius: 2,
-                        offset: Offset(0, 3),
-                      )
-                    ],
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Column(
+              children: deliveries.map((delivery) {
+                return SizedBox(
+                  width: double.infinity,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 150),
+                    margin: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.grey.shade300,
+                          blurRadius: 5,
+                          spreadRadius: 2,
+                          offset: const Offset(0, 3),
+                        )
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text("Customer: ${delivery['name']}", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 5),
+                        Text("Food Item: ${delivery['food']}", style: const TextStyle(fontSize: 14)),
+                        Text("Budget: ${delivery['budget']}", style: const TextStyle(fontSize: 14, color: AppColors.primary, fontWeight: FontWeight.bold)),
+                        Text("Address: ${delivery['address']}", style: const TextStyle(fontSize: 14)),
+                        Text("Delivery Time: ${delivery['time']}", style: const TextStyle(fontSize: 14, color: Colors.red)),
+                      ],
+                    ),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text("Customer: ${delivery['name']}", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                      SizedBox(height: 5),
-                      Text("Food Item: ${delivery['food']}", style: TextStyle(fontSize: 14)),
-                      Text("Budget: ${delivery['budget']}", style: const TextStyle(fontSize: 14, color: AppColors.primary, fontWeight: FontWeight.bold)),
-                      Text("Address: ${delivery['address']}", style: TextStyle(fontSize: 14)),
-                      Text("Delivery Time: ${delivery['time']}", style: TextStyle(fontSize: 14, color: Colors.red)),
-                    ],
-                  ),
-                ),
-              );
-            }).toList(),
+                );
+              }).toList(),
+            ),
           ),
         ),
       ),

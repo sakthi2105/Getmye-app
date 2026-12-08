@@ -51,44 +51,48 @@ class _WithdrawalPageState extends State<WithdrawalPage> {
           children: [
             Icon(Icons.shield_rounded, color: AppColors.primary),
             SizedBox(width: 8),
-            Text("Set Security PIN", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text("Set Security PIN", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "First-time setup: Please set a 4-digit security PIN for authorizing your withdrawals safely.",
-              style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.35),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: newPinController,
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              obscureText: true,
-              decoration: InputDecoration(
-                labelText: "Create 4-Digit PIN",
-                counterText: "",
-                prefixIcon: const Icon(Icons.pin_rounded, color: AppColors.primary),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "First-time setup: Please set a 4-digit security PIN for authorizing your withdrawals safely.",
+                style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.35),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: confirmPinController,
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              obscureText: true,
-              decoration: InputDecoration(
-                labelText: "Confirm 4-Digit PIN",
-                counterText: "",
-                prefixIcon: const Icon(Icons.check_circle_outline_rounded, color: AppColors.primary),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              const SizedBox(height: 14),
+              TextField(
+                controller: newPinController,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: "Create 4-Digit PIN",
+                  counterText: "",
+                  prefixIcon: const Icon(Icons.pin_rounded, color: AppColors.primary),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: confirmPinController,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: "Confirm 4-Digit PIN",
+                  counterText: "",
+                  prefixIcon: const Icon(Icons.check_circle_outline_rounded, color: AppColors.primary),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           ElevatedButton(
@@ -267,10 +271,13 @@ class _WithdrawalPageState extends State<WithdrawalPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        "Total Available Balance",
-                        style: TextStyle(fontSize: 14, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                      const Expanded(
+                        child: Text(
+                          "Total Available Balance",
+                          style: TextStyle(fontSize: 14, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         "₹${totalCash.toStringAsFixed(2)}",
                         style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: AppColors.textPrimary),
@@ -281,10 +288,13 @@ class _WithdrawalPageState extends State<WithdrawalPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        "Reserved Min. Balance",
-                        style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                      const Expanded(
+                        child: Text(
+                          "Reserved Min. Balance",
+                          style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         "₹${minBalance.toStringAsFixed(2)}",
                         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.red),
@@ -295,10 +305,13 @@ class _WithdrawalPageState extends State<WithdrawalPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        "Max Withdrawable Now",
-                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                      const Expanded(
+                        child: Text(
+                          "Max Withdrawable Now",
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         "₹${maxWithdrawAmount.toStringAsFixed(2)}",
                         style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: AppColors.primaryDark),
@@ -414,10 +427,10 @@ class _WithdrawalPageState extends State<WithdrawalPage> {
             // Transfer Funds Button
             SizedBox(
               width: double.infinity,
-              height: 52,
               child: ElevatedButton.icon(
                 onPressed: proceedToNextPage,
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 52),
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

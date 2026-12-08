@@ -669,12 +669,15 @@ class _DeliveryPartnerPriceRangeDialogState
                   children: [
                     Icon(Icons.send_rounded, size: 18, color: Colors.white),
                     SizedBox(width: 8),
-                    Text(
-                      "Send to Customer",
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                    Flexible(
+                      child: Text(
+                        "Send to Customer",
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ],
@@ -768,8 +771,11 @@ class _DeliveryPartnerPriceRangeDialogState
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: const Color(0xFFBFDBFE)),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            runSpacing: 4,
             children: [
               const Text(
                 "Estimated Range Sent: ",
@@ -937,9 +943,10 @@ class _CustomerPriceRangeDialogState extends State<CustomerPriceRangeDialog> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
               backgroundColor: Colors.white,
               insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
-              child: Padding(
-                padding: const EdgeInsets.all(22),
-                child: Column(
+              child: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.all(22),
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -1094,6 +1101,7 @@ class _CustomerPriceRangeDialogState extends State<CustomerPriceRangeDialog> {
                       ),
                     ),
                   ],
+                ),
                 ),
               ),
             );
@@ -1295,12 +1303,15 @@ class _CustomerPriceRangeDialogState extends State<CustomerPriceRangeDialog> {
                       children: [
                         Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
                         SizedBox(width: 8),
-                        Text(
-                          "Accept & Track Order",
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                        Flexible(
+                          child: Text(
+                            "Accept & Track Order",
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ],
