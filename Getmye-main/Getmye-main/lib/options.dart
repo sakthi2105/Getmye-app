@@ -289,7 +289,9 @@ class _ReportBugPageState extends State<ReportBugPage> {
           children: [
             const Icon(Icons.check_circle_rounded, color: AppColors.primary),
             const SizedBox(width: 8),
-            Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
         content: Text(message, style: const TextStyle(fontSize: 14)),
@@ -377,9 +379,9 @@ class _ReportBugPageState extends State<ReportBugPage> {
             const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   backgroundColor: AppColors.primary,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
@@ -494,7 +496,9 @@ class _RaiseComplaintPageState extends State<RaiseComplaintPage> {
           children: [
             const Icon(Icons.check_circle_rounded, color: AppColors.primary),
             const SizedBox(width: 8),
-            Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
         content: Text(message, style: const TextStyle(fontSize: 14)),
@@ -570,13 +574,14 @@ class _RaiseComplaintPageState extends State<RaiseComplaintPage> {
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
               value: _category,
+              isExpanded: true,
               decoration: InputDecoration(
                 labelText: "Issue Category",
                 filled: true,
                 fillColor: Colors.white,
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+              items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
               onChanged: (val) {
                 if (val != null) setState(() => _category = val);
               },
@@ -596,9 +601,9 @@ class _RaiseComplaintPageState extends State<RaiseComplaintPage> {
             const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   backgroundColor: AppColors.primary,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
@@ -696,7 +701,9 @@ class _SubmitFeedbackPageState extends State<SubmitFeedbackPage> {
           children: [
             const Icon(Icons.check_circle_rounded, color: AppColors.primary),
             const SizedBox(width: 8),
-            Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
         content: Text(message, style: const TextStyle(fontSize: 14)),
@@ -797,13 +804,14 @@ class _SubmitFeedbackPageState extends State<SubmitFeedbackPage> {
               alignment: Alignment.centerLeft,
               child: DropdownButtonFormField<String>(
                 value: _category,
+                isExpanded: true,
                 decoration: InputDecoration(
                   labelText: "Feedback Category",
                   filled: true,
                   fillColor: Colors.white,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
                 onChanged: (val) {
                   if (val != null) setState(() => _category = val);
                 },
@@ -826,9 +834,9 @@ class _SubmitFeedbackPageState extends State<SubmitFeedbackPage> {
 
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   backgroundColor: AppColors.primary,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),

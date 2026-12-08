@@ -168,9 +168,11 @@ class HelpPage extends StatelessWidget {
                       children: [
                         Icon(Icons.access_time_rounded, color: Colors.white70, size: 16),
                         SizedBox(width: 6),
-                        Text(
-                          "Support Timings: 8:00 AM - 10:00 PM (Daily)",
-                          style: TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w500),
+                        Flexible(
+                          child: Text(
+                            "Support Timings: 8:00 AM - 10:00 PM (Daily)",
+                            style: TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w500),
+                          ),
                         ),
                       ],
                     ),

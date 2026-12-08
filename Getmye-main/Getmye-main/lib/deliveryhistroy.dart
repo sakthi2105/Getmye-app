@@ -252,25 +252,34 @@ class _DeliveryListPageState extends State<DeliveryListPage> {
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Row(
-                                        children: [
-                                          Icon(
-                                            Icons.calendar_month_rounded,
-                                            size: 15,
-                                            color: isCancelled ? const Color(0xFFDC2626) : AppColors.primary,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            _formatDate(deliveredAt),
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w700,
-                                              color: isCancelled ? const Color(0xFFDC2626) : AppColors.primaryDark,
+                                      Flexible(
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.calendar_month_rounded,
+                                              size: 15,
+                                              color: isCancelled ? const Color(0xFFDC2626) : AppColors.primary,
                                             ),
-                                          ),
-                                        ],
+                                            const SizedBox(width: 6),
+                                            Flexible(
+                                              child: Text(
+                                                _formatDate(deliveredAt),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: isCancelled ? const Color(0xFFDC2626) : AppColors.primaryDark,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
+                                      const SizedBox(width: 8),
                                       Row(
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Icon(
                                             Icons.access_time_rounded,
@@ -296,45 +305,52 @@ class _DeliveryListPageState extends State<DeliveryListPage> {
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Row(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color: isCancelled ? const Color(0xFFFEE2E2) : AppColors.primaryLight,
-                                            borderRadius: BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            orderId,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w800,
-                                              color: isCancelled ? const Color(0xFFDC2626) : AppColors.primaryDark,
+                                    Expanded(
+                                      child: Row(
+                                        children: [
+                                          Flexible(
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: isCancelled ? const Color(0xFFFEE2E2) : AppColors.primaryLight,
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                orderId,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: isCancelled ? const Color(0xFFDC2626) : AppColors.primaryDark,
+                                                ),
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color: isCancelled
-                                                ? const Color(0xFFFEE2E2)
-                                                : (isDelivered ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7)),
-                                            borderRadius: BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            status,
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w800,
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                            decoration: BoxDecoration(
                                               color: isCancelled
-                                                  ? const Color(0xFFDC2626)
-                                                  : (isDelivered ? const Color(0xFF15803D) : const Color(0xFFB45309)),
+                                                  ? const Color(0xFFFEE2E2)
+                                                  : (isDelivered ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7)),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              status,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w800,
+                                                color: isCancelled
+                                                    ? const Color(0xFFDC2626)
+                                                    : (isDelivered ? const Color(0xFF15803D) : const Color(0xFFB45309)),
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
+                                    const SizedBox(width: 8),
                                     Text(
                                       "₹${grandTotal.toStringAsFixed(0)}",
                                       style: TextStyle(
@@ -402,17 +418,23 @@ class _DeliveryListPageState extends State<DeliveryListPage> {
                                   children: [
                                     const Icon(Icons.person_rounded, size: 16, color: AppColors.textSecondary),
                                     const SizedBox(width: 8),
-                                    Text(
-                                      cName,
-                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-                                    ),
-                                    if (cPhone.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        "($cPhone)",
-                                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                    Expanded(
+                                      child: Wrap(
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        spacing: 6,
+                                        children: [
+                                          Text(
+                                            cName,
+                                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+                                          ),
+                                          if (cPhone.isNotEmpty)
+                                            Text(
+                                              "($cPhone)",
+                                              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                            ),
+                                        ],
                                       ),
-                                    ],
+                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 8),
@@ -437,16 +459,23 @@ class _DeliveryListPageState extends State<DeliveryListPage> {
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Row(
-                                      children: [
-                                        const Icon(Icons.payments_outlined, size: 15, color: AppColors.textMuted),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          payMethod,
-                                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                                        ),
-                                      ],
+                                    Expanded(
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.payments_outlined, size: 15, color: AppColors.textMuted),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              payMethod,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
+                                    const SizedBox(width: 8),
                                     if (isDelivered)
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

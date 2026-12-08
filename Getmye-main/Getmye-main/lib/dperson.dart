@@ -245,50 +245,53 @@ class _DeliveryPersonDetailsPageState
         builder: (context, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text("Confirm Details", style: TextStyle(fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                "Please select a time slot and read instructions before confirming.",
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 15),
-              DropdownButtonFormField<String>(
-                value: _selectedTimeSlot,
-                decoration: InputDecoration(
-                  labelText: "Select a Time Slot",
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "Please select a time slot and read instructions before confirming.",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
                 ),
-                items: const [
-                  DropdownMenuItem(value: "10:00 AM", child: Text("10:00 AM")),
-                  DropdownMenuItem(value: "12:00 PM", child: Text("12:00 PM")),
-                  DropdownMenuItem(value: "3:00 PM", child: Text("3:00 PM")),
-                  DropdownMenuItem(value: "6:00 PM", child: Text("6:00 PM")),
-                ],
-                onChanged: (val) {
-                  if (val != null) {
-                    setDialogState(() => _selectedTimeSlot = val);
-                    setState(() => _selectedTimeSlot = val);
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.background,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.border),
+                const SizedBox(height: 15),
+                DropdownButtonFormField<String>(
+                  value: _selectedTimeSlot,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: "Select a Time Slot",
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: "10:00 AM", child: Text("10:00 AM")),
+                    DropdownMenuItem(value: "12:00 PM", child: Text("12:00 PM")),
+                    DropdownMenuItem(value: "3:00 PM", child: Text("3:00 PM")),
+                    DropdownMenuItem(value: "6:00 PM", child: Text("6:00 PM")),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      setDialogState(() => _selectedTimeSlot = val);
+                      setState(() => _selectedTimeSlot = val);
+                    }
+                  },
                 ),
-                child: const Text(
-                  "Instructions:\n1. Ensure all details are correct.\n2. Carry Aadhaar & PAN card.\n3. Arrive on time for verification.",
-                  style: TextStyle(fontSize: 13, height: 1.4, color: AppColors.textPrimary),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: const Text(
+                    "Instructions:\n1. Ensure all details are correct.\n2. Carry Aadhaar & PAN card.\n3. Arrive on time for verification.",
+                    style: TextStyle(fontSize: 13, height: 1.4, color: AppColors.textPrimary),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -376,13 +379,15 @@ class _DeliveryPersonDetailsPageState
                 const Divider(thickness: 1),
               ]),
             ),
-            SliverAppBar(
-              backgroundColor: AppColors.primaryLight,
-              pinned: true,
-              automaticallyImplyLeading: false,
-              title: const Text(
-                "Bank Details",
-                style: TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.bold, fontSize: 16),
+            SliverToBoxAdapter(
+              child: Container(
+                width: double.infinity,
+                color: AppColors.primaryLight,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: const Text(
+                  "Bank Details",
+                  style: TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.bold, fontSize: 16),
+                ),
               ),
             ),
             SliverList(

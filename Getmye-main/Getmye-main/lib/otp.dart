@@ -333,10 +333,10 @@ class _OtpScreenState extends State<OtpScreen> {
                         // Submit Button
                         SizedBox(
                           width: double.infinity,
-                          height: 50,
                           child: ElevatedButton(
                             onPressed: _isButtonEnabled ? _onOtpSubmit : null,
                             style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(double.infinity, 50),
                               backgroundColor: AppColors.primary,
                               foregroundColor: Colors.white,
                               disabledBackgroundColor: AppColors.border,
@@ -362,8 +362,11 @@ class _OtpScreenState extends State<OtpScreen> {
                   const SizedBox(height: 24),
 
                   // Resend Action
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    runSpacing: 4,
                     children: [
                       const Text(
                         "Didn't receive the code? ",

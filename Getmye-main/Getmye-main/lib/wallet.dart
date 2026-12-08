@@ -107,14 +107,19 @@ class _WalletPageState extends State<WalletPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'Total Balance',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: Colors.white70,
+                      const Expanded(
+                        child: Text(
+                          'Total Balance',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: Colors.white70,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -122,6 +127,7 @@ class _WalletPageState extends State<WalletPage> {
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: const Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.shield_outlined, size: 14, color: Colors.white),
                             SizedBox(width: 4),
@@ -157,41 +163,47 @@ class _WalletPageState extends State<WalletPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Withdrawable',
-                            style: TextStyle(fontSize: 12, color: Colors.white70),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '₹${withdrawableAmount.toStringAsFixed(2)}',
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Withdrawable',
+                              style: TextStyle(fontSize: 12, color: Colors.white70),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              '₹${withdrawableAmount.toStringAsFixed(2)}',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          const Text(
-                            'Reserved Min. Balance',
-                            style: TextStyle(fontSize: 12, color: Colors.white70),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '₹${minimumBalance.toStringAsFixed(2)}',
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white70,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            const Text(
+                              'Reserved Min. Balance',
+                              textAlign: TextAlign.end,
+                              style: TextStyle(fontSize: 12, color: Colors.white70),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              '₹${minimumBalance.toStringAsFixed(2)}',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -231,7 +243,6 @@ class _WalletPageState extends State<WalletPage> {
             // Action Buttons
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton.icon(
                 icon: const Icon(Icons.arrow_upward_rounded, size: 20),
                 label: const Text('Withdraw Funds'),
@@ -244,6 +255,7 @@ class _WalletPageState extends State<WalletPage> {
                       }
                     : null,
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
@@ -257,7 +269,6 @@ class _WalletPageState extends State<WalletPage> {
 
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: OutlinedButton.icon(
                 icon: const Icon(Icons.history_rounded, size: 20),
                 label: const Text('Transaction History'),
@@ -268,6 +279,7 @@ class _WalletPageState extends State<WalletPage> {
                   );
                 },
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   foregroundColor: AppColors.primaryDark,
                   side: const BorderSide(color: AppColors.border, width: 1.5),
                   backgroundColor: Colors.white,
@@ -282,7 +294,6 @@ class _WalletPageState extends State<WalletPage> {
 
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton.icon(
                 icon: const Icon(Icons.payments_outlined, size: 20),
                 label: const Text('COD Settlement'),
@@ -293,6 +304,7 @@ class _WalletPageState extends State<WalletPage> {
                   );
                 },
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   backgroundColor: AppColors.primaryLight,
                   foregroundColor: AppColors.primaryDark,
                   elevation: 0,

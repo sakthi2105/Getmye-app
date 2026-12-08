@@ -217,7 +217,9 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
           children: [
             Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 26),
             SizedBox(width: 8),
-            Text("Cancel Order", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Expanded(
+              child: Text("Cancel Order", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            ),
           ],
         ),
         content: const Text(
@@ -435,6 +437,10 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
                                   decoration: const InputDecoration(
                                     counterText: '',
                                     border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    filled: false,
+                                    contentPadding: EdgeInsets.zero,
                                   ),
                                 ),
                               ),
@@ -444,10 +450,10 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
                         const SizedBox(height: 18),
                         SizedBox(
                           width: double.infinity,
-                          height: 48,
                           child: ElevatedButton(
                             onPressed: otpFilled ? completeOrder : null,
                             style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(double.infinity, 48),
                               backgroundColor:
                                   otpFilled ? AppColors.primary : Colors.grey.shade300,
                               foregroundColor: Colors.white,
@@ -493,7 +499,6 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
                         // Cancel Order Button (Dim & disabled for 15 minutes, active red afterwards)
                         SizedBox(
                           width: double.infinity,
-                          height: 48,
                           child: OutlinedButton.icon(
                             onPressed: _canCancel && !_isCancelling ? _showCancelConfirmationDialog : null,
                             icon: _isCancelling

@@ -76,8 +76,10 @@ class _DeliveryPageState extends State<DeliveryPage> {
           ),
           SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(
-              child: Card(
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: Card(
                 elevation: 2,
                 color: Colors.white,
                 margin: const EdgeInsets.all(20),
@@ -133,9 +135,9 @@ class _DeliveryPageState extends State<DeliveryPage> {
                       const SizedBox(height: 20),
                       SizedBox(
                         width: double.infinity,
-                        height: 48,
                         child: ElevatedButton(
                           style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 48),
                             backgroundColor: AppColors.danger,
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -148,6 +150,7 @@ class _DeliveryPageState extends State<DeliveryPage> {
                     ],
                   ),
                 ),
+              ),
               ),
             ),
           ),

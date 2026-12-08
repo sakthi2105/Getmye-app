@@ -39,9 +39,11 @@ class AdminDashboardPage extends StatelessWidget {
         iconTheme: const IconThemeData(color: AppColors.textPrimary),
         centerTitle: true,
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: ListView(
+      body: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: ListView(
           children: deliveryPersons.map((person) {
             return Card(
               margin: const EdgeInsets.symmetric(vertical: 8),
@@ -117,6 +119,7 @@ class AdminDashboardPage extends StatelessWidget {
               ),
             );
           }).toList(),
+        ),
         ),
       ),
     );

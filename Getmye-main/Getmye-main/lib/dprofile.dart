@@ -134,7 +134,7 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
             children: [
               Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
               SizedBox(width: 8),
-              Text("Profile updated successfully!"),
+              Expanded(child: Text("Profile updated successfully!")),
             ],
           ),
           backgroundColor: AppColors.primaryDark,
@@ -153,9 +153,11 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
-        return Container(
-          padding: const EdgeInsets.all(16),
-          child: Column(
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -215,6 +217,7 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                 },
               ),
             ],
+            ),
           ),
         );
       },
@@ -322,7 +325,9 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
             children: [
               Icon(Icons.logout_rounded, color: AppColors.danger, size: 22),
               SizedBox(width: 8),
-              Text('Partner Sign Out', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
+              Expanded(
+                child: Text('Partner Sign Out', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
+              ),
             ],
           ),
           content: const Text('Are you sure you want to sign out from your Delivery Partner console?'),
@@ -478,35 +483,42 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.account_balance_rounded, color: AppColors.primary, size: 20),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              "Bank Details",
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                              ),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.account_balance_rounded, color: AppColors.primary, size: 20),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  "Bank Details",
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                if (bankAccount.isNotEmpty)
+                                  Text(
+                                    "$bankName • $bankAccount",
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                  )
+                                else
+                                  const Text(
+                                    "Tap to add bank account",
+                                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                  ),
+                              ],
                             ),
-                            if (bankAccount.isNotEmpty)
-                              Text(
-                                "$bankName • $bankAccount",
-                                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                              )
-                            else
-                              const Text(
-                                "Tap to add bank account",
-                                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                              ),
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     const Icon(Icons.chevron_right_rounded, color: AppColors.textSecondary),
                   ],
                 ),
@@ -517,9 +529,9 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
             // Save Changes Button
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
@@ -539,9 +551,9 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
             // Logout Button
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
                   foregroundColor: AppColors.danger,
                   side: const BorderSide(color: Color(0xFFFCA5A5), width: 1.5),
                   shape: RoundedRectangleBorder(

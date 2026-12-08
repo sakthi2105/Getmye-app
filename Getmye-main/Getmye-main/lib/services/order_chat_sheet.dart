@@ -222,16 +222,23 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final media = MediaQuery.of(context);
+    final bottomInset = media.viewInsets.bottom;
+    final topPadding = media.padding.top;
+    final availableHeight = (media.size.height - bottomInset - topPadding - 16)
+        .clamp(220.0, media.size.height * 0.78);
     final isCustomer = widget.senderRole == 'customer';
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.75 + bottomInset,
-      margin: EdgeInsets.only(bottom: bottomInset),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SafeArea(
+        bottom: false,
+        child: Container(
+          height: availableHeight,
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
       child: Column(
         children: [
           // Drag Handle
@@ -301,31 +308,36 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
                 ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
                 : _messages.isEmpty
                     ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: AppColors.primaryLight,
-                                shape: BoxShape.circle,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primaryLight,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.primaryDark, size: 30),
                               ),
-                              child: const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.primaryDark, size: 30),
-                            ),
-                            const SizedBox(height: 10),
-                            const Text(
-                              "No messages yet for this order",
-                              style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textSecondary, fontSize: 14),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              isCustomer
-                                  ? "Say hi or share landmarks with your delivery partner!"
-                                  : "Ask for location updates or give delivery ETA!",
-                              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
+                              const SizedBox(height: 10),
+                              const Text(
+                                "No messages yet for this order",
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textSecondary, fontSize: 14),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                isCustomer
+                                    ? "Say hi or share landmarks with your delivery partner!"
+                                    : "Ask for location updates or give delivery ETA!",
+                                style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                          ),
                         ),
                       )
                     : ListView.builder(
@@ -456,6 +468,8 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
             ),
           ),
         ],
+      ),
+        ),
       ),
     );
   }

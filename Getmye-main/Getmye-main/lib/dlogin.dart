@@ -228,17 +228,22 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
-          return Container(
-            padding: EdgeInsets.only(
-              left: 24,
-              right: 24,
-              top: 20,
-              bottom: MediaQuery.of(context).viewInsets.bottom + MediaQuery.paddingOf(context).bottom + 24,
-            ),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-            ),
+          return SafeArea(
+            bottom: false,
+            child: Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+              ),
+              padding: EdgeInsets.only(
+                left: 24,
+                right: 24,
+                top: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + MediaQuery.paddingOf(context).bottom + 24,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -330,9 +335,9 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                     const SizedBox(height: 18),
                     SizedBox(
                       width: double.infinity,
-                      height: 48,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 48),
                           backgroundColor: AppColors.primary,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -722,6 +727,7 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                 ],
               ),
             ),
+            ),
           );
         },
       ),
@@ -940,10 +946,10 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                           // Action Button: Login Only
                           SizedBox(
                             width: double.infinity,
-                            height: 50,
                             child: ElevatedButton(
                               onPressed: _isLoading ? null : _handlePartnerLogin,
                               style: ElevatedButton.styleFrom(
+                                minimumSize: const Size(double.infinity, 50),
                                 backgroundColor: AppColors.primary,
                                 foregroundColor: Colors.white,
                                 elevation: 0,
@@ -958,9 +964,12 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                                   : const Row(
                                       mainAxisAlignment: MainAxisAlignment.center,
                                       children: [
-                                        Text(
-                                          'Login to Partner Console',
-                                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                        Flexible(
+                                          child: Text(
+                                            'Login to Partner Console',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                          ),
                                         ),
                                         SizedBox(width: 8),
                                         Icon(Icons.arrow_forward_rounded, size: 18),
@@ -979,9 +988,12 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                       children: [
                         Icon(Icons.lock_rounded, size: 15, color: AppColors.primaryDark),
                         SizedBox(width: 6),
-                        Text(
-                          'Authorized Delivery Partners Only',
-                          style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                        Flexible(
+                          child: Text(
+                            'Authorized Delivery Partners Only',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                          ),
                         ),
                       ],
                     ),

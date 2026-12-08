@@ -339,10 +339,10 @@ class _EditAddressPageState extends State<EditAddressPage> {
 
                   SizedBox(
                     width: double.infinity,
-                    height: 50,
                     child: ElevatedButton(
                       onPressed: _saveAddress,
                       style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 50),
                         backgroundColor: AppColors.primary,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),

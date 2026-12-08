@@ -74,43 +74,47 @@ class _WalletPinSetupScreenState extends State<WalletPinSetupScreen> {
           children: [
             Icon(Icons.lock_reset_rounded, color: AppColors.primary),
             SizedBox(width: 8),
-            Text("Reset Wallet PIN", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text("Reset Wallet PIN", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "Verify your registered mobile number to reset PIN:",
-              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: phoneController,
-              keyboardType: TextInputType.phone,
-              decoration: InputDecoration(
-                labelText: "Registered Mobile Number",
-                hintText: "9876543210",
-                prefixText: "+91 ",
-                prefixIcon: const Icon(Icons.phone_rounded, color: AppColors.primary),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "Verify your registered mobile number to reset PIN:",
+                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: newPinController,
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              obscureText: true,
-              decoration: InputDecoration(
-                labelText: "Enter New 4-Digit PIN",
-                counterText: "",
-                prefixIcon: const Icon(Icons.pin_rounded, color: AppColors.primary),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: phoneController,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(
+                  labelText: "Registered Mobile Number",
+                  hintText: "9876543210",
+                  prefixText: "+91 ",
+                  prefixIcon: const Icon(Icons.phone_rounded, color: AppColors.primary),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: newPinController,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: "Enter New 4-Digit PIN",
+                  counterText: "",
+                  prefixIcon: const Icon(Icons.pin_rounded, color: AppColors.primary),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -378,10 +382,10 @@ class _WalletPinSetupScreenState extends State<WalletPinSetupScreen> {
                   // Submit Button
                   SizedBox(
                     width: double.infinity,
-                    height: 52,
                     child: ElevatedButton.icon(
                       onPressed: _submitPin,
                       style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 52),
                         backgroundColor: AppColors.primary,
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(

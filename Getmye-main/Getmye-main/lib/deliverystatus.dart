@@ -87,9 +87,11 @@ class _DeliveryStatusPageState extends State<DeliveryStatusPage> {
           onPressed: _handleCallButtonTap,
         ),
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 88.0),
+          child: Column(
           children: [
             if (!isOrderDeclined) ...[
               const Text("Order Preference", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
@@ -183,6 +185,7 @@ class _DeliveryStatusPageState extends State<DeliveryStatusPage> {
             ],
           ],
         ),
+      ),
       ),
     );
   }
