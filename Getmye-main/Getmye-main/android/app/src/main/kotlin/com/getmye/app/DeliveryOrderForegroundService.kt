@@ -69,6 +69,10 @@ class DeliveryOrderForegroundService : Service() {
         var instance: DeliveryOrderForegroundService? = null
         var isAlarmActive = false
         var currentAlarmOrderId: String? = null
+        @Volatile
+        var isAppInForeground = false
+        @Volatile
+        var isFlutterSocketConnected = false
 
         fun startCustomerService(context: Context, baseUrl: String, orderId: String) {
             val intent = Intent(context, DeliveryOrderForegroundService::class.java).apply {
@@ -482,6 +486,8 @@ class DeliveryOrderForegroundService : Service() {
 
     private fun checkPendingOrders() {
         if (!isServiceRunning) return
+        // When Flutter UI is in foreground and Socket.IO is live, skip redundant native HTTP polling.
+        if (isAppInForeground && isFlutterSocketConnected) return
         if (isCustomerMode) {
             checkCustomerOrder()
             return
@@ -502,7 +508,8 @@ class DeliveryOrderForegroundService : Service() {
 
         val prefs = getSharedPreferences("getmye_service_prefs", Context.MODE_PRIVATE)
         val bUrl = baseUrl ?: prefs.getString("base_url", null) ?: "http://192.168.29.196:5000"
-        val pId = partnerId ?: prefs.getString("partner_id", null) ?: "DP001"
+        val pId = (partnerId ?: prefs.getString("partner_id", null) ?: "").trim()
+        if (pId.isEmpty()) return
 
         var conn: HttpURLConnection? = null
         try {

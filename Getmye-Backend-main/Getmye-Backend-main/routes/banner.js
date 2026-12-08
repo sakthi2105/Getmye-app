@@ -147,6 +147,7 @@ router.post('/upload', async (req, res) => {
     });
 
     await newBanner.save();
+    slidingImageCache.delete(bannerId);
     res.status(201).json({
       success: true,
       message: 'Offer banner uploaded and published successfully!',
@@ -208,15 +209,75 @@ router.post('/toggle/:id', async (req, res) => {
 // 🎠 SLIDING BANNERS (REGULAR USER CAROUSEL BANNERS)
 // =========================================================================
 
+// In-memory cache for sliding banner binary images so repeated requests are instant
+const slidingImageCache = new Map();
+
+// GET /api/banner/sliding/image/:id - Serve decoded binary image for a sliding banner
+router.get('/sliding/image/:id', async (req, res) => {
+  try {
+    const cleanId = String(req.params.id || '').trim();
+    if (!cleanId) return res.status(400).send('Invalid banner id');
+
+    const cached = slidingImageCache.get(cleanId);
+    if (cached) {
+      res.set('Content-Type', cached.mime);
+      res.set('Cache-Control', 'public, max-age=86400');
+      return res.send(cached.buffer);
+    }
+
+    const filter = buildIdFilter(cleanId);
+    const banner = await SlidingBanner.findOne(filter).select('banner_id image_base64').lean();
+    if (!banner || !banner.image_base64) {
+      return res.status(404).send('Image not found');
+    }
+
+    const raw = banner.image_base64.trim();
+    let mime = 'image/webp';
+    let b64 = raw;
+    if (raw.startsWith('data:')) {
+      const commaIdx = raw.indexOf(',');
+      if (commaIdx !== -1) {
+        const header = raw.slice(5, commaIdx);
+        const semiIdx = header.indexOf(';');
+        if (semiIdx !== -1) mime = header.slice(0, semiIdx) || mime;
+        b64 = raw.slice(commaIdx + 1);
+      }
+    }
+
+    const buffer = Buffer.from(b64, 'base64');
+    slidingImageCache.set(cleanId, { mime, buffer });
+    if (banner.banner_id) slidingImageCache.set(banner.banner_id, { mime, buffer });
+
+    res.set('Content-Type', mime);
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Error serving sliding banner image:', err);
+    return res.status(500).send('Failed to load image');
+  }
+});
+
 // GET /api/banner/sliding/active - Retrieve all active sliding banners for Regular Customer Home
 router.get('/sliding/active', async (req, res) => {
   try {
     const banners = await SlidingBanner.find({ is_active: true })
+      .select('-image_base64')
       .sort({ order_index: 1, updated_at: -1 })
       .lean();
 
     if (banners && banners.length > 0) {
-      return res.json({ success: true, count: banners.length, banners });
+      const baseOrigin = `${req.protocol}://${req.get('host')}`;
+      const formatted = banners.map((b) => {
+        if (!b.image_url && b.banner_id) {
+          const ver = b.updated_at ? new Date(b.updated_at).getTime() : 1;
+          return {
+            ...b,
+            image_url: `${baseOrigin}/api/banner/sliding/image/${encodeURIComponent(b.banner_id)}?v=${ver}`
+          };
+        }
+        return b;
+      });
+      return res.json({ success: true, count: formatted.length, banners: formatted });
     }
     return res.json({ success: true, count: DEFAULT_SLIDING_BANNERS.length, banners: DEFAULT_SLIDING_BANNERS });
   } catch (err) {
@@ -278,6 +339,7 @@ router.post('/sliding/upload', async (req, res) => {
     });
 
     await newBanner.save();
+    slidingImageCache.delete(bannerId);
     res.status(201).json({
       success: true,
       message: 'Sliding banner created successfully!',
@@ -333,6 +395,7 @@ router.put('/sliding/:id', async (req, res) => {
       return res.status(404).json({ error: 'Sliding banner not found' });
     }
 
+    slidingImageCache.clear();
     res.json({ success: true, message: 'Sliding banner updated', banner: updated });
   } catch (err) {
     console.error('Error updating sliding banner:', err);
@@ -360,6 +423,7 @@ router.delete('/sliding/:id', async (req, res) => {
       }
     }
 
+    slidingImageCache.clear();
     res.json({
       success: true,
       message: 'Sliding banner deleted successfully',
@@ -403,6 +467,7 @@ router.post('/sliding/toggle/:id', async (req, res) => {
     banner.is_active = !banner.is_active;
     await banner.save();
 
+    slidingImageCache.clear();
     res.json({ success: true, message: `Banner is now ${banner.is_active ? 'active' : 'inactive'}`, banner });
   } catch (err) {
     console.error('Error toggling sliding banner:', err);

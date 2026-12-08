@@ -74,8 +74,21 @@ class ApiConfig {
   static Uri get orderRespondPriceRange => Uri.parse('$baseUrl/api/order/price-range/respond');
   static Uri get orderUpdateChecklist => Uri.parse('$baseUrl/api/order/checklist/update');
   static Uri get orderWaitingCustomer => Uri.parse('$baseUrl/api/order/waiting-customer');
-  static Uri orderNotifications(String userId) => Uri.parse('$baseUrl/api/order/notifications/$userId');
-  static Uri orderNotificationsAll(String userId) => Uri.parse('$baseUrl/api/order/notifications/$userId?all=true');
+  static Uri orderNotifications(String userId, {String? phone}) {
+    final uri = Uri.parse('$baseUrl/api/order/notifications/$userId');
+    if (phone != null && phone.trim().isNotEmpty) {
+      return uri.replace(queryParameters: {'phone': phone.trim()});
+    }
+    return uri;
+  }
+  static Uri orderNotificationsAll(String userId, {String? phone}) {
+    final params = <String, String>{'all': 'true'};
+    if (phone != null && phone.trim().isNotEmpty) {
+      params['phone'] = phone.trim();
+    }
+    return Uri.parse('$baseUrl/api/order/notifications/$userId')
+        .replace(queryParameters: params);
+  }
   static Uri get orderNotificationsMarkRead => Uri.parse('$baseUrl/api/order/notifications/mark-read');
   static Uri orderNotificationsClear(String userId) => Uri.parse('$baseUrl/api/order/notifications/clear/$userId');
   static Uri orderNotificationDelete(String notificationId) => Uri.parse('$baseUrl/api/order/notifications/item/$notificationId');

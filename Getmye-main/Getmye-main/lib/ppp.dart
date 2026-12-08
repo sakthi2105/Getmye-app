@@ -20,6 +20,7 @@ import 'api_config.dart';
 import 'services/order_chat_sheet.dart';
 import 'services/app_notification_service.dart';
 import 'services/alarm_service.dart';
+import 'services/socket_service.dart';
 import 'widgets/customer_bottom_nav_bar.dart';
 import 'widgets/price_range_dialogs.dart';
 import 'theme/app_theme.dart';
@@ -98,63 +99,66 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => CustomerPriceRangeDialog(
-        orderId: orderId,
-        partnerName: partnerName,
-        partnerPhone: partnerPhone,
-        partnerPhoto: partnerPhoto,
-        priceRange: priceRange,
-        onAccepted: () {
-          _isShowingPriceRangeDialog = false;
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const PaymentPage()),
-          );
-        },
-        onFindAnotherPartner: () async {
-          _isShowingPriceRangeDialog = false;
-          _lastPromptedPriceRange = null;
-          final p = await SharedPreferences.getInstance();
-          await p.setBool('active_order_partner_accepted', false);
-          await p.remove('has_notified_partner_accepted_$orderId');
-          await p.remove('active_order_partner_name');
-          await p.remove('active_order_partner_phone');
-          await p.remove('active_order_partner_id');
-          await p.remove('active_order_partner_image');
-          await p.remove('active_order_partner_pic');
-          await p.setString('active_order_status', 'pending');
+      builder:
+          (_) => CustomerPriceRangeDialog(
+            orderId: orderId,
+            partnerName: partnerName,
+            partnerPhone: partnerPhone,
+            partnerPhoto: partnerPhoto,
+            priceRange: priceRange,
+            onAccepted: () {
+              _isShowingPriceRangeDialog = false;
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const PaymentPage()),
+              );
+            },
+            onFindAnotherPartner: () async {
+              _isShowingPriceRangeDialog = false;
+              _lastPromptedPriceRange = null;
+              final p = await SharedPreferences.getInstance();
+              await p.setBool('active_order_partner_accepted', false);
+              await p.remove('has_notified_partner_accepted_$orderId');
+              await p.remove('active_order_partner_name');
+              await p.remove('active_order_partner_phone');
+              await p.remove('active_order_partner_id');
+              await p.remove('active_order_partner_image');
+              await p.remove('active_order_partner_pic');
+              await p.setString('active_order_status', 'pending');
 
-          if (mounted) {
-            setState(() {
-              hasRiderAccepted = false;
-              isSearchingRider = true;
-              showCancelButtonContainer = true;
-              showDeliveryDetails = true;
-              assignedPartnerName = '';
-              assignedPartnerPhone = '';
-              assignedPartnerId = '';
-              assignedPartnerProfileImage = null;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text("Price range declined. Searching for next delivery partner..."),
-                backgroundColor: Color(0xFF2563EB),
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-          }
-        },
-        onStopOrder: () async {
-          _isShowingPriceRangeDialog = false;
-          _lastPromptedPriceRange = null;
-          final p = await SharedPreferences.getInstance();
-          await p.setBool('has_active_order', false);
-          await p.remove('active_order_id');
-          await p.setString('active_order_status', 'cancelled');
-          await p.remove('active_order_partner_accepted');
-          await p.remove('active_order_partner_name');
-          await p.remove('active_order_partner_phone');
-          await p.remove('active_order_partner_id');
+              if (mounted) {
+                setState(() {
+                  hasRiderAccepted = false;
+                  isSearchingRider = true;
+                  showCancelButtonContainer = true;
+                  showDeliveryDetails = true;
+                  assignedPartnerName = '';
+                  assignedPartnerPhone = '';
+                  assignedPartnerId = '';
+                  assignedPartnerProfileImage = null;
+                });
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      "Price range declined. Searching for next delivery partner...",
+                    ),
+                    backgroundColor: Color(0xFF2563EB),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
+            },
+            onStopOrder: () async {
+              _isShowingPriceRangeDialog = false;
+              _lastPromptedPriceRange = null;
+              final p = await SharedPreferences.getInstance();
+              await p.setBool('has_active_order', false);
+              await p.remove('active_order_id');
+              await p.setString('active_order_status', 'cancelled');
+              await p.remove('active_order_partner_accepted');
+              await p.remove('active_order_partner_name');
+              await p.remove('active_order_partner_phone');
+              await p.remove('active_order_partner_id');
 
               if (mounted) {
                 setState(() {
@@ -212,7 +216,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _riderTrackingTimer;
   Timer? _inOrderChatTimer;
   Timer? _customerNotificationTimer;
+  StreamSubscription<Map<String, dynamic>>? _partnerAvailSub;
+  StreamSubscription<Map<String, dynamic>>? _socketOrderStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketOrderMsgSub;
+  StreamSubscription<Map<String, dynamic>>? _socketTrackingSub;
+  StreamSubscription<bool>? _socketConnSub;
+  String? _activePolledOrderId;
   bool _isCheckingCustomerNotifs = false;
+  bool _isShowingPartnerAvailableDialog = false;
+  BuildContext? _partnerUnavailableDialogCtx;
   bool _isPollingRider = false;
   bool _isFetchingChat = false;
   bool _isFetchingRiderLoc = false;
@@ -304,9 +316,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     text: '1',
   );
   final TextEditingController _chatMsgController = TextEditingController();
-  final TextEditingController _customLocationTextController = TextEditingController();
-  final TextEditingController _deliveryLocationController = TextEditingController();
-  final TextEditingController _preferredShopController = TextEditingController();
+  final TextEditingController _customLocationTextController =
+      TextEditingController();
+  final TextEditingController _deliveryLocationController =
+      TextEditingController();
+  final TextEditingController _preferredShopController =
+      TextEditingController();
   final FocusNode _foodFocusNode = FocusNode();
   final FocusNode _budgetFocusNode = FocusNode();
   final GlobalKey _orderFormCardKey = GlobalKey();
@@ -422,9 +437,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _startRegularBannerAutoSlide() {
     _bannerTimer?.cancel();
-    if (_carouselBanners.isEmpty) return;
+    if (_carouselBanners.length <= 1) return;
     _bannerTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
-      if (_bannerPageController.hasClients && _carouselBanners.isNotEmpty) {
+      if (_bannerPageController.hasClients && _carouselBanners.length > 1) {
         int nextPage = (_currentBannerIndex + 1) % _carouselBanners.length;
         _bannerPageController.animateToPage(
           nextPage,
@@ -436,7 +451,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   String _todayIstDateKey() {
-    final ist = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+    final ist = DateTime.now().toUtc().add(
+      const Duration(hours: 5, minutes: 30),
+    );
     final y = ist.year.toString().padLeft(4, '0');
     final m = ist.month.toString().padLeft(2, '0');
     final d = ist.day.toString().padLeft(2, '0');
@@ -451,7 +468,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return '$y-$m-$d';
   }
 
-  Future<void> _checkFirstTimeOfferStatus({bool forceServerCheck = false}) async {
+  Future<void> _checkFirstTimeOfferStatus({
+    bool forceServerCheck = false,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final todayKey = _todayIstDateKey();
@@ -465,17 +484,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       final userId = prefs.getString('user_id') ?? '';
-      final mobile = prefs.getString('mobile_number') ?? prefs.getString('user_mobile') ?? '';
-      final queryId = (userId.isNotEmpty && userId != 'usr_001' && userId != 'guest') ? userId : mobile;
+      final mobile =
+          prefs.getString('mobile_number') ??
+          prefs.getString('user_mobile') ??
+          '';
+      final queryId =
+          (userId.isNotEmpty && userId != 'usr_001' && userId != 'guest')
+              ? userId
+              : mobile;
 
       if (queryId.isNotEmpty || mobile.isNotEmpty) {
         bool serverResolved = false;
         try {
           final res = await http
-              .get(ApiConfig.orderDailyOfferStatus(
-                queryId.isNotEmpty ? queryId : 'guest',
-                mobile: mobile,
-              ))
+              .get(
+                ApiConfig.orderDailyOfferStatus(
+                  queryId.isNotEmpty ? queryId : 'guest',
+                  mobile: mobile,
+                ),
+              )
               .timeout(const Duration(seconds: 4));
           if (res.statusCode == 200) {
             final data = jsonDecode(res.body);
@@ -498,14 +525,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 await prefs.setBool('has_claimed_first_offer', false);
               }
               if (data['stock_remaining'] != null) {
-                final srvStock = int.tryParse(data['stock_remaining'].toString());
+                final srvStock = int.tryParse(
+                  data['stock_remaining'].toString(),
+                );
                 if (srvStock != null && mounted) {
                   setState(() {
                     _remainingBiryaniCount = max(0, srvStock);
                     _isOfferBannerStockResolved = true;
                   });
-                  await prefs.setInt('remaining_biryani_count', _remainingBiryaniCount);
-                  await prefs.setInt('cached_banner_stock_remaining', _remainingBiryaniCount);
+                  await prefs.setInt(
+                    'remaining_biryani_count',
+                    _remainingBiryaniCount,
+                  );
+                  await prefs.setInt(
+                    'cached_banner_stock_remaining',
+                    _remainingBiryaniCount,
+                  );
                   await prefs.setString('cached_banner_stock_date', serverDate);
                 }
               }
@@ -523,15 +558,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
         if (!serverResolved && queryId.isNotEmpty) {
           try {
-            final res = await http.get(ApiConfig.orderUser(queryId))
+            final res = await http
+                .get(ApiConfig.orderUser(queryId))
                 .timeout(const Duration(seconds: 4));
             if (res.statusCode == 200) {
               final data = jsonDecode(res.body);
-              final List orders = (data['orders'] is List) ? (data['orders'] as List) : [];
+              final List orders =
+                  (data['orders'] is List) ? (data['orders'] as List) : [];
               final bool hasCompletedOrderToday = orders.any((o) {
                 final st = (o['status'] ?? '').toString().toLowerCase();
                 if (st != 'delivered' && st != 'completed') return false;
-                final dtStr = (o['delivered_at'] ?? o['created_at'] ?? '').toString();
+                final dtStr =
+                    (o['delivered_at'] ?? o['created_at'] ?? '').toString();
                 final dt = DateTime.tryParse(dtStr);
                 if (dt == null) return false;
                 return _toIstDateKey(dt) == todayKey;
@@ -584,7 +622,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ? "Switched to: REGULAR USER PAGE (Backup Design)"
                 : "Switched to: FIRST-TIME USER OFFER PAGE",
           ),
-          backgroundColor: newStatus ? const Color(0xFF142B4A) : const Color(0xFFEA580C),
+          backgroundColor:
+              newStatus ? const Color(0xFF142B4A) : const Color(0xFFEA580C),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 2),
         ),
@@ -608,15 +647,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _budgetController.text = banner['budget'] as String;
     });
     final origPrice = banner['originalPrice'] as String? ?? '';
-    final String priceText = origPrice.isNotEmpty
-        ? "Original: ₹$origPrice → Offer: ₹${banner['offerPrice']}"
-        : "Offer: ₹${banner['offerPrice']}";
+    final String priceText =
+        origPrice.isNotEmpty
+            ? "Original: ₹$origPrice → Offer: ₹${banner['offerPrice']}"
+            : "Offer: ₹${banner['offerPrice']}";
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(
           children: [
-            const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+            const Icon(
+              Icons.check_circle_rounded,
+              color: Colors.white,
+              size: 20,
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -777,11 +821,71 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _checkAppScheduleStatus();
     _startStoreCountdownTimer();
     _startShopAdAutoSlide();
+    _partnerAvailSub = AppNotificationService.partnerAvailableStream.listen((
+      promptData,
+    ) {
+      if (mounted) {
+        _checkPendingPartnerAvailablePrompt();
+      }
+    });
+    _socketOrderStatusSub = SocketService.instance.onOrderStatusUpdated.listen((
+      payload,
+    ) {
+      final oid = (payload['order_id'] ?? '').toString();
+      if (mounted &&
+          _activePolledOrderId != null &&
+          _activePolledOrderId == oid) {
+        _pollOrderStatusOnce(_activePolledOrderId!);
+      }
+    });
+    _socketOrderMsgSub = SocketService.instance.onOrderMessage.listen((
+      payload,
+    ) {
+      final oid = (payload['order_id'] ?? '').toString();
+      if (mounted && oid.isNotEmpty) {
+        _fetchInOrderChat();
+      }
+    });
+    _socketTrackingSub = SocketService.instance.onTrackingUpdated.listen((
+      payload,
+    ) {
+      final loc = payload['location'];
+      if (!mounted || loc is! Map) return;
+      if (loc['latitude'] == null || loc['longitude'] == null) return;
+      final lat = (loc['latitude'] as num).toDouble();
+      final lng = (loc['longitude'] as num).toDouble();
+      final double dist = Geolocator.distanceBetween(
+        lat,
+        lng,
+        _customerLocation.latitude,
+        _customerLocation.longitude,
+      );
+      if (_riderLocation.latitude != lat || _riderLocation.longitude != lng) {
+        setState(() {
+          _riderLocation = LatLng(lat, lng);
+          _riderDistanceMeters = dist;
+        });
+        _fitTrackingMapBounds();
+        _fetchTrackingRoadRoute();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted && _activePolledOrderId != null) {
+        _pollOrderStatusOnce(_activePolledOrderId!);
+        _fetchInOrderChat();
+        _fetchRiderLocation();
+      }
+    });
     _startCustomerNotificationPolling();
     _startRegularBannerAutoSlide();
-    _checkFirstTimeOfferStatus();
+    _checkFirstTimeOfferStatus().then((_) {
+      if (mounted) {
+        _checkPendingPartnerAvailablePrompt();
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkAndPromptLocationService();
+      _checkPendingPartnerAvailablePrompt();
     });
   }
 
@@ -797,6 +901,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadUnreadNotificationCount();
       _checkAppScheduleStatus();
       _checkCustomerNotifications();
+      _checkPendingPartnerAvailablePrompt();
+      _startCustomerNotificationPolling(skipImmediateCheck: true);
       _checkFirstTimeOfferStatus();
     }
   }
@@ -1149,8 +1255,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _fetchTrackingRoadRoute();
 
         if (!_isWelcomeOfferOrder(activeOrderObj)) {
-          final String pr = (activeOrderObj['price_range'] ?? '').toString().trim();
-          final String prStatus = (activeOrderObj['price_range_status'] ?? '').toString().toLowerCase().trim();
+          final String pr =
+              (activeOrderObj['price_range'] ?? '').toString().trim();
+          final String prStatus =
+              (activeOrderObj['price_range_status'] ?? '')
+                  .toString()
+                  .toLowerCase()
+                  .trim();
           if (pr.isNotEmpty && prStatus == 'pending') {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               _checkAndShowCustomerPriceRangeDialog(
@@ -1216,7 +1327,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (savedStockDate != todayKey) {
         // New IST day (12:00 AM+): refresh holding count back to 25
         await prefs.setInt('remaining_biryani_count', _dailyOfferRefreshCount);
-        await prefs.setInt('cached_banner_stock_remaining', _dailyOfferRefreshCount);
+        await prefs.setInt(
+          'cached_banner_stock_remaining',
+          _dailyOfferRefreshCount,
+        );
         await prefs.setString('cached_banner_stock_date', todayKey);
         if (mounted) {
           setState(() {
@@ -1249,12 +1363,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final badge = prefs.getString('cached_banner_badge');
       final offerPrice = prefs.getInt('cached_banner_offer_price');
       final origPrice = prefs.getInt('cached_banner_orig_price');
-      final remaining = isSameIstDay
-          ? prefs.getInt('cached_banner_stock_remaining')
-          : _dailyOfferRefreshCount;
-      final total = isSameIstDay
-          ? prefs.getInt('cached_banner_total_stock')
-          : _dailyOfferRefreshCount;
+      final remaining =
+          isSameIstDay
+              ? prefs.getInt('cached_banner_stock_remaining')
+              : _dailyOfferRefreshCount;
+      final total =
+          isSameIstDay
+              ? prefs.getInt('cached_banner_total_stock')
+              : _dailyOfferRefreshCount;
 
       if (mounted && (base64 != null || url != null)) {
         Uint8List? decodedBytes;
@@ -1295,19 +1411,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           final url = banner['image_url'] as String?;
           final title = banner['title'] as String?;
           final badge = banner['badge'] as String?;
-          final offerPrice = banner['offer_price'] != null ? int.tryParse(banner['offer_price'].toString()) : null;
-          final origPrice = banner['original_price'] != null ? int.tryParse(banner['original_price'].toString()) : null;
-          final remaining = banner['stock_remaining'] != null ? int.tryParse(banner['stock_remaining'].toString()) : null;
-          final total = banner['total_stock'] != null ? int.tryParse(banner['total_stock'].toString()) : null;
-          final stockDate = (banner['stock_date'] ?? _todayIstDateKey()).toString();
+          final offerPrice =
+              banner['offer_price'] != null
+                  ? int.tryParse(banner['offer_price'].toString())
+                  : null;
+          final origPrice =
+              banner['original_price'] != null
+                  ? int.tryParse(banner['original_price'].toString())
+                  : null;
+          final remaining =
+              banner['stock_remaining'] != null
+                  ? int.tryParse(banner['stock_remaining'].toString())
+                  : null;
+          final total =
+              banner['total_stock'] != null
+                  ? int.tryParse(banner['total_stock'].toString())
+                  : null;
+          final stockDate =
+              (banner['stock_date'] ?? _todayIstDateKey()).toString();
 
           final bool imageBase64Changed = base64 != _adminBannerBase64;
           Uint8List? decodedBytes = _cachedAdminBannerBytes;
-          if (imageBase64Changed || (base64 != null && base64.isNotEmpty && decodedBytes == null)) {
+          if (imageBase64Changed ||
+              (base64 != null && base64.isNotEmpty && decodedBytes == null)) {
             decodedBytes = null;
             if (base64 != null && base64.isNotEmpty) {
               try {
-                final clean = base64.contains(',') ? base64.split(',')[1] : base64;
+                final clean =
+                    base64.contains(',') ? base64.split(',')[1] : base64;
                 decodedBytes = base64Decode(clean);
               } catch (_) {}
             }
@@ -1353,16 +1484,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               } else {
                 await prefs.remove('cached_banner_url');
               }
-              if (title != null) await prefs.setString('cached_banner_title', title);
-              if (badge != null) await prefs.setString('cached_banner_badge', badge);
-              if (offerPrice != null) await prefs.setInt('cached_banner_offer_price', offerPrice);
-              if (origPrice != null) await prefs.setInt('cached_banner_orig_price', origPrice);
+              if (title != null)
+                await prefs.setString('cached_banner_title', title);
+              if (badge != null)
+                await prefs.setString('cached_banner_badge', badge);
+              if (offerPrice != null)
+                await prefs.setInt('cached_banner_offer_price', offerPrice);
+              if (origPrice != null)
+                await prefs.setInt('cached_banner_orig_price', origPrice);
               if (remaining != null) {
                 await prefs.setInt('cached_banner_stock_remaining', remaining);
                 await prefs.setInt('remaining_biryani_count', remaining);
                 await prefs.setString('cached_banner_stock_date', stockDate);
               }
-              if (total != null) await prefs.setInt('cached_banner_total_stock', total);
+              if (total != null)
+                await prefs.setInt('cached_banner_total_stock', total);
             } catch (_) {}
           }
         }
@@ -1388,33 +1524,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final validList = list.where((e) {
           if (e is! Map) return false;
           final id = (e['id'] ?? '').toString();
-          final img = (e['image'] ?? '').toString();
-          if (id.startsWith('DEFAULT-') || img.contains('banner_biryani_crushing.jpg')) {
-            return false;
+          return !id.startsWith('DEFAULT-');
+        }).map((e) {
+          final map = Map<String, dynamic>.from(e as Map);
+          final img = (map['image'] ?? '').toString();
+          if (img.startsWith('data:image') || (img.length > 500 && !img.contains('/'))) {
+            try {
+              final clean = (img.contains(',') ? img.split(',').last : img)
+                  .replaceAll(RegExp(r'\s+'), '');
+              map['decodedBytes'] = base64Decode(clean);
+            } catch (_) {}
           }
-          return true;
-        }).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          return map;
+        }).toList();
 
-        if (validList.isNotEmpty && mounted) {
+        if (validList.isNotEmpty && mounted && _carouselBanners.isEmpty) {
           setState(() {
             _carouselBanners = validList;
             _isLoadingSlidingBanners = false;
           });
           _startRegularBannerAutoSlide();
-        } else if (mounted) {
+        } else if (mounted && _carouselBanners.isEmpty) {
           setState(() {
             _carouselBanners = [];
             _isLoadingSlidingBanners = false;
           });
         }
-      } else if (mounted) {
+      } else if (mounted && _carouselBanners.isEmpty) {
         setState(() {
           _carouselBanners = [];
           _isLoadingSlidingBanners = false;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && _carouselBanners.isEmpty) {
         setState(() {
           _carouselBanners = [];
           _isLoadingSlidingBanners = false;
@@ -1426,20 +1569,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🏨 Load Preferred Hotels from Admin Portal
   Future<void> _loadPreferredHotels() async {
     try {
-      final response = await http.get(ApiConfig.preferredHotelsActive).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(ApiConfig.preferredHotelsActive)
+          .timeout(const Duration(seconds: 5));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        if (data is Map<String, dynamic> && data['success'] == true && data['hotels'] is List) {
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['hotels'] is List) {
           final List incoming = data['hotels'] as List;
-          final parsed = incoming
-              .whereType<Map>()
-              .map((h) => Map<String, dynamic>.from(h))
-              .toList();
+          final parsed =
+              incoming
+                  .whereType<Map>()
+                  .map((h) => Map<String, dynamic>.from(h))
+                  .toList();
           if (mounted) {
             setState(() {
               _preferredHotels = parsed;
               if (_selectedPreferredHotel != null &&
-                  !parsed.any((h) => (h['name'] ?? '').toString() == _selectedPreferredHotel)) {
+                  !parsed.any(
+                    (h) =>
+                        (h['name'] ?? '').toString() == _selectedPreferredHotel,
+                  )) {
                 _selectedPreferredHotel = null;
                 _preferredShopController.clear();
               }
@@ -1456,11 +1607,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       final uid = prefs.getString('user_id') ?? '';
       if (uid.isEmpty) return;
-      final res = await http.get(ApiConfig.orderNotificationsAll(uid)).timeout(const Duration(seconds: 5));
+      final res = await http
+          .get(ApiConfig.orderNotificationsAll(uid))
+          .timeout(const Duration(seconds: 5));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
-        final count = (data['unread_count'] as num?)?.toInt() ??
-            ((data['notifications'] as List?)?.where((n) => n['is_read'] != true).length ?? 0);
+        final count =
+            (data['unread_count'] as num?)?.toInt() ??
+            ((data['notifications'] as List?)
+                    ?.where((n) => n['is_read'] != true)
+                    .length ??
+                0);
         if (mounted) {
           setState(() => _unreadNotificationCount = count);
         }
@@ -1471,10 +1628,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🎠 Dynamic Sliding Banners loaded from Admin Portal
   Future<void> _loadActiveSlidingBanners() async {
     try {
-      final response = await http.get(ApiConfig.bannerSlidingActive).timeout(const Duration(seconds: 4));
+      final response = await http.get(ApiConfig.bannerSlidingActive).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        if (data is Map<String, dynamic> && data['success'] == true && data['banners'] is List) {
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['banners'] is List) {
           final List incoming = data['banners'] as List;
           if (incoming.isEmpty) {
             _bannerTimer?.cancel();
@@ -1499,9 +1658,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final imgUrl = b['image_url'] as String?;
               final base64 = b['image_base64'] as String?;
               final fallback = (b['fallback_asset'] ?? '').toString();
-              final effectiveImg = (imgUrl != null && imgUrl.isNotEmpty)
-                  ? imgUrl
-                  : (base64 != null && base64.isNotEmpty ? base64 : fallback);
+              final effectiveImg =
+                  (imgUrl != null && imgUrl.isNotEmpty)
+                      ? imgUrl
+                      : (base64 != null && base64.isNotEmpty
+                          ? base64
+                          : fallback);
 
               final title = (b['title'] ?? 'Special Offer').toString();
               final item = (b['item'] ?? title).toString();
@@ -1513,13 +1675,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Uint8List? decodedBytes;
               if (base64 != null && base64.isNotEmpty) {
                 try {
-                  final clean = base64.contains(',') ? base64.split(',')[1] : base64;
+                  final clean = (base64.contains(',') ? base64.split(',').last : base64)
+                      .replaceAll(RegExp(r'\s+'), '');
                   decodedBytes = base64Decode(clean);
                 } catch (_) {}
               }
 
               parsedBanners.add({
-                'id': b['banner_id'] ?? b['_id'] ?? '',
+                'id': (b['banner_id'] ?? b['_id'] ?? '').toString(),
                 'image': effectiveImg,
                 'decodedBytes': decodedBytes,
                 'fallback': fallback,
@@ -1530,8 +1693,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 'item': item,
                 'budget': budget,
                 'isAnyDeal': false,
-                'icon': Icons.restaurant_rounded,
-                'color': const Color(0xFFEA580C),
               });
             }
 
@@ -1540,9 +1701,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (!isChanged) {
                 for (int i = 0; i < parsedBanners.length; i++) {
                   if (parsedBanners[i]['id'] != _carouselBanners[i]['id'] ||
-                      parsedBanners[i]['image'] != _carouselBanners[i]['image'] ||
-                      parsedBanners[i]['offerPrice'] != _carouselBanners[i]['offerPrice'] ||
-                      parsedBanners[i]['title'] != _carouselBanners[i]['title']) {
+                      parsedBanners[i]['image'] !=
+                          _carouselBanners[i]['image'] ||
+                      parsedBanners[i]['offerPrice'] !=
+                          _carouselBanners[i]['offerPrice'] ||
+                      parsedBanners[i]['title'] !=
+                          _carouselBanners[i]['title']) {
                     isChanged = true;
                     break;
                   }
@@ -1561,12 +1725,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                 try {
                   final prefs = await SharedPreferences.getInstance();
-                  final toSave = parsedBanners.map((b) {
-                    final copy = Map<String, dynamic>.from(b);
-                    copy.remove('decodedBytes');
-                    return copy;
-                  }).toList();
-                  await prefs.setString('cached_sliding_banners_json', json.encode(toSave));
+                  final toSave =
+                      parsedBanners.map((b) {
+                        final copy = Map<String, dynamic>.from(b);
+                        copy.remove('decodedBytes');
+                        return copy;
+                      }).toList();
+                  await prefs.setString(
+                    'cached_sliding_banners_json',
+                    json.encode(toSave),
+                  );
                 } catch (_) {}
               }
               return;
@@ -1574,7 +1742,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
         }
       }
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       if (mounted && _isLoadingSlidingBanners) {
         setState(() {
           _isLoadingSlidingBanners = false;
@@ -1592,7 +1761,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final List<dynamic> list = json.decode(cachedJson);
         if (list.isNotEmpty && mounted) {
           setState(() {
-            _quickCravings = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+            _quickCravings =
+                list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           });
         }
       }
@@ -1602,10 +1772,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🥘 Dynamic Quick Cravings loaded from Admin Portal
   Future<void> _loadActiveQuickCravings() async {
     try {
-      final res = await http.get(ApiConfig.quickCravingsActive).timeout(const Duration(seconds: 4));
+      final res = await http
+          .get(ApiConfig.quickCravingsActive)
+          .timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
-        if (data is Map<String, dynamic> && data['success'] == true && data['cravings'] is List) {
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['cravings'] is List) {
           final List incoming = data['cravings'] as List;
           if (incoming.isNotEmpty) {
             final List<Map<String, dynamic>> parsedList = [];
@@ -1613,15 +1787,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (c is! Map) continue;
               final imgUrl = c['image_url'] as String?;
               final base64 = c['image_base64'] as String?;
-              final fallback = (c['fallback_asset'] ?? 'assets/banner_biryani_crushing.jpg').toString();
-              final effectiveImg = (imgUrl != null && imgUrl.isNotEmpty)
-                  ? imgUrl
-                  : (base64 != null && base64.isNotEmpty ? base64 : fallback);
+              final fallback =
+                  (c['fallback_asset'] ?? 'assets/banner_biryani_crushing.jpg')
+                      .toString();
+              final effectiveImg =
+                  (imgUrl != null && imgUrl.isNotEmpty)
+                      ? imgUrl
+                      : (base64 != null && base64.isNotEmpty
+                          ? base64
+                          : fallback);
 
               Uint8List? decodedBytes;
               if (base64 != null && base64.isNotEmpty) {
                 try {
-                  final clean = base64.contains(',') ? base64.split(',')[1] : base64;
+                  final clean =
+                      base64.contains(',') ? base64.split(',')[1] : base64;
                   decodedBytes = base64Decode(clean);
                 } catch (_) {}
               }
@@ -1663,12 +1843,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                 try {
                   final prefs = await SharedPreferences.getInstance();
-                  final toSave = parsedList.map((item) {
-                    final copy = Map<String, dynamic>.from(item);
-                    copy.remove('decodedBytes');
-                    return copy;
-                  }).toList();
-                  await prefs.setString('cached_quick_cravings_json', json.encode(toSave));
+                  final toSave =
+                      parsedList.map((item) {
+                        final copy = Map<String, dynamic>.from(item);
+                        copy.remove('decodedBytes');
+                        return copy;
+                      }).toList();
+                  await prefs.setString(
+                    'cached_quick_cravings_json',
+                    json.encode(toSave),
+                  );
                 } catch (_) {}
               }
             }
@@ -1757,15 +1941,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       // Daily 12:00 AM IST Midnight Reset Check
       final currentIstDate = _todayIstDateKey();
-      if (_lastCheckedIstDate.isNotEmpty && _lastCheckedIstDate != currentIstDate) {
+      if (_lastCheckedIstDate.isNotEmpty &&
+          _lastCheckedIstDate != currentIstDate) {
         _lastCheckedIstDate = currentIstDate;
         setState(() {
           _remainingBiryaniCount = _dailyOfferRefreshCount;
           _totalBiryaniCount = _dailyOfferRefreshCount;
         });
         SharedPreferences.getInstance().then((prefs) async {
-          await prefs.setInt('remaining_biryani_count', _dailyOfferRefreshCount);
-          await prefs.setInt('cached_banner_stock_remaining', _dailyOfferRefreshCount);
+          await prefs.setInt(
+            'remaining_biryani_count',
+            _dailyOfferRefreshCount,
+          );
+          await prefs.setInt(
+            'cached_banner_stock_remaining',
+            _dailyOfferRefreshCount,
+          );
           await prefs.setString('cached_banner_stock_date', currentIstDate);
         });
         _checkFirstTimeOfferStatus(forceServerCheck: true);
@@ -2116,6 +2307,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _inOrderChatTimer?.cancel();
     _fetchInOrderChat();
     _inOrderChatTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (SocketService.instance.isConnected) return;
       _fetchInOrderChat();
     });
   }
@@ -2152,6 +2344,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _riderTrackingTimer?.cancel();
     _fetchRiderLocation();
     _riderTrackingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (SocketService.instance.isConnected) return;
       _fetchRiderLocation();
     });
   }
@@ -2289,6 +2482,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _bannerTimer?.cancel();
     _inOrderChatTimer?.cancel();
     _customerNotificationTimer?.cancel();
+    _partnerAvailSub?.cancel();
+    _socketOrderStatusSub?.cancel();
+    _socketOrderMsgSub?.cancel();
+    _socketTrackingSub?.cancel();
+    _socketConnSub?.cancel();
     _shopAdPageController.dispose();
     _bannerPageController.dispose();
     _itemController.dispose();
@@ -3114,22 +3312,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         SystemNavigator.pop();
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: const SystemUiOverlayStyle(
-          statusBarColor: Colors.transparent,
-          statusBarIconBrightness: Brightness.light,
-          statusBarBrightness: Brightness.dark,
-        ),
+        value: (showDeliveryDetails && !hasRiderAccepted)
+            ? const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.dark,
+                statusBarBrightness: Brightness.light,
+              )
+            : const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.light,
+                statusBarBrightness: Brightness.dark,
+              ),
         child: Scaffold(
           backgroundColor: AppColors.background,
-          body: showDeliveryDetails
-              ? (hasRiderAccepted
-                  ? SingleChildScrollView(
-                      controller: _scrollController,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Top Blue Location Bar Header (for active order tracking)
-                          _buildWineHeader(context, isCompact: true),
+          body:
+              showDeliveryDetails
+                  ? (hasRiderAccepted
+                      ? SingleChildScrollView(
+                        controller: _scrollController,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Top Blue Location Bar Header (for active order tracking)
+                            _buildWineHeader(context, isCompact: true),
 
                           // Main Body Content
                           Padding(
@@ -3145,23 +3350,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     )
                   : SafeArea(
+<<<<<<< HEAD
                       child: SingleChildScrollView(
                         padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+=======
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                         child: Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 520),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                // 1. Delivery Partner Card (with Hotel Carousel 1 & SINGLE Cancel Order button inside)
-                                _buildExpandedContainer(),
-
-                                const SizedBox(height: 10),
-
-                                // 2. Featured Partner Kitchens (Hotel Carousel 2 in the space below)
-                                _buildWaitingHotelsShowcase(),
-                              ],
-                            ),
+                            child: _buildExpandedContainer(),
                           ),
                         ),
                       ),
@@ -3185,6 +3384,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         // Blue background header ONLY for the Location area
                         _buildWineHeader(context, isCompact: true),
 
+<<<<<<< HEAD
                         // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
                         Expanded(
                           child: LayoutBuilder(
@@ -3239,13 +3439,67 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       _buildRegularOffersCarouselBanner(),
                                     ],
                                   ],
+=======
+                              // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    6,
+                                    16,
+                                    8,
+                                  ),
+                                  child: Center(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 520,
+                                      ),
+                                      child: _buildOffersCarouselBanner(),
+                                    ),
+                                  ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 ),
                               ),
+                            ],
+                          )
+                          // -----------------------------------------------------------
+                          // 2. REGULAR USER PAGE (Design from images / backup)
+                          // -----------------------------------------------------------
+                          : SingleChildScrollView(
+                            controller: _scrollController,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Header with Location (Compact: Location & Profile Bar only)
+                                _buildWineHeader(context, isCompact: true),
+
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 14,
+                                  ),
+                                  child: Center(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 520,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          _buildRegularOrderFormCard(),
+                                          if (_carouselBanners.isNotEmpty) ...[
+                                            const SizedBox(height: 16),
+                                            _buildRegularOffersCarouselBanner(),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
-                    ))),
+                          ))),
           bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
         ),
       ),
@@ -3323,10 +3577,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/G_LOGO.PNG',
-                fit: BoxFit.contain,
-              ),
+              child: Image.asset('assets/G_LOGO.PNG', fit: BoxFit.contain),
             ),
           ),
         ),
@@ -3383,7 +3634,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           clipBehavior: Clip.none,
           children: [
             IconButton(
-              icon: const Icon(Icons.notifications_none_rounded, color: Colors.white, size: 24),
+              icon: const Icon(
+                Icons.notifications_none_rounded,
+                color: Colors.white,
+                size: 24,
+              ),
               tooltip: "Notifications",
               onPressed: () async {
                 await Navigator.push(
@@ -3391,6 +3646,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   MaterialPageRoute(builder: (_) => const NotificationsPage()),
                 );
                 _loadUnreadNotificationCount();
+                _checkPendingPartnerAvailablePrompt();
               },
             ),
             if (_unreadNotificationCount > 0)
@@ -3398,15 +3654,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 right: 6,
                 top: 6,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1.5,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.danger,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.primaryDark, width: 1.2),
+                    border: Border.all(
+                      color: AppColors.primaryDark,
+                      width: 1.2,
+                    ),
                   ),
-                  constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                  constraints: const BoxConstraints(
+                    minWidth: 16,
+                    minHeight: 16,
+                  ),
                   child: Text(
-                    _unreadNotificationCount > 99 ? '99+' : '$_unreadNotificationCount',
+                    _unreadNotificationCount > 99
+                        ? '99+'
+                        : '$_unreadNotificationCount',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Colors.white,
@@ -3431,20 +3698,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  void _openOrderFormPopup() {
+  void _openOrderFormPopup({bool preservePrefilled = false}) {
     if (!_isStoreOnline) {
       _showStoreClosedPopup();
       return;
     }
     setState(() {
       _showOrderForm = true;
-      _itemController.text =
-          _adminBannerTitle?.isNotEmpty == true
-              ? _adminBannerTitle!
-              : "Biriyani 65";
+      if (!preservePrefilled || _itemController.text.trim().isEmpty) {
+        _itemController.text =
+            _adminBannerTitle?.isNotEmpty == true
+                ? _adminBannerTitle!
+                : "Biriyani 65";
+      }
       final qty = int.tryParse(_quantityController.text.trim()) ?? 1;
       _quantityController.text = qty.toString();
-      _budgetController.text = (_selectedOfferUnitPrice * qty).toString();
+      if (!preservePrefilled || _budgetController.text.trim().isEmpty) {
+        _budgetController.text = (_selectedOfferUnitPrice * qty).toString();
+      }
     });
 
     showModalBottomSheet<void>(
@@ -3516,7 +3787,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // "first time users offer page ku order now click pannathuku aparam
   //  address maatum confrim panitu order a confrim pannidanum."
   // --------------------------------------------------------------------------
-  void _openFirstTimeOfferAddressConfirmSheet(BuildContext context) async {
+  void _openFirstTimeOfferAddressConfirmSheet(
+    BuildContext context, {
+    String? fallbackTitle,
+    int? fallbackPrice,
+    String? fallbackAddress,
+  }) async {
     if (!_isStoreOnline) {
       _showStoreClosedPopup();
       return;
@@ -3525,7 +3801,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_remainingBiryaniCount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("Today's offer stock is sold out! Please check back tomorrow."),
+          content: Text(
+            "Today's offer stock is sold out! Please check back tomorrow.",
+          ),
           backgroundColor: AppColors.danger,
           behavior: SnackBarBehavior.floating,
         ),
@@ -3534,15 +3812,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted || !context.mounted) return;
     final hasActive = prefs.getBool('has_active_order') ?? false;
-    final activeStatus = (prefs.getString('active_order_status') ?? '').toLowerCase();
+    final activeStatus =
+        (prefs.getString('active_order_status') ?? '').toLowerCase();
     final existingOrderId = prefs.getString('active_order_id') ?? '';
-    if (hasActive && activeStatus != 'delivered' && activeStatus != 'cancelled' && existingOrderId.isNotEmpty) {
+    if (hasActive &&
+        activeStatus != 'delivered' &&
+        activeStatus != 'cancelled' &&
+        existingOrderId.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Row(
             children: [
-              const Icon(Icons.info_outline_rounded, color: Colors.white, size: 20),
+              const Icon(
+                Icons.info_outline_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -3570,18 +3857,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
-            final offerTitle = _adminBannerTitle?.trim().isNotEmpty == true
-                ? _adminBannerTitle!.trim()
-                : "Chicken Biryani (Welcome Offer)";
-            final offerPrice = _selectedOfferUnitPrice;
-            final displayAddress = (_deliveryLocationController.text.trim().isNotEmpty &&
-                    !_deliveryLocationController.text.trim().toLowerCase().contains('live gps') &&
-                    _deliveryLocationController.text.trim() != 'Detecting...')
-                ? _deliveryLocationController.text.trim()
-                : (_currentAddressFull.isNotEmpty && !_currentAddressFull.toLowerCase().contains('live gps')
-                    ? _currentAddressFull
-                    : "Detecting exact live GPS location...");
+            final offerTitle =
+                (fallbackTitle != null && fallbackTitle.trim().isNotEmpty)
+                    ? fallbackTitle.trim()
+                    : (_adminBannerTitle?.trim().isNotEmpty == true
+                        ? _adminBannerTitle!.trim()
+                        : "Chicken Biryani (Welcome Offer)");
+            final offerPrice =
+                (fallbackPrice != null && fallbackPrice > 0)
+                    ? fallbackPrice
+                    : _selectedOfferUnitPrice;
+            final displayAddress =
+                (_deliveryLocationController.text.trim().isNotEmpty &&
+                        !_deliveryLocationController.text
+                            .trim()
+                            .toLowerCase()
+                            .contains('live gps') &&
+                        _deliveryLocationController.text.trim() !=
+                            'Detecting...')
+                    ? _deliveryLocationController.text.trim()
+                    : (fallbackAddress != null &&
+                            fallbackAddress.trim().isNotEmpty
+                        ? fallbackAddress.trim()
+                        : (_currentAddressFull.isNotEmpty &&
+                                !_currentAddressFull.toLowerCase().contains(
+                                  'live gps',
+                                )
+                            ? _currentAddressFull
+                            : "Detecting exact live GPS location..."));
 
+<<<<<<< HEAD
             return SafeArea(
               bottom: false,
               child: Container(
@@ -3615,16 +3920,73 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               color: Colors.grey.shade300,
                               borderRadius: BorderRadius.circular(2),
                             ),
+=======
+            return Container(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black26,
+                    blurRadius: 20,
+                    offset: Offset(0, -4),
+                  ),
+                ],
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Grab handle
+                      Center(
+                        child: Container(
+                          width: 44,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade300,
+                            borderRadius: BorderRadius.circular(2),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                           ),
                         ),
                         const SizedBox(height: 16),
 
+<<<<<<< HEAD
                         // Header
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Expanded(
                               child: Row(
+=======
+                      // Header
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF3C7),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Icon(
+                                  Icons.local_offer_rounded,
+                                  color: Color(0xFFEA580C),
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              const Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.all(8),
@@ -3634,6 +3996,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     ),
                                     child: const Icon(Icons.local_offer_rounded, color: Color(0xFFEA580C), size: 20),
                                   ),
+<<<<<<< HEAD
                                   const SizedBox(width: 10),
                                   const Expanded(
                                     child: Column(
@@ -3658,10 +4021,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           style: TextStyle(fontSize: 11, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
                                         ),
                                       ],
+=======
+                                  SizedBox(height: 2),
+                                  Text(
+                                    "Exclusive First Time User Special",
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: AppColors.textSecondary,
+                                      fontWeight: FontWeight.w600,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                     ),
                                   ),
                                 ],
                               ),
+<<<<<<< HEAD
                             ),
                             IconButton(
                               icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
@@ -3669,6 +4042,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ),
                           ],
                         ),
+=======
+                            ],
+                          ),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: AppColors.textSecondary,
+                            ),
+                            onPressed: () => Navigator.pop(sheetContext),
+                          ),
+                        ],
+                      ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       const SizedBox(height: 16),
 
                       // Offer Details Card
@@ -3677,7 +4063,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         decoration: BoxDecoration(
                           color: const Color(0xFFFFF7ED),
                           borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: const Color(0xFFFED7AA), width: 1.2),
+                          border: Border.all(
+                            color: const Color(0xFFFED7AA),
+                            width: 1.2,
+                          ),
                         ),
                         child: Row(
                           children: [
@@ -3695,14 +4084,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
                                     decoration: BoxDecoration(
                                       color: const Color(0xFFEA580C),
                                       borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: const Text(
                                       "FIRST ORDER DEAL",
-                                      style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w900),
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w900,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(height: 4),
@@ -3727,21 +4123,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           color: Color(0xFFEA580C),
                                         ),
                                       ),
-                                      if (_selectedOfferOriginalPrice > offerPrice) ...[
+                                      if (_selectedOfferOriginalPrice >
+                                          offerPrice) ...[
                                         const SizedBox(width: 6),
                                         Text(
                                           "₹$_selectedOfferOriginalPrice",
                                           style: const TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey,
-                                            decoration: TextDecoration.lineThrough,
+                                            decoration:
+                                                TextDecoration.lineThrough,
                                           ),
                                         ),
                                       ],
                                       const SizedBox(width: 8),
                                       const Text(
                                         "• Qty: 1",
-                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.textSecondary,
+                                        ),
                                       ),
                                     ],
                                   ),
@@ -3756,7 +4158,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       // Delivery Address Confirmation Card
                       const Text(
                         "Delivery Address",
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.textPrimary,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Container(
@@ -3764,7 +4170,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         decoration: BoxDecoration(
                           color: const Color(0xFFF8FAFC),
                           borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
+                          border: Border.all(
+                            color: const Color(0xFFE2E8F0),
+                            width: 1.2,
+                          ),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3778,18 +4187,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     color: const Color(0xFFEFF6FF),
                                     borderRadius: BorderRadius.circular(10),
                                   ),
-                                  child: const Icon(Icons.location_on_rounded, color: Color(0xFF2563EB), size: 20),
+                                  child: const Icon(
+                                    Icons.location_on_rounded,
+                                    color: Color(0xFF2563EB),
+                                    size: 20,
+                                  ),
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Row(
                                         children: [
                                           Flexible(
                                             child: Text(
-                                              _currentAddressShort.isNotEmpty ? _currentAddressShort : "Delivery Address",
+                                              _currentAddressShort.isNotEmpty
+                                                  ? _currentAddressShort
+                                                  : "Delivery Address",
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
@@ -3801,20 +4217,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           ),
                                           const SizedBox(width: 6),
                                           Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
                                             decoration: BoxDecoration(
                                               color: const Color(0xFFDCFCE7),
-                                              borderRadius: BorderRadius.circular(6),
-                                              border: Border.all(color: const Color(0xFF86EFAC)),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: const Color(0xFF86EFAC),
+                                              ),
                                             ),
                                             child: const Row(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                CircleAvatar(radius: 2.5, backgroundColor: Color(0xFF16A34A)),
+                                                CircleAvatar(
+                                                  radius: 2.5,
+                                                  backgroundColor: Color(
+                                                    0xFF16A34A,
+                                                  ),
+                                                ),
                                                 SizedBox(width: 4),
                                                 Text(
                                                   "Live GPS",
-                                                  style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: Color(0xFF15803D)),
+                                                  style: TextStyle(
+                                                    fontSize: 9,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: Color(0xFF15803D),
+                                                  ),
                                                 ),
                                               ],
                                             ),
@@ -3826,7 +4257,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         displayAddress,
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.3),
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: AppColors.textSecondary,
+                                          height: 1.3,
+                                        ),
                                       ),
                                     ],
                                   ),
@@ -3844,25 +4279,57 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               children: [
                                 TextButton.icon(
                                   onPressed: () async {
-                                    await _requestLiveLocation(forceOverrideAddress: true);
+                                    await _requestLiveLocation(
+                                      forceOverrideAddress: true,
+                                    );
                                     setSheetState(() {});
                                   },
-                                  icon: const Icon(Icons.my_location_rounded, size: 16, color: Color(0xFF2563EB)),
-                                  label: const Text("Refresh GPS", style: TextStyle(fontSize: 12, color: Color(0xFF2563EB), fontWeight: FontWeight.w700)),
-                                  style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                                  icon: const Icon(
+                                    Icons.my_location_rounded,
+                                    size: 16,
+                                    color: Color(0xFF2563EB),
+                                  ),
+                                  label: const Text(
+                                    "Refresh GPS",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF2563EB),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
                                 ),
                                 TextButton.icon(
                                   onPressed: () async {
                                     await Navigator.push(
                                       context,
-                                      MaterialPageRoute(builder: (_) => const AddressScreen()),
+                                      MaterialPageRoute(
+                                        builder: (_) => const AddressScreen(),
+                                      ),
                                     );
                                     await _loadSavedLocation();
                                     setSheetState(() {});
                                   },
-                                  icon: const Icon(Icons.edit_location_alt_rounded, size: 16, color: Color(0xFFEA580C)),
-                                  label: const Text("Change Address", style: TextStyle(fontSize: 12, color: Color(0xFFEA580C), fontWeight: FontWeight.w700)),
-                                  style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                                  icon: const Icon(
+                                    Icons.edit_location_alt_rounded,
+                                    size: 16,
+                                    color: Color(0xFFEA580C),
+                                  ),
+                                  label: const Text(
+                                    "Change Address",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFFEA580C),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
                                 ),
                               ],
                             ),
@@ -3873,19 +4340,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                       // Payment Note
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFFF1F5F9),
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: const Row(
                           children: [
-                            Icon(Icons.payments_outlined, size: 18, color: Color(0xFF475569)),
+                            Icon(
+                              Icons.payments_outlined,
+                              size: 18,
+                              color: Color(0xFF475569),
+                            ),
                             SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 "Payment: Cash on Delivery (COD) / Pay on Delivery",
-                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF334155),
+                                ),
                               ),
                             ),
                           ],
@@ -3899,10 +4377,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         child: ElevatedButton(
                           onPressed: () async {
                             final custAddrRaw = displayAddress;
-                            final custAddr = custAddrRaw
-                                .replaceAll(RegExp(r'\bmatthi,?\s*', caseSensitive: false), '')
-                                .replaceAll(RegExp(r'\bmathi,?\s*', caseSensitive: false), '')
-                                .trim();
+                            final custAddr =
+                                custAddrRaw
+                                    .replaceAll(
+                                      RegExp(
+                                        r'\bmatthi,?\s*',
+                                        caseSensitive: false,
+                                      ),
+                                      '',
+                                    )
+                                    .replaceAll(
+                                      RegExp(
+                                        r'\bmathi,?\s*',
+                                        caseSensitive: false,
+                                      ),
+                                      '',
+                                    )
+                                    .trim();
 
                             final orderLat = _customerLocation.latitude;
                             final orderLng = _customerLocation.longitude;
@@ -3927,18 +4418,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             backgroundColor: const Color(0xFF142B4A),
                             foregroundColor: Colors.white,
                             elevation: 3,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
                           ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              const Icon(Icons.check_circle_rounded, color: Color(0xFF4ADE80), size: 22),
+                              const Icon(
+                                Icons.check_circle_rounded,
+                                color: Color(0xFF4ADE80),
+                                size: 22,
+                              ),
                               const SizedBox(width: 10),
+<<<<<<< HEAD
                               Flexible(
                                 child: Text(
                                   "Confirm Order • ₹$offerPrice",
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.3),
+=======
+                              Text(
+                                "Confirm Order • ₹$offerPrice",
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.3,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 ),
                               ),
                             ],
@@ -3983,36 +4489,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     String newOrderId = "ORD-${1000 + Random().nextInt(9000)}";
 
-    final safeLat = (orderLat != 0.0)
-        ? orderLat
-        : (_customerLocation.latitude != 0.0
-            ? _customerLocation.latitude
-            : 10.9585);
-    final safeLng = (orderLng != 0.0)
-        ? orderLng
-        : (_customerLocation.longitude != 0.0
-            ? _customerLocation.longitude
-            : 79.3820);
+    final safeLat =
+        (orderLat != 0.0)
+            ? orderLat
+            : (_customerLocation.latitude != 0.0
+                ? _customerLocation.latitude
+                : 10.9585);
+    final safeLng =
+        (orderLng != 0.0)
+            ? orderLng
+            : (_customerLocation.longitude != 0.0
+                ? _customerLocation.longitude
+                : 79.3820);
 
     try {
-      final res = await http.post(
-        ApiConfig.orderCreate,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'user_id': userId,
-          'customer_name': custName,
-          'customer_phone': custPhone,
-          'delivery_address': custAddr,
-          'item_name': offerTitle,
-          'quantity': 1,
-          'budget': offerPrice,
-          'cod_otp': customerFixedOtp,
-          'customer_latitude': safeLat,
-          'customer_longitude': safeLng,
-          'is_welcome_offer': true,
-          'order_type': 'welcome_offer',
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final res = await http
+          .post(
+            ApiConfig.orderCreate,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'user_id': userId,
+              'customer_name': custName,
+              'customer_phone': custPhone,
+              'delivery_address': custAddr,
+              'item_name': offerTitle,
+              'quantity': 1,
+              'budget': offerPrice,
+              'cod_otp': customerFixedOtp,
+              'customer_latitude': safeLat,
+              'customer_longitude': safeLng,
+              'is_welcome_offer': true,
+              'order_type': 'welcome_offer',
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200 || res.statusCode == 201) {
         final data = jsonDecode(res.body);
@@ -4027,16 +4537,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       } else {
         final data = jsonDecode(res.body);
-        final isGeofenceErr = data['error'] == 'GEOFENCE_RESTRICTION' ||
-            (data['message'] != null && data['message'].toString().contains('unavailable in your location'));
+        final isGeofenceErr =
+            data['error'] == 'GEOFENCE_RESTRICTION' ||
+            (data['message'] != null &&
+                data['message'].toString().contains(
+                  'unavailable in your location',
+                ));
         if (mounted) {
           if (Navigator.canPop(sheetContext)) Navigator.pop(sheetContext);
           if (isGeofenceErr) {
             _showGeofenceRestrictionDialog();
           } else {
-            final errMsg = data['error'] ?? data['message'] ?? 'Failed to create order on server';
+            final errMsg =
+                data['error'] ??
+                data['message'] ??
+                'Failed to create order on server';
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(errMsg), backgroundColor: AppColors.danger, behavior: SnackBarBehavior.floating),
+              SnackBar(
+                content: Text(errMsg),
+                backgroundColor: AppColors.danger,
+                behavior: SnackBarBehavior.floating,
+              ),
             );
           }
         }
@@ -4047,15 +4568,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) {
         if (Navigator.canPop(sheetContext)) Navigator.pop(sheetContext);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Cannot connect to server: $e'), backgroundColor: AppColors.danger, behavior: SnackBarBehavior.floating),
+          SnackBar(
+            content: Text('Cannot connect to server: $e'),
+            backgroundColor: AppColors.danger,
+            behavior: SnackBarBehavior.floating,
+          ),
         );
       }
       return;
     }
 
-    // Mark offer as claimed for today (IST)!
+    // Mark offer as claimed while active/pending, and remember order type explicitly
     await prefs.setString('claimed_offer_ist_date', _todayIstDateKey());
     await prefs.setBool('has_claimed_first_offer', true);
+    await prefs.setBool('active_order_is_welcome_offer', true);
 
     await prefs.setString('active_order_id', newOrderId);
     await prefs.setString('active_cod_otp', customerFixedOtp);
@@ -4222,12 +4748,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     _buildTimerDigitBox(hrsStr, 'HR'),
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 3),
-                      child: Text(':', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.primary)),
+                      child: Text(
+                        ':',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primary,
+                        ),
+                      ),
                     ),
                     _buildTimerDigitBox(minsStr, 'MIN'),
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 3),
-                      child: Text(':', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.primary)),
+                      child: Text(
+                        ':',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primary,
+                        ),
+                      ),
                     ),
                     _buildTimerDigitBox(secsStr, 'SEC'),
                   ],
@@ -4313,7 +4853,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 child: AspectRatio(
                   aspectRatio: 2 / 3,
                   child: InkWell(
-                    onTap: () => _openFirstTimeOfferAddressConfirmSheet(context),
+                    onTap:
+                        () => _openFirstTimeOfferAddressConfirmSheet(context),
                     child: _buildBannerImageWidget(),
                   ),
                 ),
@@ -4357,20 +4898,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
-            onPressed: _remainingBiryaniCount > 0
-                ? () => _openFirstTimeOfferAddressConfirmSheet(context)
-                : () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text("Today's offer stock is sold out! Please check back tomorrow."),
-                        backgroundColor: AppColors.danger,
-                        behavior: SnackBarBehavior.floating,
-                      ),
-                    );
-                  },
+            onPressed:
+                _remainingBiryaniCount > 0
+                    ? () => _openFirstTimeOfferAddressConfirmSheet(context)
+                    : () {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            "Today's offer stock is sold out! Please check back tomorrow.",
+                          ),
+                          backgroundColor: AppColors.danger,
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
             style: ElevatedButton.styleFrom(
+<<<<<<< HEAD
               minimumSize: const Size(double.infinity, 50),
               backgroundColor: _remainingBiryaniCount > 0 ? AppColors.primary : Colors.grey.shade500,
+=======
+              backgroundColor:
+                  _remainingBiryaniCount > 0
+                      ? AppColors.primary
+                      : Colors.grey.shade500,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
               foregroundColor: Colors.white,
               elevation: 4,
               shadowColor: AppColors.primaryDark.withValues(alpha: 0.35),
@@ -4394,7 +4945,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                 ),
                 const SizedBox(width: 8),
-                const Icon(Icons.arrow_forward_rounded, size: 19, color: Colors.white),
+                const Icon(
+                  Icons.arrow_forward_rounded,
+                  size: 19,
+                  color: Colors.white,
+                ),
               ],
             ),
           ),
@@ -5051,7 +5606,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => placeholderWidget,
       );
-    } else if (img.startsWith('data:image') || (img.length > 500 && !img.contains('/'))) {
+    } else if (img.startsWith('data:image') ||
+        (img.length > 500 && !img.contains('/'))) {
       try {
         final clean = img.contains(',') ? img.split(',').last : img;
         final bytes = base64Decode(clean);
@@ -5075,6 +5631,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     return placeholderWidget;
   }
+
   // Quick Cravings Suggestions Food Image Buttons
   Widget _buildQuickCravings() {
     final cravings = _filteredCravings;
@@ -5156,92 +5713,163 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             physics: const BouncingScrollPhysics(),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: cravings.map((dish) {
-                final isSelected = _itemController.text.trim().toLowerCase() == (dish['name'] as String).trim().toLowerCase();
-                return Padding(
-                  padding: const EdgeInsets.only(right: 11),
-                  child: InkWell(
-                    onTap: () {
-                      setState(() {
-                        _itemController.text = dish['name'] as String;
-                        _budgetController.text = dish['budget'] as String;
-                      });
-                      _scrollToOrderForm();
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: SizedBox(
-                      width: 118,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // 1. Food Image Card with Overlay
-                          Container(
-                            width: 118,
-                            height: 112,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: isSelected ? AppColors.primary : Colors.transparent,
-                                width: isSelected ? 2.2 : 0,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.08),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 3),
+              children:
+                  cravings.map((dish) {
+                    final isSelected =
+                        _itemController.text.trim().toLowerCase() ==
+                        (dish['name'] as String).trim().toLowerCase();
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 11),
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _itemController.text = dish['name'] as String;
+                            _budgetController.text = dish['budget'] as String;
+                          });
+                          _scrollToOrderForm();
+                        },
+                        borderRadius: BorderRadius.circular(16),
+                        child: SizedBox(
+                          width: 118,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // 1. Food Image Card with Overlay
+                              Container(
+                                width: 118,
+                                height: 112,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color:
+                                        isSelected
+                                            ? AppColors.primary
+                                            : Colors.transparent,
+                                    width: isSelected ? 2.2 : 0,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.08,
+                                      ),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(isSelected ? 13.8 : 16),
-                              child: Stack(
-                                fit: StackFit.expand,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(
+                                    isSelected ? 13.8 : 16,
+                                  ),
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      // Food Image
+                                      _buildQuickCravingImage(dish),
+                                      // Top-Right: Heart Outline Icon
+                                      Positioned(
+                                        top: 7,
+                                        right: 7,
+                                        child: Container(
+                                          padding: const EdgeInsets.all(4),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black.withValues(
+                                              alpha: 0.25,
+                                            ),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(
+                                            Icons.favorite_border_rounded,
+                                            color: Colors.white,
+                                            size: 15,
+                                          ),
+                                        ),
+                                      ),
+                                      // Top-Left: Veg / Non-Veg Indicator
+                                      Positioned(
+                                        top: 7,
+                                        left: 7,
+                                        child: Container(
+                                          padding: const EdgeInsets.all(2.5),
+                                          decoration: BoxDecoration(
+                                            color: Colors.white.withValues(
+                                              alpha: 0.95,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black.withValues(
+                                                  alpha: 0.15,
+                                                ),
+                                                blurRadius: 3,
+                                              ),
+                                            ],
+                                          ),
+                                          child: Icon(
+                                            Icons.circle,
+                                            size: 6,
+                                            color:
+                                                dish['isVeg'] == true
+                                                    ? AppColors.vegGreen
+                                                    : AppColors.nonVegRed,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+
+                              // 2. Food Name Below Image
+                              Text(
+                                dish['name'] as String,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color:
+                                      isSelected
+                                          ? AppColors.primary
+                                          : const Color(0xFF1E293B),
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+
+                              // 3. Star Rating
+                              Row(
                                 children: [
-                                  // Food Image
-                                  _buildQuickCravingImage(dish),
-                                  // Top-Right: Heart Outline Icon
-                                  Positioned(
-                                    top: 7,
-                                    right: 7,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(4),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.25),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: const Icon(
-                                        Icons.favorite_border_rounded,
-                                        color: Colors.white,
-                                        size: 15,
-                                      ),
+                                  Container(
+                                    padding: const EdgeInsets.all(1.5),
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF15803D),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.star_rounded,
+                                      size: 9.5,
+                                      color: Colors.white,
                                     ),
                                   ),
-                                  // Top-Left: Veg / Non-Veg Indicator
-                                  Positioned(
-                                    top: 7,
-                                    left: 7,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(2.5),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white.withValues(alpha: 0.95),
-                                        borderRadius: BorderRadius.circular(4),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(alpha: 0.15),
-                                            blurRadius: 3,
-                                          ),
-                                        ],
-                                      ),
-                                      child: Icon(
-                                        Icons.circle,
-                                        size: 6,
-                                        color: dish['isVeg'] == true ? AppColors.vegGreen : AppColors.nonVegRed,
-                                      ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    "${dish['rating']}",
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF334155),
                                     ),
                                   ),
                                 ],
                               ),
+<<<<<<< HEAD
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -5288,14 +5916,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   ),
                                 ),
                               ),
+=======
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                             ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              }).toList(),
+                    );
+                  }).toList(),
             ),
           ),
       ],
@@ -5719,6 +6347,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   'active_order_quantity',
                   qtyVal.toString(),
                 );
+                await prefs.setBool('active_order_is_welcome_offer', false);
                 _orderSearchStartTime = DateTime.now();
                 _allBusyHitCount = 0;
                 await prefs.setString('active_order_customer_name', custName);
@@ -5944,7 +6573,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _buildCarouselBannerImage(Map<String, dynamic> banner) {
     final img = (banner['image'] ?? '').toString();
-    final fallback = (banner['fallback'] ?? 'assets/banner_biryani_crushing.jpg').toString();
+    final fallback =
+        (banner['fallback'] ?? 'assets/banner_biryani_crushing.jpg').toString();
 
     Widget fallbackWidget = Image.asset(
       fallback,
@@ -5972,7 +6602,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         filterQuality: FilterQuality.high,
         errorBuilder: (_, __, ___) => fallbackWidget,
       );
-    } else if (img.startsWith('data:image') || (img.length > 500 && !img.contains('/'))) {
+    } else if (img.startsWith('data:image') ||
+        (img.length > 500 && !img.contains('/'))) {
       try {
         final clean = img.contains(',') ? img.split(',').last : img;
         final bytes = base64Decode(clean);
@@ -6052,7 +6683,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               height: 4,
               width: isActive ? 16 : 5,
               decoration: BoxDecoration(
-                color: isActive ? const Color(0xFFF59E0B) : const Color(0xFFCBD5E1),
+                color:
+                    isActive
+                        ? const Color(0xFFF59E0B)
+                        : const Color(0xFFCBD5E1),
                 borderRadius: BorderRadius.circular(2),
               ),
             );
@@ -6075,47 +6709,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       scrollDirection: Axis.horizontal,
       physics: const BouncingScrollPhysics(),
       child: Row(
-        children: chips.map((chip) {
-          final isSelected = _itemController.text.trim().toLowerCase().contains((chip['name'] as String).toLowerCase());
-          return Padding(
-            padding: const EdgeInsets.only(right: 7),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () {
-                setState(() {
-                  _itemController.text = chip['name'] as String;
-                });
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: isSelected ? const Color(0xFFEFF6FF) : Colors.white,
+        children:
+            chips.map((chip) {
+              final isSelected = _itemController.text
+                  .trim()
+                  .toLowerCase()
+                  .contains((chip['name'] as String).toLowerCase());
+              return Padding(
+                padding: const EdgeInsets.only(right: 7),
+                child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: isSelected ? const Color(0xFF3B82F6) : const Color(0xFFCBD5E1),
-                    width: isSelected ? 1.5 : 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(chip['icon'] as String, style: const TextStyle(fontSize: 12)),
-                    const SizedBox(width: 4),
-                    Text(
-                      chip['name'] as String,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                        color: isSelected ? const Color(0xFF1D4ED8) : const Color(0xFF475569),
+                  onTap: () {
+                    setState(() {
+                      _itemController.text = chip['name'] as String;
+                    });
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color:
+                          isSelected ? const Color(0xFFEFF6FF) : Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color:
+                            isSelected
+                                ? const Color(0xFF3B82F6)
+                                : const Color(0xFFCBD5E1),
+                        width: isSelected ? 1.5 : 1,
                       ),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          chip['icon'] as String,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          chip['name'] as String,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight:
+                                isSelected ? FontWeight.w800 : FontWeight.w600,
+                            color:
+                                isSelected
+                                    ? const Color(0xFF1D4ED8)
+                                    : const Color(0xFF475569),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          );
-        }).toList(),
+              );
+            }).toList(),
       ),
     );
   }
@@ -6127,40 +6779,51 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       scrollDirection: Axis.horizontal,
       physics: const BouncingScrollPhysics(),
       child: Row(
-        children: pills.map((p) {
-          final isSelected = _budgetController.text.trim() == p;
-          return Padding(
-            padding: const EdgeInsets.only(right: 7),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () {
-                setState(() {
-                  _budgetController.text = p;
-                });
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                decoration: BoxDecoration(
-                  color: isSelected ? const Color(0xFFFFF7ED) : const Color(0xFFFFF7ED).withValues(alpha: 0.5),
+        children:
+            pills.map((p) {
+              final isSelected = _budgetController.text.trim() == p;
+              return Padding(
+                padding: const EdgeInsets.only(right: 7),
+                child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: isSelected ? const Color(0xFFEA580C) : const Color(0xFFFED7AA),
-                    width: isSelected ? 1.5 : 1,
+                  onTap: () {
+                    setState(() {
+                      _budgetController.text = p;
+                    });
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color:
+                          isSelected
+                              ? const Color(0xFFFFF7ED)
+                              : const Color(0xFFFFF7ED).withValues(alpha: 0.5),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color:
+                            isSelected
+                                ? const Color(0xFFEA580C)
+                                : const Color(0xFFFED7AA),
+                        width: isSelected ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Text(
+                      '₹$p',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight:
+                            isSelected ? FontWeight.w800 : FontWeight.w700,
+                        color: const Color(0xFFC2410C),
+                      ),
+                    ),
                   ),
                 ),
-                child: Text(
-                  '₹$p',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w700,
-                    color: const Color(0xFFC2410C),
-                  ),
-                ),
-              ),
-            ),
-          );
-        }).toList(),
+              );
+            }).toList(),
       ),
     );
   }
@@ -6183,6 +6846,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+<<<<<<< HEAD
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
@@ -6207,16 +6871,64 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       trailing: _itemController.text.trim().toLowerCase() == f['name']!.toLowerCase()
                           ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
                           : null,
+=======
+      builder:
+          (ctx) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Select Food Item',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ...foods.map(
+                    (f) => ListTile(
+                      dense: true,
+                      leading: Text(
+                        f['icon']!,
+                        style: const TextStyle(fontSize: 20),
+                      ),
+                      title: Text(
+                        f['name']!,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      trailing:
+                          _itemController.text.trim().toLowerCase() ==
+                                  f['name']!.toLowerCase()
+                              ? const Icon(
+                                Icons.check_circle_rounded,
+                                color: AppColors.primary,
+                                size: 20,
+                              )
+                              : null,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       onTap: () {
                         setState(() => _itemController.text = f['name']!);
                         Navigator.pop(ctx);
                       },
+<<<<<<< HEAD
                     )),
               ],
+=======
+                    ),
+                  ),
+                ],
+              ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
             ),
           ),
-        ),
-      ),
     );
   }
 
@@ -6229,6 +6941,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+<<<<<<< HEAD
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
@@ -6244,6 +6957,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 10),
                 ...amounts.map((amt) => ListTile(
+=======
+      builder:
+          (ctx) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Select Budget Range',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ...amounts.map(
+                    (amt) => ListTile(
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       dense: true,
                       leading: Container(
                         padding: const EdgeInsets.all(6),
@@ -6251,6 +6985,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           color: AppColors.primaryLight,
                           borderRadius: BorderRadius.circular(8),
                         ),
+<<<<<<< HEAD
                         child: const Icon(Icons.currency_rupee_rounded, color: AppColors.primary, size: 18),
                       ),
                       title: Text(
@@ -6260,16 +6995,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       trailing: _budgetController.text.trim() == amt
                           ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
                           : null,
+=======
+                        child: const Icon(
+                          Icons.currency_rupee_rounded,
+                          color: AppColors.primary,
+                          size: 18,
+                        ),
+                      ),
+                      title: Text(
+                        '₹$amt',
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      trailing:
+                          _budgetController.text.trim() == amt
+                              ? const Icon(
+                                Icons.check_circle_rounded,
+                                color: AppColors.primary,
+                                size: 20,
+                              )
+                              : null,
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       onTap: () {
                         setState(() => _budgetController.text = amt);
                         Navigator.pop(ctx);
                       },
+<<<<<<< HEAD
                     )),
               ],
+=======
+                    ),
+                  ),
+                ],
+              ),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
             ),
           ),
-        ),
-      ),
     );
   }
 
@@ -6281,6 +7045,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+<<<<<<< HEAD
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
@@ -6305,80 +7070,153 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       await _loadPreferredHotels();
                       if (ctx.mounted) Navigator.pop(ctx);
                       if (mounted) _showPreferredHotelsDropdownSheet();
+=======
+      builder:
+          (ctx) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Select Preferred Hotel',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.refresh_rounded,
+                          color: AppColors.primary,
+                          size: 20,
+                        ),
+                        onPressed: () async {
+                          await _loadPreferredHotels();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) _showPreferredHotelsDropdownSheet();
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: AppColors.primary,
+                      size: 20,
+                    ),
+                    title: const Text(
+                      'Any Best Hotel (No preference)',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    trailing:
+                        _selectedPreferredHotel == null
+                            ? const Icon(
+                              Icons.check_circle_rounded,
+                              color: AppColors.primary,
+                              size: 20,
+                            )
+                            : null,
+                    onTap: () {
+                      setState(() {
+                        _selectedPreferredHotel = null;
+                        _preferredShopController.clear();
+                      });
+                      Navigator.pop(ctx);
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                     },
                   ),
+                  const Divider(height: 8),
+                  if (_preferredHotels.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 18),
+                      child: Center(
+                        child: Text(
+                          'No hotels configured by Admin yet.',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: _preferredHotels.length,
+                        itemBuilder: (_, index) {
+                          final h = _preferredHotels[index];
+                          final hotelName = (h['name'] ?? '').toString();
+                          final area = (h['area'] ?? '').toString();
+                          final isSelected =
+                              _selectedPreferredHotel == hotelName;
+                          return ListTile(
+                            dense: true,
+                            leading: const Icon(
+                              Icons.apartment_rounded,
+                              color: AppColors.primary,
+                              size: 20,
+                            ),
+                            title: Text(
+                              hotelName,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            subtitle:
+                                area.isNotEmpty
+                                    ? Text(
+                                      area,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    )
+                                    : null,
+                            trailing:
+                                isSelected
+                                    ? const Icon(
+                                      Icons.check_circle_rounded,
+                                      color: AppColors.primary,
+                                      size: 20,
+                                    )
+                                    : null,
+                            onTap: () {
+                              setState(() {
+                                _selectedPreferredHotel = hotelName;
+                                _preferredShopController.text = hotelName;
+                              });
+                              Navigator.pop(ctx);
+                            },
+                          );
+                        },
+                      ),
+                    ),
                 ],
               ),
-              const SizedBox(height: 6),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.auto_awesome_rounded, color: AppColors.primary, size: 20),
-                title: const Text(
-                  'Any Best Hotel (No preference)',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
-                ),
-                trailing: _selectedPreferredHotel == null
-                    ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
-                    : null,
-                onTap: () {
-                  setState(() {
-                    _selectedPreferredHotel = null;
-                    _preferredShopController.clear();
-                  });
-                  Navigator.pop(ctx);
-                },
-              ),
-              const Divider(height: 8),
-              if (_preferredHotels.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 18),
-                  child: Center(
-                    child: Text(
-                      'No hotels configured by Admin yet.',
-                      style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-                    ),
-                  ),
-                )
-              else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 280),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _preferredHotels.length,
-                    itemBuilder: (_, index) {
-                      final h = _preferredHotels[index];
-                      final hotelName = (h['name'] ?? '').toString();
-                      final area = (h['area'] ?? '').toString();
-                      final isSelected = _selectedPreferredHotel == hotelName;
-                      return ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.apartment_rounded, color: AppColors.primary, size: 20),
-                        title: Text(
-                          hotelName,
-                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-                        ),
-                        subtitle: area.isNotEmpty
-                            ? Text(area, style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary))
-                            : null,
-                        trailing: isSelected
-                            ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
-                            : null,
-                        onTap: () {
-                          setState(() {
-                            _selectedPreferredHotel = hotelName;
-                            _preferredShopController.text = hotelName;
-                          });
-                          Navigator.pop(ctx);
-                        },
-                      );
-                    },
-                  ),
-                ),
-            ],
+            ),
           ),
+<<<<<<< HEAD
           ),
         ),
       ),
+=======
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
     );
   }
 
@@ -6420,28 +7258,44 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     {'name': 'Veg Meals (Full)', 'icon': '🍱'},
   ];
 
-  static const List<String> _kBudgetOptions = ['50', '100', '120', '150', '200', '250', '300', '500'];
+  static const List<String> _kBudgetOptions = [
+    '50',
+    '100',
+    '120',
+    '150',
+    '200',
+    '250',
+    '300',
+    '500',
+  ];
 
   List<Map<String, String>> _filteredFoodSuggestions() {
     final query = _itemController.text.trim().toLowerCase();
     if (query.isEmpty) {
       return _kSouthIndianFoods.take(6).toList();
     }
-    final startsWith = _kSouthIndianFoods
-        .where((f) => f['name']!.toLowerCase().startsWith(query))
-        .toList();
-    final contains = _kSouthIndianFoods
-        .where((f) =>
-            !f['name']!.toLowerCase().startsWith(query) &&
-            f['name']!.toLowerCase().contains(query))
-        .toList();
+    final startsWith =
+        _kSouthIndianFoods
+            .where((f) => f['name']!.toLowerCase().startsWith(query))
+            .toList();
+    final contains =
+        _kSouthIndianFoods
+            .where(
+              (f) =>
+                  !f['name']!.toLowerCase().startsWith(query) &&
+                  f['name']!.toLowerCase().contains(query),
+            )
+            .toList();
     return [...startsWith, ...contains].take(6).toList();
   }
 
   List<String> _filteredBudgetSuggestions() {
     final query = _budgetController.text.trim();
     if (query.isEmpty) return _kBudgetOptions;
-    final matches = _kBudgetOptions.where((b) => b.startsWith(query) || b.contains(query)).toList();
+    final matches =
+        _kBudgetOptions
+            .where((b) => b.startsWith(query) || b.contains(query))
+            .toList();
     return matches.isNotEmpty ? matches : _kBudgetOptions;
   }
 
@@ -6517,7 +7371,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                           filled: false,
                           isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 2,
+                          ),
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
@@ -6587,8 +7443,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: isPlaceholder ? 13 : 14,
-                      fontWeight: isPlaceholder ? FontWeight.w400 : FontWeight.w600,
-                      color: isPlaceholder ? AppColors.textSecondary : AppColors.textPrimary,
+                      fontWeight:
+                          isPlaceholder ? FontWeight.w400 : FontWeight.w600,
+                      color:
+                          isPlaceholder
+                              ? AppColors.textSecondary
+                              : AppColors.textPrimary,
                     ),
                   ),
                 ],
@@ -6602,13 +7462,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 3. Custom Food Order Form Card (Reference-inspired layout with Brand Colors)
   Widget _buildRegularOrderFormCard() {
-    final displayAddress = _deliveryLocationController.text.trim().isNotEmpty
-        ? _deliveryLocationController.text.trim()
-        : (_currentAddressFull.isNotEmpty ? _currentAddressFull : 'Enter delivery address');
-    final hasAddress = _deliveryLocationController.text.trim().isNotEmpty || _currentAddressFull.isNotEmpty;
+    final displayAddress =
+        _deliveryLocationController.text.trim().isNotEmpty
+            ? _deliveryLocationController.text.trim()
+            : (_currentAddressFull.isNotEmpty
+                ? _currentAddressFull
+                : 'Enter delivery address');
+    final hasAddress =
+        _deliveryLocationController.text.trim().isNotEmpty ||
+        _currentAddressFull.isNotEmpty;
 
-    final foodMatches = _foodFocusNode.hasFocus ? _filteredFoodSuggestions() : <Map<String, String>>[];
-    final budgetMatches = _budgetFocusNode.hasFocus ? _filteredBudgetSuggestions() : <String>[];
+    final foodMatches =
+        _foodFocusNode.hasFocus
+            ? _filteredFoodSuggestions()
+            : <Map<String, String>>[];
+    final budgetMatches =
+        _budgetFocusNode.hasFocus ? _filteredBudgetSuggestions() : <String>[];
 
     return Container(
       key: _orderFormCardKey,
@@ -6663,49 +7532,57 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             controller: _itemController,
             focusNode: _foodFocusNode,
             keyboardType: TextInputType.text,
-            dropdownOverlay: foodMatches.isNotEmpty
-                ? Container(
-                    margin: const EdgeInsets.only(top: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.border),
-                      boxShadow: AppColors.subtleShadow,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: foodMatches.map((f) {
-                        return InkWell(
-                          onTap: () {
-                            setState(() {
-                              _itemController.text = f['name']!;
-                            });
-                            _foodFocusNode.unfocus();
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                            child: Row(
-                              children: [
-                                Text(f['icon']!, style: const TextStyle(fontSize: 18)),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    f['name']!,
-                                    style: const TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.textPrimary,
-                                    ),
+            dropdownOverlay:
+                foodMatches.isNotEmpty
+                    ? Container(
+                      margin: const EdgeInsets.only(top: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: AppColors.subtleShadow,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children:
+                            foodMatches.map((f) {
+                              return InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    _itemController.text = f['name']!;
+                                  });
+                                  _foodFocusNode.unfocus();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        f['icon']!,
+                                        style: const TextStyle(fontSize: 18),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          f['name']!,
+                                          style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  )
-                : null,
+                              );
+                            }).toList(),
+                      ),
+                    )
+                    : null,
           ),
           const SizedBox(height: 12),
 
@@ -6717,48 +7594,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             controller: _budgetController,
             focusNode: _budgetFocusNode,
             keyboardType: TextInputType.number,
-            dropdownOverlay: budgetMatches.isNotEmpty
-                ? Container(
-                    margin: const EdgeInsets.only(top: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.border),
-                      boxShadow: AppColors.subtleShadow,
-                    ),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: budgetMatches.map((amt) {
-                        return InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () {
-                            setState(() {
-                              _budgetController.text = amt;
-                            });
-                            _budgetFocusNode.unfocus();
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                            margin: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: AppColors.primaryLight,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '₹$amt',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.primary,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  )
-                : null,
+            dropdownOverlay:
+                budgetMatches.isNotEmpty
+                    ? Container(
+                      margin: const EdgeInsets.only(top: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: AppColors.subtleShadow,
+                      ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children:
+                            budgetMatches.map((amt) {
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () {
+                                  setState(() {
+                                    _budgetController.text = amt;
+                                  });
+                                  _budgetFocusNode.unfocus();
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  margin: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primaryLight,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '₹$amt',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.primary,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                      ),
+                    )
+                    : null,
           ),
           const SizedBox(height: 12),
 
@@ -6813,10 +7695,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: [
                   Text(
                     'Order Now',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 0.3),
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.3,
+                    ),
                   ),
                   SizedBox(width: 8),
-                  Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 20),
+                  Icon(
+                    Icons.arrow_forward_rounded,
+                    color: Colors.white,
+                    size: 20,
+                  ),
                 ],
               ),
             ),
@@ -6844,23 +7734,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final budgetText = _budgetController.text.trim();
     final budgetVal = double.tryParse(budgetText);
     if (budgetText.isEmpty || budgetVal == null || budgetVal <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter your budget')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Enter your budget')));
       return;
     }
 
     final prefs = await SharedPreferences.getInstance();
 
     final hasActive = prefs.getBool('has_active_order') ?? false;
-    final activeStatus = (prefs.getString('active_order_status') ?? '').toLowerCase();
+    final activeStatus =
+        (prefs.getString('active_order_status') ?? '').toLowerCase();
     final existingOrderId = prefs.getString('active_order_id') ?? '';
-    if (hasActive && activeStatus != 'delivered' && activeStatus != 'cancelled' && existingOrderId.isNotEmpty) {
+    if (hasActive &&
+        activeStatus != 'delivered' &&
+        activeStatus != 'cancelled' &&
+        existingOrderId.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Row(
             children: [
-              const Icon(Icons.info_outline_rounded, color: Colors.white, size: 20),
+              const Icon(
+                Icons.info_outline_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -6884,17 +7782,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final userId = prefs.getString('user_id') ?? 'usr_001';
     final custName = prefs.getString('user_name') ?? 'Customer';
     final custPhone = prefs.getString('mobile_number') ?? '+91 98765 43210';
-    final custAddrRaw = (_deliveryLocationController.text.trim().isNotEmpty &&
-            !_deliveryLocationController.text.trim().toLowerCase().contains('live gps') &&
-            _deliveryLocationController.text.trim() != 'Detecting...')
-        ? _deliveryLocationController.text.trim()
-        : (_currentAddressFull.isNotEmpty && !_currentAddressFull.toLowerCase().contains('live gps')
-            ? _currentAddressFull
-            : "Kumbakonam, Thanjavur District, Tamil Nadu 612001");
-    final custAddr = custAddrRaw
-        .replaceAll(RegExp(r'\bmatthi,?\s*', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\bmathi,?\s*', caseSensitive: false), '')
-        .trim();
+    final custAddrRaw =
+        (_deliveryLocationController.text.trim().isNotEmpty &&
+                !_deliveryLocationController.text.trim().toLowerCase().contains(
+                  'live gps',
+                ) &&
+                _deliveryLocationController.text.trim() != 'Detecting...')
+            ? _deliveryLocationController.text.trim()
+            : (_currentAddressFull.isNotEmpty &&
+                    !_currentAddressFull.toLowerCase().contains('live gps')
+                ? _currentAddressFull
+                : "Kumbakonam, Thanjavur District, Tamil Nadu 612001");
+    final custAddr =
+        custAddrRaw
+            .replaceAll(RegExp(r'\bmatthi,?\s*', caseSensitive: false), '')
+            .replaceAll(RegExp(r'\bmathi,?\s*', caseSensitive: false), '')
+            .trim();
 
     final orderLat = _customerLocation.latitude;
     final orderLng = _customerLocation.longitude;
@@ -6929,28 +7832,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final shopPref = _preferredShopController.text.trim();
-    final effectiveItemName = shopPref.isNotEmpty ? "$itemText (Shop: $shopPref)" : itemText;
+    final effectiveItemName =
+        shopPref.isNotEmpty ? "$itemText (Shop: $shopPref)" : itemText;
 
     try {
-      final res = await http.post(
-        ApiConfig.orderCreate,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'user_id': userId,
-          'customer_name': custName,
-          'customer_phone': custPhone,
-          'delivery_address': custAddr,
-          'item_name': effectiveItemName,
-          'preferred_shop': shopPref,
-          'quantity': 1,
-          'budget': budgetVal,
-          'cod_otp': customerFixedOtp,
-          'customer_latitude': orderLat,
-          'customer_longitude': orderLng,
-          'is_welcome_offer': false,
-          'order_type': 'regular',
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final res = await http
+          .post(
+            ApiConfig.orderCreate,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'user_id': userId,
+              'customer_name': custName,
+              'customer_phone': custPhone,
+              'delivery_address': custAddr,
+              'item_name': effectiveItemName,
+              'preferred_shop': shopPref,
+              'quantity': 1,
+              'budget': budgetVal,
+              'cod_otp': customerFixedOtp,
+              'customer_latitude': orderLat,
+              'customer_longitude': orderLng,
+              'is_welcome_offer': false,
+              'order_type': 'regular',
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200 || res.statusCode == 201) {
         final data = jsonDecode(res.body);
@@ -6965,8 +7871,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       } else {
         final data = jsonDecode(res.body);
-        final isGeofenceErr = data['error'] == 'GEOFENCE_RESTRICTION' ||
-            (data['message'] != null && data['message'].toString().contains('unavailable in your location'));
+        final isGeofenceErr =
+            data['error'] == 'GEOFENCE_RESTRICTION' ||
+            (data['message'] != null &&
+                data['message'].toString().contains(
+                  'unavailable in your location',
+                ));
         if (mounted) {
           setState(() {
             isSearchingRider = false;
@@ -6975,9 +7885,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (isGeofenceErr) {
             _showGeofenceRestrictionDialog();
           } else {
-            final errMsg = data['error'] ?? data['message'] ?? 'Failed to create order on server';
+            final errMsg =
+                data['error'] ??
+                data['message'] ??
+                'Failed to create order on server';
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(errMsg), backgroundColor: AppColors.danger, behavior: SnackBarBehavior.floating),
+              SnackBar(
+                content: Text(errMsg),
+                backgroundColor: AppColors.danger,
+                behavior: SnackBarBehavior.floating,
+              ),
             );
           }
         }
@@ -6991,7 +7908,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           showDeliveryDetails = true;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Cannot connect to server: $e'), backgroundColor: AppColors.danger, behavior: SnackBarBehavior.floating),
+          SnackBar(
+            content: Text('Cannot connect to server: $e'),
+            backgroundColor: AppColors.danger,
+            behavior: SnackBarBehavior.floating,
+          ),
         );
       }
       return;
@@ -7018,6 +7939,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setString('active_order_item', itemText);
     await prefs.setString('active_order_budget', _budgetController.text.trim());
     await prefs.setString('active_order_quantity', '1');
+    await prefs.setBool('active_order_is_welcome_offer', false);
     _orderSearchStartTime = DateTime.now();
     _allBusyHitCount = 0;
     await prefs.setString('active_order_customer_name', custName);
@@ -7186,491 +8108,541 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _startOrderPolling(String orderId) {
     _orderSearchStartTime ??= DateTime.now();
     _allBusyHitCount = 0;
+    _activePolledOrderId = orderId;
+    SocketService.instance.joinOrder(orderId);
+    _clearWaitingPartnerState();
     _searchRiderTimer?.cancel();
     _searchRiderTimer = Timer.periodic(const Duration(milliseconds: 2500), (
       timer,
     ) async {
-      if (_isPollingRider) return;
-      _isPollingRider = true;
-      try {
-        final response = await http
-            .get(ApiConfig.orderById(orderId))
-            .timeout(const Duration(seconds: 3));
-        if (response.statusCode == 200) {
-          final data = jsonDecode(response.body);
-          final order = data['order'];
-          if (order != null) {
-            final st = (order['status']?.toString() ?? '').toLowerCase();
-            if (st == 'cancelled') {
-              timer.cancel();
-              AlarmService.stopCustomerOrderListeningService();
-              final reason = (order['cancel_reason'] ?? 'Order was cancelled').toString();
-              final p = await SharedPreferences.getInstance();
-              await p.setBool('has_active_order', false);
-              await p.setString('active_order_status', 'cancelled');
-              await p.setBool('active_order_partner_accepted', false);
-              await p.remove('active_order_id');
-              await _checkFirstTimeOfferStatus(forceServerCheck: true);
-              await _loadActiveOfferBanner();
-              if (mounted) {
-                setState(() {
-                  isSearchingRider = false;
-                  hasRiderAccepted = false;
-                  showDeliveryDetails = false;
-                  showCancelButtonContainer = false;
-                });
+      // Once rider accepted and Socket.IO is live, rely on instant order:status_updated events
+      if (SocketService.instance.isConnected && hasRiderAccepted) {
+        return;
+      }
+      await _pollOrderStatusOnce(orderId, timer: timer);
+    });
+  }
 
-                final bool isNoPartner = reason.toLowerCase().contains('no_partner') ||
-                    reason.toLowerCase().contains('no delivery partner') ||
-                    reason.toLowerCase().contains('partner unavailable') ||
-                    reason.toLowerCase().contains('partners busy') ||
-                    reason.toLowerCase().contains('zero_online') ||
-                    reason.toLowerCase().contains('all_busy') ||
-                    reason.toLowerCase().contains('system_no_partner');
-
-                if (isNoPartner) {
-                  _showPartnerUnavailableDialog(
-                    title: reason.toLowerCase().contains('busy')
-                        ? 'All Delivery Partners Busy'
-                        : 'No Delivery Partners Available Now',
-                    message: reason.toLowerCase().contains('busy')
-                        ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available.'
-                        : 'No delivery partners are currently available in your area. We will notify you as soon as a delivery partner becomes available.',
-                  );
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Row(
-                        children: [
-                          const Icon(Icons.cancel_rounded, color: Colors.white, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(child: Text("Order cancelled: $reason")),
-                        ],
-                      ),
-                      backgroundColor: AppColors.danger,
-                      duration: const Duration(seconds: 4),
-                    ),
-                  );
-                }
-              }
-              return;
-            }
-
-            if (st == 'delivered' || st == 'completed') {
-              timer.cancel();
-              AlarmService.stopCustomerOrderListeningService();
-              final curOId = (order['order_id'] ?? orderId).toString();
-              final p = await SharedPreferences.getInstance();
-
-              // Refresh live stock count from server (server atomically decrements OfferBanner stock on delivery)
-              final bool alreadyReduced = p.getBool('biryani_reduced_$curOId') ?? false;
-              if (!alreadyReduced && _isWelcomeOfferOrder(order)) {
-                await p.setBool('biryani_reduced_$curOId', true);
-                if (_remainingBiryaniCount > 0) {
-                  // Only the offer order itself (1 unit) counts toward Holding On;
-                  // extra items added via "Add Item" must not reduce offer stock.
+  Future<void> _pollOrderStatusOnce(String orderId, {Timer? timer}) async {
+    if (_isPollingRider) return;
+    _isPollingRider = true;
+    try {
+      final response = await http
+          .get(ApiConfig.orderById(orderId))
+          .timeout(const Duration(seconds: 3));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final order = data['order'];
+        if (order != null) {
+          final st = (order['status']?.toString() ?? '').toLowerCase();
+          if (st == 'cancelled') {
+            (timer ?? _searchRiderTimer)?.cancel();
+            AlarmService.stopCustomerOrderListeningService();
+            final reason =
+                (order['cancel_reason'] ?? 'Order was cancelled').toString();
+            final p = await SharedPreferences.getInstance();
+            await p.setBool('has_active_order', false);
+            await p.setString('active_order_status', 'cancelled');
+            await p.setBool('active_order_partner_accepted', false);
+            await p.remove('active_order_id');
+            final bool isNoPartner =
+                reason.toLowerCase().contains('no_partner') ||
+                reason.toLowerCase().contains('no delivery partner') ||
+                reason.toLowerCase().contains('partner unavailable') ||
+                reason.toLowerCase().contains('partners busy') ||
+                reason.toLowerCase().contains('zero_online') ||
+                reason.toLowerCase().contains('all_busy') ||
+                reason.toLowerCase().contains('system_no_partner');
+            if (isNoPartner) {
+              final bool wasOfferOrder =
+                  order['is_welcome_offer'] == true ||
+                  (order['order_type'] ?? '').toString() == 'welcome_offer' ||
+                  (p.getBool('active_order_is_welcome_offer') ?? false);
+              if (wasOfferOrder) {
+                await p.setBool('has_claimed_first_offer', false);
+                if (mounted) {
                   setState(() {
-                    _remainingBiryaniCount = max(0, _remainingBiryaniCount - 1);
+                    _hasClaimedFirstOffer = false;
                   });
-                  await p.setInt('remaining_biryani_count', _remainingBiryaniCount);
-                  await p.setInt('cached_banner_stock_remaining', _remainingBiryaniCount);
-                  await p.setString('cached_banner_stock_date', _todayIstDateKey());
                 }
               }
-              _loadActiveOfferBanner();
+              await _saveWaitingPartnerState(
+                p,
+                orderObj: order,
+                isWelcomeOffer: wasOfferOrder,
+              );
+            }
+            _checkFirstTimeOfferStatus(forceServerCheck: true);
+            _loadActiveOfferBanner();
+            if (mounted) {
+              setState(() {
+                isSearchingRider = false;
+                hasRiderAccepted = false;
+                showDeliveryDetails = false;
+                showCancelButtonContainer = false;
+              });
 
-              final bool alreadyNotified =
-                  p.getBool('has_notified_delivered_$curOId') ?? false;
-              if (!alreadyNotified) {
-                await p.setBool('has_notified_delivered_$curOId', true);
-                final pName =
-                    (order['partner_name'] != null &&
-                            order['partner_name'].toString().trim().isNotEmpty)
-                        ? order['partner_name'].toString().trim()
-                        : 'Delivery Partner';
-                await AppNotificationService.showOrderDeliveredCustomerNotification(
-                  orderId: curOId,
-                  partnerName: pName,
+              if (isNoPartner) {
+                _showPartnerUnavailableDialog(
+                  title:
+                      reason.toLowerCase().contains('busy')
+                          ? 'All Delivery Partners Busy'
+                          : 'No Delivery Partners Available Now',
+                  message:
+                      reason.toLowerCase().contains('busy')
+                          ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available.'
+                          : 'No delivery partners are currently available in your area. We will notify you as soon as a delivery partner becomes available.',
                 );
-              }
-              await p.setBool('has_active_order', false);
-              await p.remove('active_order_id');
-              await p.setString('active_order_status', 'delivered');
-              await p.setString('claimed_offer_ist_date', _todayIstDateKey());
-              await p.setBool('has_claimed_first_offer', true);
-              if (mounted) {
-                setState(() {
-                  _hasClaimedFirstOffer = true;
-                  isSearchingRider = false;
-                  hasRiderAccepted = false;
-                  showDeliveryDetails = false;
-                  showCancelButtonContainer = false;
-                });
-
-                final num? bGrand = order['grand_total'] ?? order['budget'];
-                final double finalTot =
-                    (bGrand != null && bGrand > 0) ? bGrand.toDouble() : 0.0;
-                final num? bFood = order['item_total'];
-                final num? bTip = order['tip_amount'];
-                final String payMethod =
-                    order['payment_method']?.toString() ?? 'Payment Successful';
-
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder:
-                        (_) => FullScreenPaymentSuccessScreen(
-                          orderId: curOId,
-                          totalAmount: finalTot,
-                          foodPrice: bFood?.toDouble(),
-                          tipAmount: bTip?.toDouble(),
-                          paymentMethod: payMethod,
-                          isDeliveryPartner: false,
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Row(
+                      children: [
+                        const Icon(
+                          Icons.cancel_rounded,
+                          color: Colors.white,
+                          size: 20,
                         ),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text("Order cancelled: $reason")),
+                      ],
+                    ),
+                    backgroundColor: AppColors.danger,
+                    duration: const Duration(seconds: 4),
                   ),
                 );
               }
-              return;
             }
+            return;
+          }
 
-            final isAccepted =
-                (st == 'accepted' ||
-                    st == 'purchasing_food' ||
-                    st == 'bill_sent' ||
-                    st == 'picked_up' ||
-                    st == 'in_transit');
+          if (st == 'delivered' || st == 'completed') {
+            (timer ?? _searchRiderTimer)?.cancel();
+            AlarmService.stopCustomerOrderListeningService();
+            final curOId = (order['order_id'] ?? orderId).toString();
+            final p = await SharedPreferences.getInstance();
 
-            if (isAccepted) {
-              final pId = (order['partner_id'] ?? '').toString().trim();
-              String pName =
+            // Refresh live stock count from server (server atomically decrements OfferBanner stock on delivery)
+            final bool alreadyReduced =
+                p.getBool('biryani_reduced_$curOId') ?? false;
+            if (!alreadyReduced && _isWelcomeOfferOrder(order)) {
+              await p.setBool('biryani_reduced_$curOId', true);
+              if (_remainingBiryaniCount > 0) {
+                // Only the offer order itself (1 unit) counts toward Holding On;
+                // extra items added via "Add Item" must not reduce offer stock.
+                setState(() {
+                  _remainingBiryaniCount = max(0, _remainingBiryaniCount - 1);
+                });
+                await p.setInt(
+                  'remaining_biryani_count',
+                  _remainingBiryaniCount,
+                );
+                await p.setInt(
+                  'cached_banner_stock_remaining',
+                  _remainingBiryaniCount,
+                );
+                await p.setString(
+                  'cached_banner_stock_date',
+                  _todayIstDateKey(),
+                );
+              }
+            }
+            _loadActiveOfferBanner();
+
+            final bool alreadyNotified =
+                p.getBool('has_notified_delivered_$curOId') ?? false;
+            if (!alreadyNotified) {
+              await p.setBool('has_notified_delivered_$curOId', true);
+              final pName =
                   (order['partner_name'] != null &&
                           order['partner_name'].toString().trim().isNotEmpty)
                       ? order['partner_name'].toString().trim()
                       : 'Delivery Partner';
-              String pPhone =
-                  (order['partner_phone'] != null &&
-                          order['partner_phone'].toString().trim().isNotEmpty)
-                      ? order['partner_phone'].toString().trim()
-                      : '';
-              final pPic =
-                  (order['partner_profile_picture'] != null &&
-                          order['partner_profile_picture']
-                              .toString()
-                              .trim()
-                              .isNotEmpty)
-                      ? order['partner_profile_picture'].toString().trim()
-                      : (order['partner_photo_url'] ??
-                          (pId.isNotEmpty
-                              ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId'
-                              : null));
-              final pOtp = (order['cod_otp'] ?? '').toString();
+              await AppNotificationService.showOrderDeliveredCustomerNotification(
+                orderId: curOId,
+                partnerName: pName,
+              );
+            }
+            await p.setBool('has_active_order', false);
+            await p.remove('active_order_id');
+            await p.setString('active_order_status', 'delivered');
+            await p.setString('claimed_offer_ist_date', _todayIstDateKey());
+            await p.setBool('has_claimed_first_offer', true);
+            if (mounted) {
+              setState(() {
+                _hasClaimedFirstOffer = true;
+                isSearchingRider = false;
+                hasRiderAccepted = false;
+                showDeliveryDetails = false;
+                showCancelButtonContainer = false;
+              });
 
-              final p = await SharedPreferences.getInstance();
-              if (pName.isNotEmpty &&
-                  p.getString('active_order_partner_name') != pName) {
-                await p.setString('active_order_partner_name', pName);
-              }
-              if (pPhone.isNotEmpty &&
-                  p.getString('active_order_partner_phone') != pPhone) {
-                await p.setString('active_order_partner_phone', pPhone);
-              }
-              if (pId.isNotEmpty &&
-                  p.getString('active_order_partner_id') != pId) {
-                await p.setString('active_order_partner_id', pId);
-              }
-              if (pPic != null &&
-                  pPic.isNotEmpty &&
-                  p.getString('active_order_partner_image') != pPic) {
-                await p.setString('active_order_partner_image', pPic);
-              }
-              if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp) {
-                await p.setString('active_cod_otp', pOtp);
-              }
-              if (p.getString('active_order_status') != order['status']) {
-                await p.setString('active_order_status', order['status']);
-              }
-              if (p.getBool('active_order_partner_accepted') != true) {
-                await p.setBool('active_order_partner_accepted', true);
-              }
+              final num? bGrand = order['grand_total'] ?? order['budget'];
+              final double finalTot =
+                  (bGrand != null && bGrand > 0) ? bGrand.toDouble() : 0.0;
+              final num? bFood = order['item_total'];
+              final num? bTip = order['tip_amount'];
+              final String payMethod =
+                  order['payment_method']?.toString() ?? 'Payment Successful';
 
-              final String pr = (order['price_range'] ?? '').toString().trim();
-              final String prStatus =
-                  (order['price_range_status'] ?? '')
-                      .toString()
-                      .toLowerCase()
-                      .trim();
-              final String orderType =
-                  (order['order_type'] ?? '').toString().toLowerCase().trim();
-              final bool isWelcomeOffer =
-                  order['is_welcome_offer'] == true ||
-                  orderType == 'welcome_offer';
-              if (!isWelcomeOffer && pr.isNotEmpty && prStatus == 'pending') {
-                _checkAndShowCustomerPriceRangeDialog(
-                  orderId: (order['order_id'] ?? orderId).toString(),
-                  partnerName: pName,
-                  partnerPhone: pPhone,
-                  partnerPhoto: pPic,
-                  priceRange: pr,
-                );
-              }
-              final orderBillUrl = (order['bill_image_url'] ?? '').toString();
-              List<String> bImages = [];
-              if (order['bill_images'] is List) {
-                bImages =
-                    (order['bill_images'] as List)
-                        .map((e) => e.toString().trim())
-                        .where((e) => e.isNotEmpty)
-                        .toList();
-              }
-              if (bImages.isNotEmpty) {
-                await p.setStringList(
-                  'order_${order['order_id']}_bill_images',
-                  bImages,
-                );
-                await p.setStringList('active_order_bill_images', bImages);
-                await p.setString(
-                  'order_${order['order_id']}_bill_image',
-                  bImages.first,
-                );
-                await p.setString('active_order_bill_image', bImages.first);
-              } else if (orderBillUrl.isNotEmpty) {
-                await p.setString(
-                  'order_${order['order_id']}_bill_image',
-                  orderBillUrl,
-                );
-                await p.setString('active_order_bill_image', orderBillUrl);
-                await p.setStringList(
-                  'order_${order['order_id']}_bill_images',
-                  [orderBillUrl],
-                );
-                await p.setStringList('active_order_bill_images', [
-                  orderBillUrl,
-                ]);
-              }
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder:
+                      (_) => FullScreenPaymentSuccessScreen(
+                        orderId: curOId,
+                        totalAmount: finalTot,
+                        foodPrice: bFood?.toDouble(),
+                        tipAmount: bTip?.toDouble(),
+                        paymentMethod: payMethod,
+                        isDeliveryPartner: false,
+                      ),
+                ),
+              );
+            }
+            return;
+          }
 
-              final effectiveBillImgs =
-                  bImages.isNotEmpty
-                      ? bImages
-                      : (orderBillUrl.isNotEmpty
-                          ? [orderBillUrl]
-                          : (p.getStringList(
-                                'order_${order['order_id']}_bill_images',
-                              ) ??
-                              <String>[]));
-              final bool billImgsChanged =
-                  effectiveBillImgs.isNotEmpty &&
-                  (effectiveBillImgs.length != _orderBillImages.length ||
-                      (_orderBillImages.isNotEmpty &&
-                          effectiveBillImgs.first != _orderBillImages.first));
+          final isAccepted =
+              (st == 'accepted' ||
+                  st == 'purchasing_food' ||
+                  st == 'bill_sent' ||
+                  st == 'picked_up' ||
+                  st == 'in_transit');
 
-              final curOId = (order['order_id'] ?? orderId).toString();
-              final bool alreadyNotified =
-                  p.getBool('has_notified_partner_accepted_$curOId') ?? false;
-              if (!alreadyNotified) {
-                await p.setBool('has_notified_partner_accepted_$curOId', true);
-                await AppNotificationService.showOrderAcceptedNotification(
+          if (isAccepted) {
+            final pId = (order['partner_id'] ?? '').toString().trim();
+            String pName =
+                (order['partner_name'] != null &&
+                        order['partner_name'].toString().trim().isNotEmpty)
+                    ? order['partner_name'].toString().trim()
+                    : 'Delivery Partner';
+            String pPhone =
+                (order['partner_phone'] != null &&
+                        order['partner_phone'].toString().trim().isNotEmpty)
+                    ? order['partner_phone'].toString().trim()
+                    : '';
+            final pPic =
+                (order['partner_profile_picture'] != null &&
+                        order['partner_profile_picture']
+                            .toString()
+                            .trim()
+                            .isNotEmpty)
+                    ? order['partner_profile_picture'].toString().trim()
+                    : (order['partner_photo_url'] ??
+                        (pId.isNotEmpty
+                            ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId'
+                            : null));
+            final pOtp = (order['cod_otp'] ?? '').toString();
+
+            final p = await SharedPreferences.getInstance();
+            if (pName.isNotEmpty &&
+                p.getString('active_order_partner_name') != pName) {
+              await p.setString('active_order_partner_name', pName);
+            }
+            if (pPhone.isNotEmpty &&
+                p.getString('active_order_partner_phone') != pPhone) {
+              await p.setString('active_order_partner_phone', pPhone);
+            }
+            if (pId.isNotEmpty &&
+                p.getString('active_order_partner_id') != pId) {
+              await p.setString('active_order_partner_id', pId);
+            }
+            if (pPic != null &&
+                pPic.isNotEmpty &&
+                p.getString('active_order_partner_image') != pPic) {
+              await p.setString('active_order_partner_image', pPic);
+            }
+            if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp) {
+              await p.setString('active_cod_otp', pOtp);
+            }
+            if (p.getString('active_order_status') != order['status']) {
+              await p.setString('active_order_status', order['status']);
+            }
+            if (p.getBool('active_order_partner_accepted') != true) {
+              await p.setBool('active_order_partner_accepted', true);
+            }
+
+            final String pr = (order['price_range'] ?? '').toString().trim();
+            final String prStatus =
+                (order['price_range_status'] ?? '')
+                    .toString()
+                    .toLowerCase()
+                    .trim();
+            final String orderType =
+                (order['order_type'] ?? '').toString().toLowerCase().trim();
+            final bool isWelcomeOffer =
+                order['is_welcome_offer'] == true ||
+                orderType == 'welcome_offer';
+            if (!isWelcomeOffer && pr.isNotEmpty && prStatus == 'pending') {
+              _checkAndShowCustomerPriceRangeDialog(
+                orderId: (order['order_id'] ?? orderId).toString(),
+                partnerName: pName,
+                partnerPhone: pPhone,
+                partnerPhoto: pPic,
+                priceRange: pr,
+              );
+            }
+            final orderBillUrl = (order['bill_image_url'] ?? '').toString();
+            List<String> bImages = [];
+            if (order['bill_images'] is List) {
+              bImages =
+                  (order['bill_images'] as List)
+                      .map((e) => e.toString().trim())
+                      .where((e) => e.isNotEmpty)
+                      .toList();
+            }
+            if (bImages.isNotEmpty) {
+              await p.setStringList(
+                'order_${order['order_id']}_bill_images',
+                bImages,
+              );
+              await p.setStringList('active_order_bill_images', bImages);
+              await p.setString(
+                'order_${order['order_id']}_bill_image',
+                bImages.first,
+              );
+              await p.setString('active_order_bill_image', bImages.first);
+            } else if (orderBillUrl.isNotEmpty) {
+              await p.setString(
+                'order_${order['order_id']}_bill_image',
+                orderBillUrl,
+              );
+              await p.setString('active_order_bill_image', orderBillUrl);
+              await p.setStringList('order_${order['order_id']}_bill_images', [
+                orderBillUrl,
+              ]);
+              await p.setStringList('active_order_bill_images', [orderBillUrl]);
+            }
+
+            final effectiveBillImgs =
+                bImages.isNotEmpty
+                    ? bImages
+                    : (orderBillUrl.isNotEmpty
+                        ? [orderBillUrl]
+                        : (p.getStringList(
+                              'order_${order['order_id']}_bill_images',
+                            ) ??
+                            <String>[]));
+            final bool billImgsChanged =
+                effectiveBillImgs.isNotEmpty &&
+                (effectiveBillImgs.length != _orderBillImages.length ||
+                    (_orderBillImages.isNotEmpty &&
+                        effectiveBillImgs.first != _orderBillImages.first));
+
+            final curOId = (order['order_id'] ?? orderId).toString();
+            final bool alreadyNotified =
+                p.getBool('has_notified_partner_accepted_$curOId') ?? false;
+            if (!alreadyNotified) {
+              await p.setBool('has_notified_partner_accepted_$curOId', true);
+              await AppNotificationService.showOrderAcceptedNotification(
+                orderId: curOId,
+                partnerName: pName,
+                partnerPhone: pPhone,
+              );
+            }
+
+            final bool hasBill =
+                (st == 'bill_sent') &&
+                ((order['bill_confirmed'] == true) ||
+                    orderBillUrl.isNotEmpty ||
+                    bImages.isNotEmpty);
+            if (hasBill) {
+              final bool alreadyNotifiedBill =
+                  p.getBool('has_notified_bill_ack_$curOId') ?? false;
+              if (!alreadyNotifiedBill) {
+                await p.setBool('has_notified_bill_ack_$curOId', true);
+                final num? gTot = order['grand_total'];
+                final List? oItems =
+                    order['items'] is List ? order['items'] : null;
+                await AppNotificationService.showBillAcknowledgementNotification(
                   orderId: curOId,
                   partnerName: pName,
-                  partnerPhone: pPhone,
+                  grandTotal: gTot?.toDouble(),
+                  itemCount: oItems?.length,
                 );
               }
+            }
 
-              final bool hasBill =
-                  (st == 'bill_sent') &&
-                  ((order['bill_confirmed'] == true) ||
-                      orderBillUrl.isNotEmpty ||
-                      bImages.isNotEmpty);
-              if (hasBill) {
-                final bool alreadyNotifiedBill =
-                    p.getBool('has_notified_bill_ack_$curOId') ?? false;
-                if (!alreadyNotifiedBill) {
-                  await p.setBool('has_notified_bill_ack_$curOId', true);
-                  final num? gTot = order['grand_total'];
-                  final List? oItems =
-                      order['items'] is List ? order['items'] : null;
-                  await AppNotificationService.showBillAcknowledgementNotification(
+            final String payStatus =
+                (order['payment_status'] ?? '').toString().toLowerCase().trim();
+            final bool isPaid =
+                payStatus == 'paid' ||
+                payStatus == 'success' ||
+                order['is_paid'] == true;
+            if (isPaid) {
+              final bool alreadyNotifiedPayment =
+                  p.getBool('has_notified_payment_success_$curOId') ?? false;
+              if (!alreadyNotifiedPayment) {
+                await p.setBool('has_notified_payment_success_$curOId', true);
+                final num? gTot = order['grand_total'] ?? order['total_amount'];
+                final String pMethod =
+                    (order['payment_method'] ?? 'Online').toString();
+                final String codOtp = (order['cod_otp'] ?? pOtp).toString();
+                await AppNotificationService.showPaymentSuccessNotification(
+                  orderId: curOId,
+                  amount: (gTot?.toDouble()) ?? 0.0,
+                  otp: codOtp,
+                  partnerName: pName,
+                  paymentMethod: pMethod,
+                );
+              }
+            }
+
+            if (mounted) {
+              final bool wasSearching = isSearchingRider;
+              final bool hasChanged =
+                  wasSearching ||
+                  !showDeliveryDetails ||
+                  !hasRiderAccepted ||
+                  assignedPartnerName != pName ||
+                  assignedPartnerPhone != pPhone ||
+                  (pId.isNotEmpty && assignedPartnerId != pId) ||
+                  (pPic != null &&
+                      pPic.isNotEmpty &&
+                      assignedPartnerProfileImage != pPic) ||
+                  (pOtp.isNotEmpty && assignedOrderOtp != pOtp) ||
+                  billImgsChanged;
+
+              if (hasChanged) {
+                setState(() {
+                  showDeliveryDetails = true;
+                  isSearchingRider = false;
+                  hasRiderAccepted = true;
+                  showCancelButtonContainer = false;
+                  assignedPartnerName = pName;
+                  assignedPartnerPhone = pPhone;
+                  if (pId.isNotEmpty) assignedPartnerId = pId;
+                  if (pPic != null && pPic.isNotEmpty)
+                    assignedPartnerProfileImage = pPic;
+                  if (pOtp.isNotEmpty) assignedOrderOtp = pOtp;
+                  if (effectiveBillImgs.isNotEmpty) {
+                    _orderBillImages = effectiveBillImgs;
+                  }
+                });
+              }
+              if (wasSearching) {
+                if (pId.isNotEmpty) {
+                  SocketService.instance.joinTrackingPartner(pId);
+                }
+                _startRiderLocationPolling();
+                _startOrderChatPolling();
+                _fetchTrackingRoadRoute();
+              }
+
+              if (!_isWelcomeOfferOrder(order)) {
+                final String pr =
+                    (order['price_range'] ?? '').toString().trim();
+                final String prStatus =
+                    (order['price_range_status'] ?? '')
+                        .toString()
+                        .toLowerCase()
+                        .trim();
+                if (pr.isNotEmpty && prStatus == 'pending') {
+                  _checkAndShowCustomerPriceRangeDialog(
                     orderId: curOId,
                     partnerName: pName,
-                    grandTotal: gTot?.toDouble(),
-                    itemCount: oItems?.length,
+                    partnerPhone: pPhone,
+                    partnerPhoto: pPic,
+                    priceRange: pr,
+                    partnerId: pId,
                   );
                 }
               }
+            }
+          } else {
+            // Partner has NOT accepted yet. Check delivery partner availability conditions:
+            // 1. No delivery partner is online -> wait 4s, then alert & cancel
+            // 2. All online delivery partners are busy on deliveries -> wait ~5s, then alert & cancel
+            // 3. Online delivery partners exist but none assigned -> wait 6s, or max 60s total search timeout
 
-              final String payStatus =
-                  (order['payment_status'] ?? '')
-                      .toString()
-                      .toLowerCase()
-                      .trim();
-              final bool isPaid =
-                  payStatus == 'paid' ||
-                  payStatus == 'success' ||
-                  order['is_paid'] == true;
-              if (isPaid) {
-                final bool alreadyNotifiedPayment =
-                    p.getBool('has_notified_payment_success_$curOId') ?? false;
-                if (!alreadyNotifiedPayment) {
-                  await p.setBool('has_notified_payment_success_$curOId', true);
-                  final num? gTot =
-                      order['grand_total'] ?? order['total_amount'];
-                  final String pMethod =
-                      (order['payment_method'] ?? 'Online').toString();
-                  final String codOtp = (order['cod_otp'] ?? pOtp).toString();
-                  await AppNotificationService.showPaymentSuccessNotification(
-                    orderId: curOId,
-                    amount: (gTot?.toDouble()) ?? 0.0,
-                    otp: codOtp,
-                    partnerName: pName,
-                    paymentMethod: pMethod,
+            DateTime orderCreatedAt = DateTime.now();
+            if (order['created_at'] != null) {
+              final parsed = DateTime.tryParse(order['created_at'].toString());
+              if (parsed != null) orderCreatedAt = parsed.toLocal();
+            } else if (_orderSearchStartTime != null) {
+              orderCreatedAt = _orderSearchStartTime!;
+            }
+
+            final int elapsedSec =
+                DateTime.now().difference(orderCreatedAt).inSeconds;
+
+            final partnerStats =
+                (data['partner_stats'] as Map<String, dynamic>?) ?? {};
+            final bool zeroOnline = partnerStats['zero_online'] == true;
+            final bool allBusy = partnerStats['all_busy'] == true;
+            final String? assignedPartner =
+                order['current_assigned_partner_id']?.toString().trim();
+            final bool hasAssignedPartner =
+                assignedPartner != null && assignedPartner.isNotEmpty;
+
+            // 🛑 If order is actively offered to an assigned delivery partner, DO NOT cancel for allBusy or zeroOnline!
+            // The assigned delivery partner has their acceptance window (25s) to accept the order!
+            if (!hasAssignedPartner) {
+              if (zeroOnline) {
+                // If zero delivery partners are online, give 4 seconds for radar search animation then show popup!
+                if (elapsedSec >= 4) {
+                  (timer ?? _searchRiderTimer)?.cancel();
+                  await _handleNoDeliveryPartnerAvailable(
+                    orderId: orderId,
+                    reason: 'zero_online',
+                    title: 'No Delivery Partners Available Now',
+                    message:
+                        'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.',
                   );
+                  return;
                 }
-              }
-
-              if (mounted) {
-                final bool wasSearching = isSearchingRider;
-                final bool hasChanged =
-                    wasSearching ||
-                    !showDeliveryDetails ||
-                    !hasRiderAccepted ||
-                    assignedPartnerName != pName ||
-                    assignedPartnerPhone != pPhone ||
-                    (pId.isNotEmpty && assignedPartnerId != pId) ||
-                    (pPic != null &&
-                        pPic.isNotEmpty &&
-                        assignedPartnerProfileImage != pPic) ||
-                    (pOtp.isNotEmpty && assignedOrderOtp != pOtp) ||
-                    billImgsChanged;
-
-                if (hasChanged) {
-                  setState(() {
-                    showDeliveryDetails = true;
-                    isSearchingRider = false;
-                    hasRiderAccepted = true;
-                    showCancelButtonContainer = false;
-                    assignedPartnerName = pName;
-                    assignedPartnerPhone = pPhone;
-                    if (pId.isNotEmpty) assignedPartnerId = pId;
-                    if (pPic != null && pPic.isNotEmpty)
-                      assignedPartnerProfileImage = pPic;
-                    if (pOtp.isNotEmpty) assignedOrderOtp = pOtp;
-                    if (effectiveBillImgs.isNotEmpty) {
-                      _orderBillImages = effectiveBillImgs;
-                    }
-                  });
-                }
-                if (wasSearching) {
-                  _startRiderLocationPolling();
-                  _startOrderChatPolling();
-                  _fetchTrackingRoadRoute();
-                }
-
-                if (!_isWelcomeOfferOrder(order)) {
-                  final String pr = (order['price_range'] ?? '').toString().trim();
-                  final String prStatus = (order['price_range_status'] ?? '').toString().toLowerCase().trim();
-                  if (pr.isNotEmpty && prStatus == 'pending') {
-                    _checkAndShowCustomerPriceRangeDialog(
-                      orderId: curOId,
-                      partnerName: pName,
-                      partnerPhone: pPhone,
-                      partnerPhoto: pPic,
-                      priceRange: pr,
-                      partnerId: pId,
-                    );
-                  }
-                }
-              }
-            } else {
-              // Partner has NOT accepted yet. Check delivery partner availability conditions:
-              // 1. No delivery partner is online -> wait 4s, then alert & cancel
-              // 2. All online delivery partners are busy on deliveries -> wait ~5s, then alert & cancel
-              // 3. Online delivery partners exist but none assigned -> wait 6s, or max 60s total search timeout
-
-              DateTime orderCreatedAt = DateTime.now();
-              if (order['created_at'] != null) {
-                final parsed = DateTime.tryParse(
-                  order['created_at'].toString(),
-                );
-                if (parsed != null) orderCreatedAt = parsed.toLocal();
-              } else if (_orderSearchStartTime != null) {
-                orderCreatedAt = _orderSearchStartTime!;
-              }
-
-              final int elapsedSec =
-                  DateTime.now().difference(orderCreatedAt).inSeconds;
-
-              final partnerStats =
-                  (data['partner_stats'] as Map<String, dynamic>?) ?? {};
-              final bool zeroOnline = partnerStats['zero_online'] == true;
-              final bool allBusy = partnerStats['all_busy'] == true;
-              final String? assignedPartner =
-                  order['current_assigned_partner_id']?.toString().trim();
-              final bool hasAssignedPartner =
-                  assignedPartner != null && assignedPartner.isNotEmpty;
-
-              // 🛑 If order is actively offered to an assigned delivery partner, DO NOT cancel for allBusy or zeroOnline!
-              // The assigned delivery partner has their acceptance window (25s) to accept the order!
-              if (!hasAssignedPartner) {
-                if (zeroOnline) {
-                  // If zero delivery partners are online, give 4 seconds for radar search animation then show popup!
-                  if (elapsedSec >= 4) {
-                    timer.cancel();
-                    await _handleNoDeliveryPartnerAvailable(
-                      orderId: orderId,
-                      reason: 'zero_online',
-                      title: 'No Delivery Partners Available Now',
-                      message: 'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.',
-                    );
-                    return;
-                  }
-                } else if (allBusy) {
-                  _allBusyHitCount++;
-                  if (_allBusyHitCount >= 2 || elapsedSec >= 5) {
-                    timer.cancel();
-                    await _handleNoDeliveryPartnerAvailable(
-                      orderId: orderId,
-                      reason: 'all_busy',
-                      title: 'All Delivery Partners Busy',
-                      message: 'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.',
-                    );
-                    return;
-                  }
-                } else {
-                  _allBusyHitCount = 0;
-                  // If not assigned to any partner (all declined, timed out, or outside range)
-                  if (elapsedSec >= 6) {
-                    timer.cancel();
-                    await _handleNoDeliveryPartnerAvailable(
-                      orderId: orderId,
-                      reason: 'no_partner_available',
-                      title: 'No Delivery Partners Available Now',
-                      message: 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.',
-                    );
-                    return;
-                  }
+              } else if (allBusy) {
+                _allBusyHitCount++;
+                if (_allBusyHitCount >= 2 || elapsedSec >= 5) {
+                  (timer ?? _searchRiderTimer)?.cancel();
+                  await _handleNoDeliveryPartnerAvailable(
+                    orderId: orderId,
+                    reason: 'all_busy',
+                    title: 'All Delivery Partners Busy',
+                    message:
+                        'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.',
+                  );
+                  return;
                 }
               } else {
                 _allBusyHitCount = 0;
+                // If not assigned to any partner (all declined, timed out, or outside range)
+                if (elapsedSec >= 6) {
+                  (timer ?? _searchRiderTimer)?.cancel();
+                  await _handleNoDeliveryPartnerAvailable(
+                    orderId: orderId,
+                    reason: 'no_partner_available',
+                    title: 'No Delivery Partners Available Now',
+                    message:
+                        'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.',
+                  );
+                  return;
+                }
               }
+            } else {
+              _allBusyHitCount = 0;
+            }
 
-              if (elapsedSec >= 60) {
-                timer.cancel();
-                await _handleNoDeliveryPartnerAvailable(
-                  orderId: orderId,
-                  reason: 'no_partner_accepted_timeout',
-                  title: 'No Delivery Partners Available Now',
-                  message: 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.',
-                );
-                return;
-              }
+            if (elapsedSec >= 60) {
+              (timer ?? _searchRiderTimer)?.cancel();
+              await _handleNoDeliveryPartnerAvailable(
+                orderId: orderId,
+                reason: 'no_partner_accepted_timeout',
+                title: 'No Delivery Partners Available Now',
+                message:
+                    'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.',
+              );
+              return;
             }
           }
         }
-      } catch (err) {
-        debugPrint("Order status polling error: $err");
-      } finally {
-        _isPollingRider = false;
       }
-    });
+    } catch (err) {
+      debugPrint("Order status polling error: $err");
+    } finally {
+      _isPollingRider = false;
+    }
   }
 
   Future<void> _handleNoDeliveryPartnerAvailable({
@@ -7694,9 +8666,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         prefs.getString('mobile_number') ??
         '';
 
-    // 1. Cancel active order in backend
-    try {
-      await http
+    final String wItem =
+        (prefs.getString('active_order_item') ?? _itemController.text)
+            .toString()
+            .trim();
+    final String wBudget =
+        (prefs.getString('active_order_budget') ?? _budgetController.text)
+            .toString()
+            .trim();
+    final String wQty =
+        (prefs.getString('active_order_quantity') ?? _quantityController.text)
+            .toString()
+            .trim();
+    final String wAddr =
+        (prefs.getString('active_order_customer_address') ??
+                _currentAddressFull)
+            .toString()
+            .trim();
+    final bool wasOfferOrder =
+        (prefs.getBool('active_order_is_welcome_offer') ?? false) ||
+        !_hasClaimedFirstOffer;
+    if (wasOfferOrder) {
+      await prefs.setBool('has_claimed_first_offer', false);
+      if (mounted) {
+        setState(() {
+          _hasClaimedFirstOffer = false;
+        });
+      }
+    }
+
+    // 1. Save waiting state & clear active order state locally first so notification polling starts immediately
+    await _saveWaitingPartnerState(
+      prefs,
+      orderId: orderId,
+      isWelcomeOffer: wasOfferOrder,
+    );
+    await prefs.setBool('has_active_order', false);
+    await prefs.setString('active_order_status', 'cancelled');
+    await prefs.setBool('active_order_partner_accepted', false);
+    await prefs.remove('active_order_id');
+
+    // 2. Cancel active order & register waiting customer in backend in parallel (no sequential delay)
+    await Future.wait([
+      http
           .post(
             ApiConfig.orderCancel,
             headers: {'Content-Type': 'application/json'},
@@ -7706,14 +8718,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'cancelled_by': 'system_no_partner',
             }),
           )
-          .timeout(const Duration(seconds: 4));
-    } catch (e) {
-      debugPrint("Auto cancel error: $e");
-    }
-
-    // 2. Register as waiting customer so they get notified when partner is available
-    try {
-      await http
+          .timeout(const Duration(seconds: 4))
+          .catchError((e) {
+            debugPrint("Auto cancel error: $e");
+            return http.Response('', 500);
+          }),
+      http
           .post(
             ApiConfig.orderWaitingCustomer,
             headers: {'Content-Type': 'application/json'},
@@ -7723,21 +8733,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'customer_phone': cPhone,
               'reason': reason,
               'order_id': orderId,
+              'item_name': wItem,
+              'quantity': int.tryParse(wQty) ?? 1,
+              'budget': double.tryParse(wBudget) ?? 0,
+              'delivery_address': wAddr,
+              'order_type': wasOfferOrder ? 'welcome_offer' : 'regular',
+              'is_welcome_offer': wasOfferOrder,
             }),
           )
-          .timeout(const Duration(seconds: 4));
-    } catch (e) {
-      debugPrint("Register waiting customer error: $e");
-    }
+          .timeout(const Duration(seconds: 4))
+          .catchError((e) {
+            debugPrint("Register waiting customer error: $e");
+            return http.Response('', 500);
+          }),
+    ]);
 
-    // 3. Clear active order state in SharedPreferences
-    await prefs.setBool('has_active_order', false);
-    await prefs.setString('active_order_status', 'cancelled');
-    await prefs.setBool('active_order_partner_accepted', false);
-    await prefs.remove('active_order_id');
-    await _checkFirstTimeOfferStatus(forceServerCheck: true);
+    _checkFirstTimeOfferStatus(forceServerCheck: true);
 
-    // 4. Update UI & show dialog
+    // 3. Update UI & show dialog without waiting for offer-status network refresh
     if (mounted) {
       setState(() {
         isSearchingRider = false;
@@ -7759,6 +8772,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       barrierDismissible: false,
       builder: (BuildContext ctx) {
+        _partnerUnavailableDialogCtx = ctx;
         return Dialog(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
@@ -7879,17 +8893,211 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       },
-    );
+    ).then((_) {
+      _partnerUnavailableDialogCtx = null;
+    });
   }
 
-  void _startCustomerNotificationPolling() {
+  Future<void> _saveWaitingPartnerState(
+    SharedPreferences prefs, {
+    Map<String, dynamic>? orderObj,
+    String? orderId,
+    bool? isWelcomeOffer,
+  }) async {
+    final String savedOrderId =
+        (orderObj?['order_id'] ??
+                orderId ??
+                prefs.getString('active_order_id') ??
+                '')
+            .toString()
+            .trim();
+    final String savedItem =
+        (orderObj?['item_name'] ??
+                prefs.getString('active_order_item') ??
+                _itemController.text)
+            .toString()
+            .trim();
+    final String savedBudget =
+        (orderObj?['budget'] ??
+                prefs.getString('active_order_budget') ??
+                _budgetController.text)
+            .toString()
+            .trim();
+    final String savedQty =
+        (orderObj?['quantity'] ??
+                prefs.getString('active_order_quantity') ??
+                _quantityController.text)
+            .toString()
+            .trim();
+    final String savedAddr =
+        (orderObj?['delivery_address'] ??
+                prefs.getString('active_order_customer_address') ??
+                _currentAddressFull)
+            .toString()
+            .trim();
+    final bool savedWelcome =
+        isWelcomeOffer ??
+        (orderObj?['is_welcome_offer'] == true ||
+            (orderObj?['order_type'] ?? '').toString() == 'welcome_offer' ||
+            (prefs.getBool('active_order_is_welcome_offer') ?? false) ||
+            !_hasClaimedFirstOffer);
+
+    await prefs.setBool('is_waiting_for_partner', true);
+    await prefs.setInt(
+      'waiting_partner_since',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (savedOrderId.isNotEmpty) {
+      await prefs.setString('waiting_last_order_id', savedOrderId);
+    }
+    if (savedItem.isNotEmpty) {
+      await prefs.setString('waiting_last_item_name', savedItem);
+    }
+    if (savedBudget.isNotEmpty) {
+      await prefs.setString('waiting_last_budget', savedBudget);
+    }
+    if (savedQty.isNotEmpty) {
+      await prefs.setString('waiting_last_quantity', savedQty);
+    }
+    if (savedAddr.isNotEmpty) {
+      await prefs.setString('waiting_last_address', savedAddr);
+    }
+    await prefs.setBool('waiting_last_is_welcome_offer', savedWelcome);
+    AppNotificationService.resetWaitingNotifThrottle();
+    _startCustomerNotificationPolling(skipImmediateCheck: true);
+  }
+
+  Future<void> _clearWaitingPartnerState({bool clearPrompt = true}) async {
     _customerNotificationTimer?.cancel();
-    _customerNotificationTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
-      await _checkCustomerNotifications();
-    });
-    Future.delayed(const Duration(seconds: 3), () {
-      _checkCustomerNotifications();
-    });
+    _customerNotificationTimer = null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('is_waiting_for_partner', false);
+      if (clearPrompt) {
+        await prefs.remove('pending_partner_available_prompt');
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _checkPendingPartnerAvailablePrompt() async {
+    if (!mounted || _isShowingPartnerAvailableDialog || showDeliveryDetails) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawPrompt = prefs.getString('pending_partner_available_prompt');
+      if (rawPrompt == null || rawPrompt.trim().isEmpty) return;
+
+      final decoded = jsonDecode(rawPrompt);
+      if (decoded is! Map) {
+        await prefs.remove('pending_partner_available_prompt');
+        return;
+      }
+      final prompt = Map<String, dynamic>.from(decoded);
+      final int savedAt = (prompt['saved_at'] as num?)?.toInt() ?? 0;
+      const int maxAgeMs = 6 * 60 * 60 * 1000; // 6 hours expiry
+      if (savedAt > 0 &&
+          (DateTime.now().millisecondsSinceEpoch - savedAt) > maxAgeMs) {
+        await prefs.remove('pending_partner_available_prompt');
+        return;
+      }
+
+      final String itemName =
+          (prompt['item_name'] ??
+                  prefs.getString('waiting_last_item_name') ??
+                  '')
+              .toString()
+              .trim();
+      final String qty =
+          (prompt['quantity'] ??
+                  prefs.getString('waiting_last_quantity') ??
+                  '1')
+              .toString()
+              .trim();
+      final String budget =
+          (prompt['budget'] ?? prefs.getString('waiting_last_budget') ?? '')
+              .toString()
+              .trim();
+      final String address =
+          (prompt['delivery_address'] ??
+                  prefs.getString('waiting_last_address') ??
+                  '')
+              .toString()
+              .trim();
+      final bool isWelcome =
+          prompt['is_welcome_offer'] == true ||
+          (prefs.getBool('waiting_last_is_welcome_offer') ?? false);
+      final String title =
+          (prompt['title'] ?? '🛵 Delivery Partner Available Now!')
+              .toString()
+              .trim();
+      final String message =
+          (prompt['message'] ??
+                  'A delivery partner is now available! Would you like to continue your previous order?')
+              .toString()
+              .trim();
+
+      if (mounted && !_isShowingPartnerAvailableDialog) {
+        _showPartnerAvailableNowDialog(
+          title: title,
+          message: message,
+          lastItemName: itemName,
+          lastQuantity: qty,
+          lastBudget: budget,
+          lastAddress: address,
+          isWelcomeOffer: isWelcome,
+        );
+      }
+    } catch (e) {
+      debugPrint("Pending prompt check error: $e");
+    }
+  }
+
+  /// Smart conditional polling:
+  /// - Runs 1 quick check on startup/resume for all users (no artificial startup delay).
+  /// - Runs periodic 1.5s polling ONLY while this customer is actively waiting
+  ///   for a delivery partner (within 4 hours), avoiding unnecessary load.
+  Future<void> _startCustomerNotificationPolling({
+    bool skipImmediateCheck = false,
+  }) async {
+    _customerNotificationTimer?.cancel();
+    _customerNotificationTimer = null;
+
+    if (!skipImmediateCheck) {
+      Future.microtask(() {
+        if (mounted) _checkCustomerNotifications();
+      });
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final bool isWaiting = prefs.getBool('is_waiting_for_partner') ?? false;
+      final int sinceMs = prefs.getInt('waiting_partner_since') ?? 0;
+      const int maxWaitMs = 4 * 60 * 60 * 1000; // 4 hours window
+      final bool withinWindow =
+          sinceMs > 0 &&
+          (DateTime.now().millisecondsSinceEpoch - sinceMs) <= maxWaitMs;
+
+      if (isWaiting && withinWindow) {
+        _customerNotificationTimer = Timer.periodic(
+          const Duration(milliseconds: 2500),
+          (_) async {
+            final p = await SharedPreferences.getInstance();
+            final stillWaiting = p.getBool('is_waiting_for_partner') ?? false;
+            final sMs = p.getInt('waiting_partner_since') ?? 0;
+            if (!stillWaiting ||
+                (DateTime.now().millisecondsSinceEpoch - sMs) > maxWaitMs) {
+              await _clearWaitingPartnerState(clearPrompt: false);
+              return;
+            }
+            if (SocketService.instance.isConnected) return;
+            await _checkCustomerNotifications();
+          },
+        );
+      } else if (isWaiting && !withinWindow) {
+        await prefs.setBool('is_waiting_for_partner', false);
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkCustomerNotifications() async {
@@ -7897,38 +9105,87 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _isCheckingCustomerNotifs = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final uId = prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
-      if (uId.isEmpty) return;
+      final uId =
+          prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
+      final phone = prefs.getString('mobile_number') ?? '';
+      if (uId.isEmpty && phone.isEmpty) return;
 
-      final res = await http.get(ApiConfig.orderNotifications(uId)).timeout(const Duration(seconds: 5));
+      final lookupId = uId.isNotEmpty ? uId : phone;
+      final res = await http
+          .get(ApiConfig.orderNotifications(lookupId, phone: phone))
+          .timeout(const Duration(seconds: 5));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final notifs = (data['notifications'] as List?) ?? [];
         if (notifs.isNotEmpty) {
-          final List<String> readIds = [];
-          for (final n in notifs) {
+          final List<String> partnerAvailReadIds = [];
+          Map<String, dynamic>? latestAvailNotif;
+
+          for (final raw in notifs) {
+            if (raw is! Map) continue;
+            final n = Map<String, dynamic>.from(raw);
             final nid = n['notification_id']?.toString() ?? '';
-            final title = n['title']?.toString() ?? '🛵 Delivery Partner Available Now!';
-            final msg = n['message']?.toString() ?? 'A delivery partner is now online and available in Kumbakonam! You can place your order now on GETMYE.';
-            if (nid.isNotEmpty) readIds.add(nid);
+            final nType = (n['type'] ?? '').toString().toLowerCase();
+            final title = n['title']?.toString() ?? '';
+            final bool isPartnerAvailableNotif =
+                nType == 'partner_available' ||
+                title.toLowerCase().contains('partner available');
 
-            await AppNotificationService.showNotification(
-              id: nid.hashCode,
-              title: title,
-              body: msg,
-            );
-
-            if (mounted) {
-              _showPartnerAvailableNowDialog(title: title, message: msg);
+            if (isPartnerAvailableNotif) {
+              if (nid.isNotEmpty) partnerAvailReadIds.add(nid);
+              latestAvailNotif ??= n;
             }
           }
 
-          if (readIds.isNotEmpty) {
-            await http.post(
-              ApiConfig.orderNotificationsMarkRead,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'notification_ids': readIds, 'user_id': uId}),
-            ).timeout(const Duration(seconds: 4));
+          if (latestAvailNotif != null) {
+            final nid = latestAvailNotif['notification_id']?.toString() ?? '';
+            final title =
+                latestAvailNotif['title']?.toString() ??
+                '🛵 Delivery Partner Available Now!';
+            final msg =
+                latestAvailNotif['message']?.toString() ??
+                'A delivery partner is now available in your area! Would you like to continue your previous order?';
+
+            await AppNotificationService.persistPartnerAvailablePrompt(
+              latestAvailNotif,
+              emitStream: false,
+            );
+
+            // Show in-app reorder dialog immediately without waiting for local notification or mark-read HTTP
+            if (mounted && !_isShowingPartnerAvailableDialog) {
+              _checkPendingPartnerAvailablePrompt();
+            }
+
+            final payloadStr = jsonEncode({
+              'type': 'partner_available',
+              'notification_id': nid,
+              'title': title,
+              'message': msg,
+              'order_id': (latestAvailNotif['order_id'] ?? '').toString(),
+              'order_snapshot': latestAvailNotif['order_snapshot'],
+            });
+
+            AppNotificationService.showNotification(
+              id: nid.isNotEmpty ? nid.hashCode : 4010,
+              title: title,
+              body: msg,
+              payload: payloadStr,
+            );
+          }
+
+          if (partnerAvailReadIds.isNotEmpty) {
+            http
+                .post(
+                  ApiConfig.orderNotificationsMarkRead,
+                  headers: {'Content-Type': 'application/json'},
+                  body: jsonEncode({
+                    'notification_ids': partnerAvailReadIds,
+                    'user_id': lookupId,
+                    'phone': phone,
+                  }),
+                )
+                .timeout(const Duration(seconds: 3))
+                .catchError((_) => http.Response('', 500));
           }
         }
       }
@@ -7939,17 +9196,92 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _continueLastOrderAfterPartnerAvailable({
+    String? itemName,
+    String? budget,
+    String? quantity,
+    String? address,
+    bool? isWelcomeOffer,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedItem =
+        (itemName ?? prefs.getString('waiting_last_item_name') ?? '').trim();
+    final savedBudget =
+        (budget ?? prefs.getString('waiting_last_budget') ?? '').trim();
+    final savedQty =
+        (quantity ?? prefs.getString('waiting_last_quantity') ?? '').trim();
+    final savedAddr =
+        (address ?? prefs.getString('waiting_last_address') ?? '').trim();
+    final bool continueAsOffer =
+        isWelcomeOffer == true ||
+        (prefs.getBool('waiting_last_is_welcome_offer') ?? false);
+
+    if (mounted) {
+      setState(() {
+        if (savedItem.isNotEmpty) _itemController.text = savedItem;
+        if (savedBudget.isNotEmpty) _budgetController.text = savedBudget;
+        if (savedQty.isNotEmpty) _quantityController.text = savedQty;
+        if (savedAddr.isNotEmpty) _deliveryLocationController.text = savedAddr;
+      });
+    }
+
+    if (continueAsOffer) {
+      await prefs.setBool('has_claimed_first_offer', false);
+      if (mounted) {
+        setState(() {
+          _hasClaimedFirstOffer = false;
+        });
+      }
+      if (mounted) {
+        _openFirstTimeOfferAddressConfirmSheet(
+          context,
+          fallbackTitle: savedItem,
+          fallbackPrice: double.tryParse(savedBudget)?.round(),
+          fallbackAddress: savedAddr,
+        );
+      }
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _hasClaimedFirstOffer = true;
+        _showOrderForm = true;
+      });
+      _scrollToOrderForm();
+    }
+  }
+
   void _showPartnerAvailableNowDialog({
     required String title,
     required String message,
+    String lastItemName = '',
+    String lastQuantity = '1',
+    String lastBudget = '',
+    String lastAddress = '',
+    bool isWelcomeOffer = false,
   }) {
-    if (!mounted) return;
+    if (!mounted || _isShowingPartnerAvailableDialog) return;
+    if (_partnerUnavailableDialogCtx != null &&
+        _partnerUnavailableDialogCtx!.mounted) {
+      try {
+        Navigator.of(_partnerUnavailableDialogCtx!).pop();
+      } catch (_) {}
+      _partnerUnavailableDialogCtx = null;
+    }
+    _isShowingPartnerAvailableDialog = true;
+    final String displayMsg =
+        lastItemName.isNotEmpty
+            ? 'A delivery partner is now online! Would you like to continue your previous order?'
+            : message;
     showDialog(
       context: context,
-      barrierDismissible: true,
+      barrierDismissible: false,
       builder: (BuildContext ctx) {
         return Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
           elevation: 8,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
@@ -7966,7 +9298,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   decoration: BoxDecoration(
                     color: const Color(0xFFE8F5E9),
                     shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFF81C784), width: 1.5),
+                    border: Border.all(
+                      color: const Color(0xFF81C784),
+                      width: 1.5,
+                    ),
                   ),
                   child: const Center(
                     child: Icon(
@@ -7987,9 +9322,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: Color(0xFF1E293B),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Text(
-                  message,
+                  displayMsg,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontFamily: 'Montserrat',
@@ -7999,6 +9334,70 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     fontWeight: FontWeight.w500,
                   ),
                 ),
+                if (lastItemName.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.fastfood_rounded,
+                              size: 16,
+                              color: Color(0xFF2E7D32),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                lastItemName,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontFamily: 'Montserrat',
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1E293B),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Qty: ${lastQuantity.isNotEmpty ? lastQuantity : '1'}'
+                          '${lastBudget.isNotEmpty && lastBudget != '0' ? '  •  ₹$lastBudget' : ''}',
+                          style: const TextStyle(
+                            fontFamily: 'Montserrat',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF475569),
+                          ),
+                        ),
+                        if (lastAddress.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            lastAddress,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'Montserrat',
+                              fontSize: 11.5,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 22),
                 Row(
                   children: [
@@ -8006,7 +9405,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: SizedBox(
                         height: 46,
                         child: OutlinedButton(
-                          onPressed: () => Navigator.of(ctx).pop(),
+                          onPressed: () async {
+                            await _clearWaitingPartnerState(clearPrompt: true);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          },
                           style: OutlinedButton.styleFrom(
                             side: const BorderSide(color: Color(0xFFCBD5E1)),
                             shape: RoundedRectangleBorder(
@@ -8030,9 +9432,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: SizedBox(
                         height: 46,
                         child: ElevatedButton(
-                          onPressed: () {
-                            Navigator.of(ctx).pop();
-                            _openOrderFormPopup();
+                          onPressed: () async {
+                            await _clearWaitingPartnerState(clearPrompt: true);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            await _continueLastOrderAfterPartnerAvailable(
+                              itemName: lastItemName,
+                              budget: lastBudget,
+                              quantity: lastQtyOrDefault(lastQuantity),
+                              address: lastAddress,
+                              isWelcomeOffer: isWelcomeOffer,
+                            );
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF2E7D32),
@@ -8060,8 +9469,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       },
-    );
+    ).then((_) {
+      _isShowingPartnerAvailableDialog = false;
+    });
   }
+
+  String lastQtyOrDefault(String q) => q.trim().isNotEmpty ? q.trim() : '1';
 
   Widget _buildAssignedPartnerAvatar() {
     String? img = assignedPartnerProfileImage?.trim();
@@ -9665,8 +11078,10 @@ class BikeRoadSearchingAnimation extends StatefulWidget {
 }
 
 class _BikeRoadSearchingAnimationState
-    extends State<BikeRoadSearchingAnimation> {
+    extends State<BikeRoadSearchingAnimation>
+    with SingleTickerProviderStateMixin {
   late PageController _spotlightController;
+  late AnimationController _radarController;
   Timer? _spotlightTimer;
   int _spotlightIndex = 0;
 
@@ -9674,6 +11089,10 @@ class _BikeRoadSearchingAnimationState
   void initState() {
     super.initState();
     _spotlightController = PageController();
+    _radarController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat();
     _spotlightTimer = Timer.periodic(const Duration(milliseconds: 3200), (_) {
       if (!mounted) return;
       if (_HomePageState._kPartnerHotels.isEmpty) return;
@@ -9690,41 +11109,36 @@ class _BikeRoadSearchingAnimationState
   @override
   void dispose() {
     _spotlightTimer?.cancel();
+    _radarController.dispose();
     _spotlightController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: EdgeInsets.zero,
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: AppColors.primary.withValues(alpha: 0.3),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primary.withValues(alpha: 0.08),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // 1. Partner Spotlight Carousel (Replaces the bike scene)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              height: 165,
-              width: double.infinity,
-              decoration: const BoxDecoration(color: Color(0xFF0F172A)),
-              child: Stack(
+    return Column(
+      children: [
+        // 1. Standalone Partner Spotlight Banner (Covers first half of the page)
+        Expanded(
+          flex: 1,
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.14),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(22),
+              child: Container(
+                width: double.infinity,
+                decoration: const BoxDecoration(color: Color(0xFF0B1324)),
+                child: Stack(
                 children: [
                   PageView.builder(
                     controller: _spotlightController,
@@ -9736,10 +11150,24 @@ class _BikeRoadSearchingAnimationState
                       return Stack(
                         fit: StackFit.expand,
                         children: [
-                          Image.asset(
-                            hotel['image'] as String,
-                            fit: BoxFit.cover,
-                            filterQuality: FilterQuality.high,
+                          // Subtle ambient backdrop so landscape artwork never crops
+                          Opacity(
+                            opacity: 0.28,
+                            child: Image.asset(
+                              hotel['image'] as String,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          // Crisp full-frame banner artwork
+                          Padding(
+                            padding: const EdgeInsets.only(top: 36, bottom: 52),
+                            child: Center(
+                              child: Image.asset(
+                                hotel['image'] as String,
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.high,
+                              ),
+                            ),
                           ),
                           // Dual gradient overlay for text readability
                           Container(
@@ -9748,9 +11176,9 @@ class _BikeRoadSearchingAnimationState
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
                                 colors: [
-                                  Colors.black.withValues(alpha: 0.65),
+                                  const Color(0xFF0B1324).withValues(alpha: 0.78),
                                   Colors.transparent,
-                                  Colors.black.withValues(alpha: 0.88),
+                                  const Color(0xFF0B1324).withValues(alpha: 0.94),
                                 ],
                                 stops: const [0.0, 0.35, 1.0],
                               ),
@@ -9950,47 +11378,20 @@ class _BikeRoadSearchingAnimationState
               ),
             ),
           ),
+        ),
+        ),
 
-          const SizedBox(height: 12),
+        const SizedBox(height: 14),
 
-          // Status Heading
-          const Text(
-            "Matching Closest Delivery Partner...",
-            style: TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w900,
-              color: AppColors.textPrimary,
-              letterSpacing: -0.3,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            "Routing order to the closest delivery partner in Kumbakonam. Automatically forwards to the next closest partner if unanswered within 2 minutes.",
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.textSecondary,
-              height: 1.3,
-            ),
-          ),
-          const SizedBox(height: 10),
-
-          // Linear loading indicator
-          const SizedBox(
-            width: 140,
-            child: LinearProgressIndicator(
-              backgroundColor: AppColors.primaryLight,
-              color: AppColors.primary,
-              minHeight: 3.5,
-            ),
-          ),
-          const SizedBox(height: 10),
-
-          // Live Waiting Status Badge
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        // 2. Matching Closest Delivery Partner Container (Covers remaining half of the page)
+        Expanded(
+          flex: 1,
+          child: Container(
+            width: double.infinity,
+            margin: EdgeInsets.zero,
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
             decoration: BoxDecoration(
+<<<<<<< HEAD
               color: AppColors.primarySubtle,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: AppColors.border),
@@ -10015,46 +11416,344 @@ class _BikeRoadSearchingAnimationState
                       fontSize: 11.5,
                     ),
                   ),
+=======
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: const Color(0xFFE2E8F0),
+                width: 1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.06),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+>>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                 ),
               ],
             ),
-          ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Live Sweeping Radar Map (Covers most of the container space)
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F6FA),
+                        border: Border.all(
+                          color: const Color(0xFFE2E8F0),
+                          width: 1,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: AnimatedBuilder(
+                        animation: _radarController,
+                        builder: (context, _) {
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CustomPaint(
+                                painter: _RadarMapPainter(
+                                  progress: _radarController.value,
+                                ),
+                              ),
+                              // Top-left LIVE pill badge
+                              Positioned(
+                                top: 10,
+                                left: 10,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF0F172A)
+                                        .withValues(alpha: 0.84),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xFF22C55E),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      const Text(
+                                        "LIVE",
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.6,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              // Center pulsing pin
+                              Center(
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEF4444),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 2.5,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: const Color(0xFFEF4444)
+                                            .withValues(alpha: 0.38),
+                                        blurRadius: 10,
+                                        spreadRadius: 2,
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                    Icons.location_on_rounded,
+                                    color: Colors.white,
+                                    size: 17,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
 
-          // Quick Cancel Order button right inside the card
-          if (widget.onCancel != null) ...[
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: widget.onCancel,
-                icon: const Icon(
-                  Icons.cancel_outlined,
-                  size: 16,
-                  color: AppColors.danger,
-                ),
-                label: const Text(
-                  "Cancel Order",
+                const SizedBox(height: 12),
+
+                // Short & Crisp Status Copy
+                const Text(
+                  "Matching Closest Delivery Partner",
                   style: TextStyle(
-                    color: AppColors.danger,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                    letterSpacing: -0.4,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 3),
+                const Text(
+                  "Connecting with the nearest rider",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
                     fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
                   ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: Color(0xFFFCA5A5), width: 1.2),
-                  backgroundColor: const Color(0xFFFEF2F2),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+
+                // Bottom Cancel Order Button
+                if (widget.onCancel != null) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: widget.onCancel,
+                      icon: const Icon(
+                        Icons.cancel_outlined,
+                        size: 17,
+                        color: AppColors.danger,
+                      ),
+                      label: const Text(
+                        "Cancel Order",
+                        style: TextStyle(
+                          color: AppColors.danger,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(
+                          color: Color(0xFFFCA5A5),
+                          width: 1.2,
+                        ),
+                        backgroundColor: const Color(0xFFFEF2F2),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 11,
+                        ),
+                      ),
+                    ),
                   ),
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                ),
-              ),
+                ],
+              ],
             ),
-          ],
-        ],
-      ),
+          ),
+        ),
+      ],
     );
   }
+}
+
+
+
+class _RadarMapPainter extends CustomPainter {
+  final double progress;
+  const _RadarMapPainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+
+    // Subtle green park patches on the map
+    final parkPaint = Paint()..color = const Color(0xFFDDF0D5);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(size.width * 0.08, size.height * 0.12, size.width * 0.22, size.height * 0.34),
+        const Radius.circular(10),
+      ),
+      parkPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(size.width * 0.68, size.height * 0.56, size.width * 0.24, size.height * 0.32),
+        const Radius.circular(10),
+      ),
+      parkPaint,
+    );
+
+    // Subtle street grid lines
+    final roadPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.round;
+    final roadBorderPaint = Paint()
+      ..color = const Color(0xFFE2E6EE)
+      ..strokeWidth = 8
+      ..strokeCap = StrokeCap.round;
+
+    final roads = [
+      [Offset(0, size.height * 0.42), Offset(size.width, size.height * 0.48)],
+      [Offset(size.width * 0.72, 0), Offset(size.width * 0.64, size.height)],
+      [Offset(size.width * 0.26, 0), Offset(size.width * 0.34, size.height)],
+      [Offset(0, size.height * 0.78), Offset(size.width, size.height * 0.72)],
+    ];
+
+    for (final r in roads) {
+      canvas.drawLine(r[0], r[1], roadBorderPaint);
+    }
+    for (final r in roads) {
+      canvas.drawLine(r[0], r[1], roadPaint);
+    }
+
+    final maxR = (size.shortestSide * 0.44);
+    final greenR = maxR;
+    final blueR = maxR * 0.72;
+    final redR = maxR * 0.44;
+
+    // 1. Outer Green Radar Zone
+    canvas.drawCircle(
+      center,
+      greenR,
+      Paint()..color = const Color(0xFF22C55E).withValues(alpha: 0.12),
+    );
+    canvas.drawCircle(
+      center,
+      greenR,
+      Paint()
+        ..color = const Color(0xFF16A34A).withValues(alpha: 0.75)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // 2. Middle Blue Radar Zone
+    canvas.drawCircle(
+      center,
+      blueR,
+      Paint()..color = const Color(0xFF2563EB).withValues(alpha: 0.14),
+    );
+    canvas.drawCircle(
+      center,
+      blueR,
+      Paint()
+        ..color = const Color(0xFF1D4ED8).withValues(alpha: 0.78)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // 3. Inner Red Radar Zone
+    canvas.drawCircle(
+      center,
+      redR,
+      Paint()..color = const Color(0xFFEF4444).withValues(alpha: 0.16),
+    );
+    canvas.drawCircle(
+      center,
+      redR,
+      Paint()
+        ..color = const Color(0xFFDC2626).withValues(alpha: 0.8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // Rotating radar sweep sector
+    final sweepAngle = progress * 2 * pi;
+    final sweepRect = Rect.fromCircle(center: center, radius: greenR);
+    final sweepPaint = Paint()
+      ..shader = SweepGradient(
+        startAngle: 0.0,
+        endAngle: pi * 0.55,
+        colors: [
+          const Color(0xFF2563EB).withValues(alpha: 0.0),
+          const Color(0xFF2563EB).withValues(alpha: 0.22),
+        ],
+        transform: GradientRotation(sweepAngle),
+      ).createShader(sweepRect);
+    canvas.drawCircle(center, greenR, sweepPaint);
+
+    // Subtle nearby rider dots on the radar
+    final riderAngles = [0.85, 2.75, 4.4];
+    final riderRadii = [blueR * 0.92, greenR * 0.84, blueR * 0.75];
+    for (int i = 0; i < riderAngles.length; i++) {
+      final rx = center.dx + riderRadii[i] * cos(riderAngles[i]);
+      final ry = center.dy + riderRadii[i] * sin(riderAngles[i]);
+      canvas.drawCircle(
+        Offset(rx, ry),
+        4.5,
+        Paint()..color = Colors.white,
+      );
+      canvas.drawCircle(
+        Offset(rx, ry),
+        3.0,
+        Paint()..color = const Color(0xFF16A34A),
+      );
+    }
+
+    // Animated expanding radar pulse wave
+    final pulseR = maxR * (0.2 + 0.8 * progress);
+    final pulseAlpha = (1.0 - progress).clamp(0.0, 1.0) * 0.45;
+    canvas.drawCircle(
+      center,
+      pulseR,
+      Paint()
+        ..color = const Color(0xFF1D4ED8).withValues(alpha: pulseAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarMapPainter oldDelegate) =>
+      oldDelegate.progress != progress;
 }
 
 /// Split-card Waiting Hotels Carousel (Carousel 2)
@@ -10321,7 +12020,8 @@ class _SlidingBannerLazyLoader extends StatefulWidget {
   const _SlidingBannerLazyLoader();
 
   @override
-  State<_SlidingBannerLazyLoader> createState() => _SlidingBannerLazyLoaderState();
+  State<_SlidingBannerLazyLoader> createState() =>
+      _SlidingBannerLazyLoaderState();
 }
 
 class _SlidingBannerLazyLoaderState extends State<_SlidingBannerLazyLoader>

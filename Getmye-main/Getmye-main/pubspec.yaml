@@ -50,6 +50,7 @@ dependencies:
   flutter_dotenv: ^6.0.1
   flutter_cashfree_pg_sdk: ^2.4.0+52
   device_info_plus: ^10.1.2
+  socket_io_client: ^3.1.6
 
   
 dev_dependencies:

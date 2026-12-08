@@ -5,6 +5,7 @@ const Payment = require('../models/Payment');
 const Bill = require('../models/Bill');
 const Order = require('../models/Order');
 const { getNextSequence } = require('../models/Counter');
+const { emitOrderStatusUpdated } = require('../services/socketService');
 const { decrementOfferStockForCompletedOrder } = require('../services/offerService');
 
 // Cashfree Gateway Environment Credentials from .env
@@ -104,7 +105,42 @@ router.post('/verify-cod', async (req, res) => {
     await payment.save();
 
     // Mark order delivered
-    await Order.findOneAndUpdate({ order_id }, { status: 'delivered', delivered_at: new Date() });
+    const updatedOrder = await Order.findOneAndUpdate(
+      { order_id },
+      { status: 'delivered', delivered_at: new Date() },
+      { returnDocument: 'after' }
+    );
+
+    if (updatedOrder && updatedOrder.partner_id) {
+      try {
+        const queuedOrder = await Order.findOne({
+          partner_id: updatedOrder.partner_id,
+          status: 'queued_accepted'
+        }).sort({ created_at: 1 });
+
+        const LiveLocation = require('../models/LiveLocation');
+        if (queuedOrder) {
+          queuedOrder.status = 'purchasing_food';
+          queuedOrder.queued_behind_order_id = null;
+          await queuedOrder.save();
+          await LiveLocation.updateMany(
+            { partner_id: updatedOrder.partner_id },
+            { status: 'purchasing', order_id: queuedOrder.order_id }
+          );
+        } else {
+          await LiveLocation.updateMany(
+            { partner_id: updatedOrder.partner_id },
+            { status: 'idle', order_id: null, last_updated: new Date() }
+          );
+          const { notifyWaitingCustomersThatPartnerIsAvailable } = require('../services/orderDispatchService');
+          notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: updatedOrder.partner_id }).catch(e =>
+            console.warn('COD verify notification trigger warn:', e.message)
+          );
+        }
+      } catch (freeErr) {
+        console.warn('Error releasing partner after verify-cod:', freeErr.message);
+      }
+    }
 
     try {
       await decrementOfferStockForCompletedOrder(Order, order_id);
@@ -112,6 +148,9 @@ router.post('/verify-cod', async (req, res) => {
       console.error('Error decrementing offer stock in verify-cod:', stockErr.message);
     }
 
+    if (updatedOrder) {
+      emitOrderStatusUpdated(updatedOrder, { event: 'delivered' });
+    }
     res.json({ success: true, message: 'COD verified successfully!', payment });
   } catch (err) {
     console.error('Error verifying COD OTP:', err);
@@ -181,6 +220,9 @@ async function markOrderAsPaid(order_id, transaction_reference, amount, paymentM
     console.error('Error saving payment notification in DB:', notifErr.message);
   }
 
+  if (order) {
+    emitOrderStatusUpdated(order, { event: 'paid' });
+  }
   return { order, payment, deliveryOtp };
 }
 

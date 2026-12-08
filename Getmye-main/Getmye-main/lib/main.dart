@@ -11,6 +11,7 @@ import 'ppp.dart';
 import 'api_config.dart';
 import 'services/app_notification_service.dart';
 import 'services/alarm_service.dart';
+import 'services/socket_service.dart';
 import 'splash_screen.dart';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
@@ -49,18 +50,20 @@ Future<void> _initServicesAsync() async {
     debugPrint("Failed to load .env file: $e");
   }
   try {
+    AppNotificationService.navigatorKey = MyApp.navigatorKey;
     await initNotifications();
     await AppNotificationService.init();
     AppNotificationService.startGlobalChatPolling();
     AppNotificationService.startGlobalPartnerOrderPolling();
     AppNotificationService.startGlobalCustomerOrderPolling();
+    await SocketService.instance.syncFromPrefs();
 
     // 🟢 Start background foreground listening service on startup if partner is logged in & online
     final prefs = await SharedPreferences.getInstance();
     final accountType = prefs.getString('account_type');
     final isOnline = prefs.getBool('d_is_online') ?? true;
-    final pId = prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'DP001';
-    if (accountType == 'partner' && isOnline) {
+    final pId = (prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '').trim();
+    if (accountType == 'partner' && isOnline && pId.isNotEmpty) {
       AlarmService.startOrderListeningService(
         baseUrl: ApiConfig.baseUrl,
         partnerId: pId,
@@ -103,6 +106,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final bool foreground = state == AppLifecycleState.resumed;
+    AppNotificationService.isAppInForeground = foreground;
+    if (foreground) {
+      SocketService.instance.syncFromPrefs();
+    }
   }
 
 

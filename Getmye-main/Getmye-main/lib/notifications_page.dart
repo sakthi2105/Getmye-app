@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
+import 'services/app_notification_service.dart';
 import 'theme/app_theme.dart';
 
 class NotificationsPage extends StatefulWidget {
@@ -28,16 +29,21 @@ class _NotificationsPageState extends State<NotificationsPage> {
     setState(() => _isLoading = true);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final uid = prefs.getString('user_id') ?? '';
+      final uid =
+          prefs.getString('user_id') ??
+          prefs.getString('mobile_number') ??
+          '';
+      final phone = prefs.getString('mobile_number') ?? '';
       _userId = uid;
 
-      if (uid.isEmpty) {
+      if (uid.isEmpty && phone.isEmpty) {
         if (mounted) setState(() => _isLoading = false);
         return;
       }
 
+      final lookupId = uid.isNotEmpty ? uid : phone;
       final res = await http
-          .get(ApiConfig.orderNotificationsAll(uid))
+          .get(ApiConfig.orderNotificationsAll(lookupId, phone: phone))
           .timeout(const Duration(seconds: 6));
 
       if (res.statusCode == 200) {
@@ -48,6 +54,21 @@ class _NotificationsPageState extends State<NotificationsPage> {
             _notifications = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
             _isLoading = false;
           });
+        }
+
+        // Preserve any unread partner_available prompt before marking notifications read
+        for (final raw in _notifications) {
+          if (raw['is_read'] != true) {
+            final nType = (raw['type'] ?? '').toString().toLowerCase();
+            final title = (raw['title'] ?? '').toString().toLowerCase();
+            if (nType == 'partner_available' || title.contains('partner available')) {
+              await AppNotificationService.persistPartnerAvailablePrompt(
+                raw,
+                emitStream: true,
+              );
+              break;
+            }
+          }
         }
 
         // Mark unread notifications as read in background
@@ -260,10 +281,14 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
                       final n = _notifications[index];
                       final notifId = (n['notification_id'] ?? '').toString();
+                      final nType = (n['type'] ?? '').toString().toLowerCase();
                       final title = (n['title'] ?? 'Notification').toString();
                       final message = (n['message'] ?? '').toString();
                       final isUnread = n['is_read'] != true;
                       final dateStr = _formatDate(n['created_at']);
+                      final bool isPartnerAvailable =
+                          nType == 'partner_available' ||
+                          title.toLowerCase().contains('partner available');
 
                       return Dismissible(
                         key: ValueKey(notifId.isNotEmpty ? notifId : 'notif_$index'),
@@ -283,86 +308,120 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           ),
                           child: const Icon(Icons.delete_rounded, color: Colors.white),
                         ),
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: isUnread
-                                  ? AppColors.primary.withValues(alpha: 0.35)
-                                  : AppColors.border,
-                            ),
-                            boxShadow: AppColors.subtleShadow,
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                height: 42,
-                                width: 42,
-                                decoration: BoxDecoration(
-                                  color: AppColors.primaryLight,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Icon(
-                                  _iconForTitle(title),
-                                  color: AppColors.primary,
-                                  size: 22,
-                                ),
+                        child: GestureDetector(
+                          onTap: isPartnerAvailable
+                              ? () async {
+                                  await AppNotificationService.persistPartnerAvailablePrompt(
+                                    n,
+                                    emitStream: true,
+                                  );
+                                  if (context.mounted) {
+                                    Navigator.of(context).popUntil((route) => route.isFirst);
+                                  }
+                                }
+                              : null,
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: isUnread
+                                    ? AppColors.primary.withValues(alpha: 0.35)
+                                    : AppColors.border,
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            title,
-                                            style: const TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: AppColors.textPrimary,
+                              boxShadow: AppColors.subtleShadow,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  height: 42,
+                                  width: 42,
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primaryLight,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    _iconForTitle(title),
+                                    color: AppColors.primary,
+                                    size: 22,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              title,
+                                              style: const TextStyle(
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: AppColors.textPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                          if (dateStr.isNotEmpty)
+                                            Text(
+                                              dateStr,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: AppColors.textSecondary,
+                                              ),
+                                            ),
+                                          if (isUnread) ...[
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              width: 7,
+                                              height: 7,
+                                              decoration: const BoxDecoration(
+                                                color: AppColors.primary,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        message,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: AppColors.textSecondary,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                      if (isPartnerAvailable) ...[
+                                        const SizedBox(height: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFE8F5E9),
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: const Text(
+                                            'Tap to continue previous order →',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: Color(0xFF2E7D32),
                                             ),
                                           ),
                                         ),
-                                        if (dateStr.isNotEmpty)
-                                          Text(
-                                            dateStr,
-                                            style: const TextStyle(
-                                              fontSize: 11,
-                                              color: AppColors.textSecondary,
-                                            ),
-                                          ),
-                                        if (isUnread) ...[
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            width: 7,
-                                            height: 7,
-                                            decoration: const BoxDecoration(
-                                              color: AppColors.primary,
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                        ],
                                       ],
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      message,
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        color: AppColors.textSecondary,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       );

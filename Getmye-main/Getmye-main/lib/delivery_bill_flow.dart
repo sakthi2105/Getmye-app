@@ -14,6 +14,7 @@ import 'api_config.dart';
 import 'services/alarm_service.dart';
 import 'services/app_notification_service.dart';
 import 'services/order_chat_sheet.dart';
+import 'services/socket_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/delivery_bottom_nav_bar.dart';
 import 'ppp.dart';
@@ -140,19 +141,40 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
   final Set<String> _acceptedOrderIds = {};
   final Set<String> _notifiedCancelledOrderIds = {};
   Timer? _pollingTimer;
+  StreamSubscription<Map<String, dynamic>>? _socketNewOrderSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<bool>? _socketConnSub;
   bool _isFetchingOrders = false;
 
   @override
   void initState() {
     super.initState();
     _fetchPendingOrders();
+    _socketNewOrderSub = SocketService.instance.onPartnerNewOrder.listen((_) {
+      if (mounted) _fetchPendingOrders();
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((_) {
+      if (mounted) _fetchPendingOrders();
+    });
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((_) {
+      if (mounted) _fetchPendingOrders();
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) _fetchPendingOrders();
+    });
     _pollingTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      if (SocketService.instance.isConnected) return;
       _fetchPendingOrders();
     });
   }
 
   @override
   void dispose() {
+    _socketNewOrderSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketStatusSub?.cancel();
+    _socketConnSub?.cancel();
     _pollingTimer?.cancel();
     AlarmService.stopAlarm();
     super.dispose();

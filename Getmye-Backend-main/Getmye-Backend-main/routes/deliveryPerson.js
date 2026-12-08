@@ -54,7 +54,7 @@ router.post('/add', upload.fields([
       pancard_number: pancard_number || '',
       pancard_proof_picture: pancardImage,
       know_your_partner_status: know_your_partner_status || 'completed',
-      dp_status: dp_status || 'online',
+      dp_status: dp_status || 'offline',
       bank_name: bank_name || '',
       branch_name: branch_name || '',
       bank_account_number: bank_account_number || '',
@@ -141,7 +141,7 @@ router.post('/register', async (req, res) => {
       name: (name || 'Delivery Partner').trim(),
       address: (address || '').trim(),
       know_your_partner_status: 'completed',
-      dp_status: 'online',
+      dp_status: req.body.dp_status === 'online' ? 'online' : 'offline',
       dp_registered_time: new Date()
     });
     res.json({
@@ -224,6 +224,8 @@ router.post('/login', async (req, res) => {
         { is_online: true, status: 'idle', last_updated: new Date() },
         { upsert: true }
       );
+      const { notifyWaitingCustomersThatPartnerIsAvailable } = require('../services/orderDispatchService');
+      notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: partner.DP_id }).catch(e => console.warn('Login notification trigger warn:', e.message));
     } catch (_) {}
 
     const host = req.get('host');
@@ -434,20 +436,41 @@ router.post('/status', async (req, res) => {
     const cleanStatus = status === 'online' ? 'online' : 'offline';
     const isOnline = cleanStatus === 'online';
 
-    await DeliveryPerson.findOneAndUpdate(
+    const numPart = partner_id.toString().trim().replace(/[^0-9]/g, '');
+    const numClean = numPart.replace(/^0+/, '');
+    const dpIdRegex = numClean ? new RegExp(`^(dp_?0*)?${numClean}$`, 'i') : new RegExp(`^${partner_id}$`, 'i');
+
+    const updatedPartner = await DeliveryPerson.findOneAndUpdate(
       {
         $or: [
           { DP_id: partner_id },
           { DP_id: new RegExp(`^${partner_id}$`, 'i') },
+          { DP_id: dpIdRegex },
           { mobile_number: partner_id }
         ]
       },
-      { dp_status: cleanStatus }
-    );
+      { dp_status: cleanStatus },
+      { returnDocument: 'after' }
+    ).select('DP_id').lean();
 
+    const canonicalPartnerId = (updatedPartner && updatedPartner.DP_id) ? updatedPartner.DP_id : partner_id;
     const LiveLocation = require('../models/LiveLocation');
+    await LiveLocation.updateMany(
+      {
+        $or: [
+          { partner_id },
+          { partner_id: canonicalPartnerId },
+          { partner_id: dpIdRegex }
+        ]
+      },
+      {
+        is_online: isOnline,
+        status: isOnline ? 'idle' : 'offline',
+        last_updated: new Date()
+      }
+    );
     await LiveLocation.findOneAndUpdate(
-      { partner_id },
+      { partner_id: canonicalPartnerId },
       {
         is_online: isOnline,
         status: isOnline ? 'idle' : 'offline',
@@ -459,7 +482,7 @@ router.post('/status', async (req, res) => {
     if (isOnline) {
       try {
         const { notifyWaitingCustomersThatPartnerIsAvailable } = require('../services/orderDispatchService');
-        notifyWaitingCustomersThatPartnerIsAvailable({ partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
+        notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: canonicalPartnerId }).catch(e => console.warn('Notification trigger warn:', e.message));
       } catch (_) {}
     }
 

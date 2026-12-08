@@ -18,6 +18,34 @@ const WaitingCustomerSchema = new mongoose.Schema({
     type: String,
     default: 'no_partner_available'
   },
+  order_id: {
+    type: String,
+    default: ''
+  },
+  item_name: {
+    type: String,
+    default: ''
+  },
+  quantity: {
+    type: Number,
+    default: 1
+  },
+  budget: {
+    type: Number,
+    default: 0
+  },
+  delivery_address: {
+    type: String,
+    default: ''
+  },
+  order_type: {
+    type: String,
+    default: 'regular'
+  },
+  is_welcome_offer: {
+    type: Boolean,
+    default: false
+  },
   requested_at: {
     type: Date,
     default: Date.now
@@ -30,6 +58,8 @@ const WaitingCustomerSchema = new mongoose.Schema({
   collection: 'waiting_customers',
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' }
 });
+
+WaitingCustomerSchema.index({ notified: 1, requested_at: -1 });
 
 module.exports = mongoose.model('WaitingCustomer', WaitingCustomerSchema);
 

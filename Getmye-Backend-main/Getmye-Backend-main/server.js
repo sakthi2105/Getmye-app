@@ -3,6 +3,7 @@ if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
 
+const http = require('http');
 const express = require('express');
 const compression = require('compression');
 const cors = require('cors');
@@ -89,17 +90,22 @@ app.use((err, req, res, next) => {
 // Initialize Database connection
 require('./db');
 
-// Background Dispatch Runner: Checks for order assignment timeouts every 3 seconds
-const { checkAndReassignExpiredOrders } = require('./services/orderDispatchService');
+// Background Dispatch Runner: Checks for order assignment timeouts & waiting customer alerts every 1.5 seconds
+const { checkAndReassignExpiredOrders, checkAndNotifyWaitingCustomersIfPartnerAvailable } = require('./services/orderDispatchService');
 setInterval(async () => {
   try {
     await checkAndReassignExpiredOrders();
+    await checkAndNotifyWaitingCustomersIfPartnerAvailable();
   } catch (err) {
     console.error('Background order dispatch ticker error:', err.message);
   }
-}, 3000);
+}, 1500);
 
-app.listen(PORT, '0.0.0.0', () => {
+const { initSocket } = require('./services/socketService');
+const server = http.createServer(app);
+initSocket(server);
+
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`[Server] Running on port ${PORT}`);
 });
 

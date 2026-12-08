@@ -5,6 +5,7 @@ const Order = require('../models/Order');
 const LiveLocation = require('../models/LiveLocation');
 const { getNextSequence } = require('../models/Counter');
 const { calculateDistanceKm } = require('../services/orderDispatchService');
+const { emitOrderStatusUpdated } = require('../services/socketService');
 
 // POST /api/bill/submit - Delivery partner submits bill after buying food
 router.post('/submit', async (req, res) => {
@@ -165,9 +166,10 @@ router.post('/submit', async (req, res) => {
     }
     await Order.findOneAndUpdate({ order_id }, orderUpdatePayload);
 
+    const updatedOrderForEmit = await Order.findOne({ order_id }).lean();
     try {
       const Notification = require('../models/Notification');
-      const updatedOrder = await Order.findOne({ order_id });
+      const updatedOrder = updatedOrderForEmit;
       const targetUserId = (updatedOrder && updatedOrder.user_id) ? updatedOrder.user_id : (user_id || 'customer');
       const notifId = await getNextSequence('notification_id', 'NOTIF-', 4);
       await Notification.create({
@@ -182,6 +184,9 @@ router.post('/submit', async (req, res) => {
       console.error('Error saving bill notification in DB:', notifErr.message);
     }
 
+    if (updatedOrderForEmit) {
+      emitOrderStatusUpdated(updatedOrderForEmit, { event: 'bill_sent' });
+    }
     res.status(201).json({ success: true, message: 'Bill submitted successfully', bill: newBill });
   } catch (err) {
     console.error('Error submitting bill:', err);
