@@ -1850,7 +1850,7 @@ router.get('/admin/overview', async (req, res) => {
     if (activePartnerIds.length > 0) {
       onlinePartners = await DeliveryPerson.countDocuments({
         know_your_partner_status: { $in: ['approved', 'completed'] },
-        dp_status: { $regex: /^online$/i },
+        dp_status: 'online',
         $or: [
           { DP_id: { $in: activePartnerIds } },
           { mobile_number: { $in: activePartnerIds } }
@@ -1937,7 +1937,7 @@ router.get('/admin/active-fleet', async (req, res) => {
 
     const verifiedPartners = await DeliveryPerson.find({
       know_your_partner_status: { $in: ['approved', 'completed'] },
-      dp_status: { $regex: /^online$/i },
+      dp_status: 'online',
       $or: [
         { DP_id: { $in: activePartnerIds } },
         { mobile_number: { $in: activePartnerIds } }

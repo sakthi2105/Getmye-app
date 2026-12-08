@@ -8,8 +8,23 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://sivaprakash9941_db
 
 async function connectDB() {
   try {
-    await mongoose.connect(MONGODB_URI);
+    await mongoose.connect(MONGODB_URI, {
+      maxPoolSize: 20,
+      minPoolSize: 5,
+      serverSelectionTimeoutMS: 5000,
+      socketTimeoutMS: 45000
+    });
     console.log(' MongoDB connected successfully to getmye_org');
+    // Normalize any legacy mixed-case dp_status values so exact-match index queries match all online partners
+    try {
+      const DeliveryPerson = require('./models/DeliveryPerson');
+      await DeliveryPerson.updateMany(
+        { dp_status: { $regex: /[A-Z]/ } },
+        [{ $set: { dp_status: { $toLower: { $trim: { input: '$dp_status' } } } } }]
+      );
+    } catch (normErr) {
+      console.warn('dp_status normalization skipped:', normErr.message);
+    }
   } catch (error) {
     console.error(' MongoDB connection error:', error.message);
     process.exit(1);

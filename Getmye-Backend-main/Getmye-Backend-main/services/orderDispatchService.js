@@ -109,7 +109,7 @@ const LIVE_HEARTBEAT_WINDOW_MS = 45 * 1000;
 
 async function getOnlinePartnerState(excludeOrderId = null) {
   const onlineDPs = await DeliveryPerson.find({
-    dp_status: { $regex: /^online$/i }
+    dp_status: 'online'
   }).select('DP_id name mobile_number dp_status').lean();
 
   if (!onlineDPs || onlineDPs.length === 0) {
@@ -123,7 +123,23 @@ async function getOnlinePartnerState(excludeOrderId = null) {
   }
 
   const nowMs = Date.now();
+  const heartbeatCutoff = new Date(nowMs - LIVE_HEARTBEAT_WINDOW_MS);
   const recentThreshold = new Date(nowMs - 12 * 60 * 60 * 1000);
+  const candidateIdSet = new Set();
+  for (const dp of onlineDPs) {
+    const rawId = (dp.DP_id || '').toString().trim();
+    if (rawId) {
+      candidateIdSet.add(rawId);
+      candidateIdSet.add(rawId.toLowerCase());
+      candidateIdSet.add(rawId.toUpperCase());
+      const canon = toCanonicalId(rawId);
+      if (canon) candidateIdSet.add(canon);
+    }
+    const mobile = (dp.mobile_number || '').toString().trim();
+    if (mobile) candidateIdSet.add(mobile);
+  }
+  const candidatePartnerIds = Array.from(candidateIdSet);
+
   const pendingQuery = {
     status: 'pending',
     current_assigned_partner_id: { $ne: null },
@@ -134,7 +150,12 @@ async function getOnlinePartnerState(excludeOrderId = null) {
   }
 
   const [allLiveLocs, activeOrders, pendingOrders] = await Promise.all([
-    LiveLocation.find({}).lean(),
+    LiveLocation.find({
+      $or: [
+        { is_online: true, last_updated: { $gte: heartbeatCutoff } },
+        { is_online: false, partner_id: { $in: candidatePartnerIds } }
+      ]
+    }).select('partner_id is_online latitude longitude last_updated').lean(),
     Order.find({
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
       created_at: { $gte: recentThreshold }

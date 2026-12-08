@@ -54,7 +54,7 @@ router.post('/add', upload.fields([
       pancard_number: pancard_number || '',
       pancard_proof_picture: pancardImage,
       know_your_partner_status: know_your_partner_status || 'completed',
-      dp_status: dp_status || 'offline',
+      dp_status: (dp_status || 'offline').toString().trim().toLowerCase(),
       bank_name: bank_name || '',
       branch_name: branch_name || '',
       bank_account_number: bank_account_number || '',

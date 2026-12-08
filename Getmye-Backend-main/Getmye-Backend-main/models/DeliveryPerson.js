@@ -56,7 +56,9 @@ const DeliveryPersonSchema = new mongoose.Schema({
   },
   dp_status: {
     type: String,
-    default: 'offline'
+    default: 'offline',
+    lowercase: true,
+    trim: true
   },
   bank_name: {
     type: String,
@@ -114,5 +116,8 @@ const DeliveryPersonSchema = new mongoose.Schema({
   collection: 'delivery_person',
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' }
 });
+
+DeliveryPersonSchema.index({ dp_status: 1 });
+DeliveryPersonSchema.index({ know_your_partner_status: 1, dp_status: 1 });
 
 module.exports = mongoose.model('DeliveryPerson', DeliveryPersonSchema);

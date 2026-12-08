@@ -46,4 +46,7 @@ const LiveLocationSchema = new mongoose.Schema({
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' }
 });
 
+LiveLocationSchema.index({ is_online: 1, last_updated: -1 });
+LiveLocationSchema.index({ partner_id: 1, is_online: 1, last_updated: -1 });
+
 module.exports = mongoose.model('LiveLocation', LiveLocationSchema);
