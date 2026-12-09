@@ -3350,13 +3350,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     )
                   : SafeArea(
-<<<<<<< HEAD
                       child: SingleChildScrollView(
                         padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-=======
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                         child: Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 520),
@@ -3384,7 +3379,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         // Blue background header ONLY for the Location area
                         _buildWineHeader(context, isCompact: true),
 
-<<<<<<< HEAD
                         // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
                         Expanded(
                           child: LayoutBuilder(
@@ -3412,54 +3406,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             },
                           ),
                         ),
-                      ],
-                    )
-                  // -----------------------------------------------------------
-                  // 2. REGULAR USER PAGE (Design from images / backup)
-                  // -----------------------------------------------------------
-                  : SingleChildScrollView(
-                      controller: _scrollController,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Header with Location (Compact: Location & Profile Bar only)
-                          _buildWineHeader(context, isCompact: true),
-
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                            child: Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 520),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    _buildRegularOrderFormCard(),
-                                    if (_carouselBanners.isNotEmpty) ...[
-                                      const SizedBox(height: 16),
-                                      _buildRegularOffersCarouselBanner(),
-                                    ],
-                                  ],
-=======
-                              // Biriyani Offer (1:1 Ratio), Stock, Shop Ads & Button
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    16,
-                                    6,
-                                    16,
-                                    8,
-                                  ),
-                                  child: Center(
-                                    child: ConstrainedBox(
-                                      constraints: const BoxConstraints(
-                                        maxWidth: 520,
-                                      ),
-                                      child: _buildOffersCarouselBanner(),
-                                    ),
-                                  ),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
-                                ),
-                              ),
                             ],
                           )
                           // -----------------------------------------------------------
@@ -3886,7 +3832,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ? _currentAddressFull
                             : "Detecting exact live GPS location..."));
 
-<<<<<<< HEAD
             return SafeArea(
               bottom: false,
               child: Container(
@@ -3920,73 +3865,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               color: Colors.grey.shade300,
                               borderRadius: BorderRadius.circular(2),
                             ),
-=======
-            return Container(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(ctx).viewInsets.bottom,
-              ),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black26,
-                    blurRadius: 20,
-                    offset: Offset(0, -4),
-                  ),
-                ],
-              ),
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Grab handle
-                      Center(
-                        child: Container(
-                          width: 44,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: Colors.grey.shade300,
-                            borderRadius: BorderRadius.circular(2),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                           ),
                         ),
                         const SizedBox(height: 16),
 
-<<<<<<< HEAD
                         // Header
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Expanded(
                               child: Row(
-=======
-                      // Header
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFEF3C7),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Icon(
-                                  Icons.local_offer_rounded,
-                                  color: Color(0xFFEA580C),
-                                  size: 20,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              const Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.all(8),
@@ -3996,7 +3884,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     ),
                                     child: const Icon(Icons.local_offer_rounded, color: Color(0xFFEA580C), size: 20),
                                   ),
-<<<<<<< HEAD
                                   const SizedBox(width: 10),
                                   const Expanded(
                                     child: Column(
@@ -4021,20 +3908,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           style: TextStyle(fontSize: 11, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
                                         ),
                                       ],
-=======
-                                  SizedBox(height: 2),
-                                  Text(
-                                    "Exclusive First Time User Special",
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: AppColors.textSecondary,
-                                      fontWeight: FontWeight.w600,
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                     ),
                                   ),
                                 ],
                               ),
-<<<<<<< HEAD
                             ),
                             IconButton(
                               icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
@@ -4042,19 +3919,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ),
                           ],
                         ),
-=======
-                            ],
-                          ),
-                          IconButton(
-                            icon: const Icon(
-                              Icons.close_rounded,
-                              color: AppColors.textSecondary,
-                            ),
-                            onPressed: () => Navigator.pop(sheetContext),
-                          ),
-                        ],
-                      ),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       const SizedBox(height: 16),
 
                       // Offer Details Card
@@ -4431,20 +4295,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 size: 22,
                               ),
                               const SizedBox(width: 10),
-<<<<<<< HEAD
                               Flexible(
                                 child: Text(
                                   "Confirm Order • ₹$offerPrice",
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.3),
-=======
-                              Text(
-                                "Confirm Order • ₹$offerPrice",
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 0.3,
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                                 ),
                               ),
                             ],
@@ -4913,15 +4768,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       );
                     },
             style: ElevatedButton.styleFrom(
-<<<<<<< HEAD
               minimumSize: const Size(double.infinity, 50),
               backgroundColor: _remainingBiryaniCount > 0 ? AppColors.primary : Colors.grey.shade500,
-=======
-              backgroundColor:
-                  _remainingBiryaniCount > 0
-                      ? AppColors.primary
-                      : Colors.grey.shade500,
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
               foregroundColor: Colors.white,
               elevation: 4,
               shadowColor: AppColors.primaryDark.withValues(alpha: 0.35),
@@ -5869,55 +5717,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   ),
                                 ],
                               ),
-<<<<<<< HEAD
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-
-                          // 2. Food Name Below Image
-                          Text(
-                            dish['name'] as String,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: isSelected ? AppColors.primary : const Color(0xFF1E293B),
-                              letterSpacing: -0.2,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-
-                          // 3. Star Rating
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(1.5),
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFF15803D),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.star_rounded,
-                                  size: 9.5,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  "${dish['rating']}",
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: Color(0xFF334155),
-                                  ),
-                                ),
-                              ),
-=======
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                             ],
                           ),
                         ),
@@ -6846,7 +6645,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-<<<<<<< HEAD
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
@@ -6871,64 +6669,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       trailing: _itemController.text.trim().toLowerCase() == f['name']!.toLowerCase()
                           ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
                           : null,
-=======
-      builder:
-          (ctx) => SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Select Food Item',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  ...foods.map(
-                    (f) => ListTile(
-                      dense: true,
-                      leading: Text(
-                        f['icon']!,
-                        style: const TextStyle(fontSize: 20),
-                      ),
-                      title: Text(
-                        f['name']!,
-                        style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      trailing:
-                          _itemController.text.trim().toLowerCase() ==
-                                  f['name']!.toLowerCase()
-                              ? const Icon(
-                                Icons.check_circle_rounded,
-                                color: AppColors.primary,
-                                size: 20,
-                              )
-                              : null,
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       onTap: () {
                         setState(() => _itemController.text = f['name']!);
                         Navigator.pop(ctx);
                       },
-<<<<<<< HEAD
                     )),
               ],
-=======
-                    ),
-                  ),
-                ],
-              ),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
             ),
           ),
+        ),
+      ),
     );
   }
 
@@ -6941,7 +6691,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-<<<<<<< HEAD
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
@@ -6957,27 +6706,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 10),
                 ...amounts.map((amt) => ListTile(
-=======
-      builder:
-          (ctx) => SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Select Budget Range',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  ...amounts.map(
-                    (amt) => ListTile(
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       dense: true,
                       leading: Container(
                         padding: const EdgeInsets.all(6),
@@ -6985,7 +6713,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           color: AppColors.primaryLight,
                           borderRadius: BorderRadius.circular(8),
                         ),
-<<<<<<< HEAD
                         child: const Icon(Icons.currency_rupee_rounded, color: AppColors.primary, size: 18),
                       ),
                       title: Text(
@@ -6995,45 +6722,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       trailing: _budgetController.text.trim() == amt
                           ? const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 20)
                           : null,
-=======
-                        child: const Icon(
-                          Icons.currency_rupee_rounded,
-                          color: AppColors.primary,
-                          size: 18,
-                        ),
-                      ),
-                      title: Text(
-                        '₹$amt',
-                        style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      trailing:
-                          _budgetController.text.trim() == amt
-                              ? const Icon(
-                                Icons.check_circle_rounded,
-                                color: AppColors.primary,
-                                size: 20,
-                              )
-                              : null,
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                       onTap: () {
                         setState(() => _budgetController.text = amt);
                         Navigator.pop(ctx);
                       },
-<<<<<<< HEAD
                     )),
               ],
-=======
-                    ),
-                  ),
-                ],
-              ),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
             ),
           ),
+        ),
+      ),
     );
   }
 
@@ -7045,7 +6743,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-<<<<<<< HEAD
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
@@ -7070,71 +6767,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       await _loadPreferredHotels();
                       if (ctx.mounted) Navigator.pop(ctx);
                       if (mounted) _showPreferredHotelsDropdownSheet();
-=======
-      builder:
-          (ctx) => SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Select Preferred Hotel',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(
-                          Icons.refresh_rounded,
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ListTile(
+                dense: true,
+                leading: const Icon(
+                  Icons.auto_awesome_rounded,
+                  color: AppColors.primary,
+                  size: 20,
+                ),
+                title: const Text(
+                  'Any Best Hotel (No preference)',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                trailing:
+                    _selectedPreferredHotel == null
+                        ? const Icon(
+                          Icons.check_circle_rounded,
                           color: AppColors.primary,
                           size: 20,
-                        ),
-                        onPressed: () async {
-                          await _loadPreferredHotels();
-                          if (ctx.mounted) Navigator.pop(ctx);
-                          if (mounted) _showPreferredHotelsDropdownSheet();
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  ListTile(
-                    dense: true,
-                    leading: const Icon(
-                      Icons.auto_awesome_rounded,
-                      color: AppColors.primary,
-                      size: 20,
-                    ),
-                    title: const Text(
-                      'Any Best Hotel (No preference)',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    trailing:
-                        _selectedPreferredHotel == null
-                            ? const Icon(
-                              Icons.check_circle_rounded,
-                              color: AppColors.primary,
-                              size: 20,
-                            )
-                            : null,
-                    onTap: () {
-                      setState(() {
-                        _selectedPreferredHotel = null;
-                        _preferredShopController.clear();
-                      });
-                      Navigator.pop(ctx);
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
+                        )
+                        : null,
+                onTap: () {
+                  setState(() {
+                    _selectedPreferredHotel = null;
+                    _preferredShopController.clear();
+                  });
+                  Navigator.pop(ctx);
                     },
                   ),
                   const Divider(height: 8),
@@ -7211,12 +6877,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           ),
-<<<<<<< HEAD
-          ),
         ),
-      ),
-=======
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
     );
   }
 
@@ -11528,32 +11189,6 @@ class _BikeRoadSearchingAnimationState
             margin: EdgeInsets.zero,
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
             decoration: BoxDecoration(
-<<<<<<< HEAD
-              color: AppColors.primarySubtle,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.wifi_tethering_rounded,
-                  color: AppColors.primary,
-                  size: 15,
-                ),
-                SizedBox(width: 7),
-                Flexible(
-                  child: Text(
-                    "Waiting for Delivery Partner Acceptance",
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 11.5,
-                    ),
-                  ),
-=======
               color: Colors.white,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
@@ -11565,7 +11200,6 @@ class _BikeRoadSearchingAnimationState
                   color: const Color(0xFF0F172A).withValues(alpha: 0.06),
                   blurRadius: 24,
                   offset: const Offset(0, 8),
->>>>>>> 2053e87637bf5369e1a76d833a9339812d2d7961
                 ),
               ],
             ),
