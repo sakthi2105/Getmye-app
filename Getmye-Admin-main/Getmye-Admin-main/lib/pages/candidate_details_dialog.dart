@@ -177,75 +177,88 @@ class _CandidateDetailsDialogState extends State<CandidateDetailsDialog> {
     }
   }
 
-  void _openImageViewer(String? base64String, String title) {
-    if (base64String == null || base64String.isEmpty) {
+  void _openImageViewer(String? imageValue, String title) {
+    if (imageValue == null || imageValue.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No image document uploaded by candidate.')),
       );
       return;
     }
 
-    final clean = base64String.contains(',') ? base64String.split(',')[1] : base64String;
-    try {
-      final bytes = base64Decode(clean);
-      showDialog(
-        context: context,
-        builder: (ctx) => Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.all(16),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 600, maxHeight: 600),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: InteractiveViewer(
-                    panEnabled: true,
-                    minScale: 0.8,
-                    maxScale: 4.0,
-                    child: Center(
-                      child: Image.memory(bytes, fit: BoxFit.contain),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Text(
-                    'Pinch or drag to zoom and inspect details',
-                    style: TextStyle(fontSize: 12, color: AdminColors.textMuted),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+    final trimmed = imageValue.trim();
+    Widget? imageWidget;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      imageWidget = Image.network(
+        trimmed,
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_rounded, size: 48, color: AdminColors.textMuted),
       );
-    } catch (_) {
+    } else {
+      final clean = trimmed.contains(',') ? trimmed.split(',')[1] : trimmed;
+      try {
+        final bytes = base64Decode(clean);
+        imageWidget = Image.memory(bytes, fit: BoxFit.contain);
+      } catch (_) {}
+    }
+
+    if (imageWidget == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not decode document image.')),
       );
+      return;
     }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 600, maxHeight: 600),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: InteractiveViewer(
+                  panEnabled: true,
+                  minScale: 0.8,
+                  maxScale: 4.0,
+                  child: Center(child: imageWidget),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Text(
+                  'Pinch or drag to zoom and inspect details',
+                  style: TextStyle(fontSize: 12, color: AdminColors.textMuted),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -745,9 +758,17 @@ class _CandidateDetailsDialogState extends State<CandidateDetailsDialog> {
     );
   }
 
-  Widget _buildMemoryImage(String base64String) {
+  Widget _buildMemoryImage(String imageValue) {
+    final trimmed = imageValue.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return Image.network(
+        trimmed,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_rounded, color: AdminColors.textMuted),
+      );
+    }
     try {
-      final clean = base64String.contains(',') ? base64String.split(',')[1] : base64String;
+      final clean = trimmed.contains(',') ? trimmed.split(',')[1] : trimmed;
       final bytes = base64Decode(clean);
       return Image.memory(bytes, fit: BoxFit.cover);
     } catch (_) {

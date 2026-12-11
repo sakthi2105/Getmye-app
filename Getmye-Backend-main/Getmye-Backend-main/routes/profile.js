@@ -3,6 +3,7 @@ const router = express.Router();
 const Profile = require('../models/Profile');
 const DeliveryPerson = require('../models/DeliveryPerson');
 const { getNextSequence } = require('../models/Counter');
+const { resolveStoredImageValue } = require('../utils/s3Storage');
 
 const dns = require('dns');
 if (dns.setDefaultResultOrder) {
@@ -295,12 +296,14 @@ router.get('/:mobile_number', async (req, res) => {
     const user = await Profile.findOne({ mobile_number }).lean();
 
     if (user) {
+      const resolvedPic = resolveStoredImageValue(user.profile_picture, { rawBase64Fallback: true }) || '';
       res.json({
         user_id: user.user_id,
         name: user.name ?? '',
         email: user.email ?? '',
         mobile_number: user.mobile_number ?? '',
-        profile_picture: toBase64(user.profile_picture)
+        profile_picture: resolvedPic,
+        profile_picture_url: resolveStoredImageValue(user.profile_picture)
       });
     } else {
       res.status(404).json({ message: 'User not found' });
@@ -326,9 +329,7 @@ router.post('/fetch', async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    let profilePictureUrl = user.profile_picture
-      ? `data:image/png;base64,${toBase64(user.profile_picture)}`
-      : null;
+    const profilePictureUrl = resolveStoredImageValue(user.profile_picture);
 
     res.json({
       name: user.name,

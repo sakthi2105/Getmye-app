@@ -219,16 +219,33 @@ class _VideoCallPageState extends State<VideoCallPage> {
       );
     }
 
-    try {
-      final cleanBase64 = base64String.contains(',')
-          ? base64String.split(',')[1]
-          : base64String;
-      final bytes = base64Decode(cleanBase64);
+    final trimmed = base64String.trim();
+    final isNetworkUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://');
+    Widget? thumbChild;
+    String? selectedVal;
 
+    if (isNetworkUrl) {
+      selectedVal = trimmed;
+      thumbChild = Image.network(
+        trimmed,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_rounded, color: AdminColors.textMuted),
+      );
+    } else {
+      try {
+        final cleanBase64 = trimmed.contains(',') ? trimmed.split(',')[1] : trimmed;
+        final bytes = base64Decode(cleanBase64);
+        selectedVal = cleanBase64;
+        thumbChild = Image.memory(bytes, fit: BoxFit.cover);
+      } catch (_) {}
+    }
+
+    if (thumbChild != null && selectedVal != null) {
+      final resolvedSelection = selectedVal;
       return InkWell(
         onTap: () {
           setState(() {
-            selectedImageBase64 = cleanBase64;
+            selectedImageBase64 = resolvedSelection;
             selectedImageTitle = title;
           });
         },
@@ -245,7 +262,7 @@ class _VideoCallPageState extends State<VideoCallPage> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Image.memory(bytes, fit: BoxFit.cover),
+                thumbChild,
                 Positioned(
                   bottom: 6,
                   right: 6,
@@ -273,18 +290,17 @@ class _VideoCallPageState extends State<VideoCallPage> {
           ),
         ),
       );
-    } catch (_) {
-      return Container(
-        height: height,
-        decoration: BoxDecoration(
-          color: const Color(0xFFF1F5F9),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: const Center(
-          child: Text('Invalid image format', style: TextStyle(fontSize: 12, color: AdminColors.danger)),
-        ),
-      );
     }
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: const Center(
+        child: Text('Invalid image format', style: TextStyle(fontSize: 12, color: AdminColors.danger)),
+      ),
+    );
   }
 
   @override
@@ -691,11 +707,18 @@ class _VideoCallPageState extends State<VideoCallPage> {
                           Center(
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(12),
-                              child: Image.memory(
-                                base64Decode(selectedImageBase64!),
-                                height: 320,
-                                fit: BoxFit.contain,
-                              ),
+                              child: (selectedImageBase64!.startsWith('http://') || selectedImageBase64!.startsWith('https://'))
+                                  ? Image.network(
+                                      selectedImageBase64!,
+                                      height: 320,
+                                      fit: BoxFit.contain,
+                                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_rounded, size: 48, color: AdminColors.textMuted),
+                                    )
+                                  : Image.memory(
+                                      base64Decode(selectedImageBase64!),
+                                      height: 320,
+                                      fit: BoxFit.contain,
+                                    ),
                             ),
                           ),
                         ],

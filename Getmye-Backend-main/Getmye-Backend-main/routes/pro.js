@@ -1,21 +1,20 @@
 const express = require('express');
 const router = express.Router();
 const Profile = require('../models/Profile');
+const { resolveStoredImageValue } = require('../utils/s3Storage');
 
 // GET /api/pro/:user_id
 router.get('/:user_id', async (req, res) => {
   const { user_id } = req.params;
 
   try {
-    const user = await Profile.findOne({ user_id });
+    const user = await Profile.findOne({ user_id }).lean();
 
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    let profilePictureUrl = user.profile_picture
-      ? `data:image/png;base64,${Buffer.from(user.profile_picture).toString('base64')}`
-      : null;
+    const profilePictureUrl = resolveStoredImageValue(user.profile_picture);
 
     res.json({
       name: user.name,

@@ -58,7 +58,7 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
       emailController.text = prefs.getString('d_email') ?? '';
       addressController.text = prefs.getString('d_address') ?? '';
       _profileImagePath = prefs.getString('d_profile_image');
-      _profileBase64 = prefs.getString('d_profile_picture_base64');
+      _profileBase64 = prefs.getString('d_photo_url') ?? prefs.getString('d_profile_picture_base64');
 
       bankAccount = prefs.getString('d_bank_account') ?? '';
       bankName = prefs.getString('d_bank_name') ?? '';
@@ -72,11 +72,17 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
         final res = await http.get(ApiConfig.partnerById(dId));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
-          final b64 = data['profile_picture']?.toString();
-          if (b64 != null && b64.isNotEmpty && mounted) {
-            await prefs.setString('d_profile_picture_base64', b64);
+          final pUrl = (data['photo_url'] ?? data['profile_picture_url'] ?? data['profile_picture'])?.toString().trim();
+          if (pUrl != null && pUrl.isNotEmpty && mounted) {
+            if (pUrl.startsWith('http://') || pUrl.startsWith('https://')) {
+              await prefs.setString('d_photo_url', pUrl);
+              await prefs.setString('partner_photo_url', pUrl);
+              await prefs.setString('active_order_partner_pic', pUrl);
+            } else {
+              await prefs.setString('d_profile_picture_base64', pUrl);
+            }
             setState(() {
-              _profileBase64 = b64;
+              _profileBase64 = pUrl;
             });
           }
         }
@@ -84,23 +90,51 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
     }
   }
 
-  Future<void> _syncProfileToBackend(String? base64Img) async {
+  Future<void> _syncProfileToBackend({String? filePath, String? base64Img}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final pId = prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? '';
       final phone = phoneController.text.trim().isNotEmpty ? phoneController.text.trim() : (prefs.getString('d_phone') ?? '');
-      await http.put(
-        ApiConfig.partnerUpdate,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'dp_id': pId,
-          'mobile_number': phone,
-          'name': nameController.text.trim(),
-          'email': emailController.text.trim(),
-          'address': addressController.text.trim(),
-          if (base64Img != null) 'profile_picture_base64': base64Img,
-        }),
-      );
+
+      late http.Response response;
+      if (filePath != null && File(filePath).existsSync()) {
+        final request = http.MultipartRequest('PUT', ApiConfig.partnerUpdate);
+        request.fields['dp_id'] = pId;
+        request.fields['mobile_number'] = phone;
+        request.fields['name'] = nameController.text.trim();
+        request.fields['email'] = emailController.text.trim();
+        request.fields['address'] = addressController.text.trim();
+        request.files.add(await http.MultipartFile.fromPath('profile_picture', filePath));
+        final streamed = await request.send().timeout(const Duration(seconds: 20));
+        response = await http.Response.fromStream(streamed);
+      } else {
+        response = await http.put(
+          ApiConfig.partnerUpdate,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'dp_id': pId,
+            'mobile_number': phone,
+            'name': nameController.text.trim(),
+            'email': emailController.text.trim(),
+            'address': addressController.text.trim(),
+            if (base64Img != null && !base64Img.startsWith('http')) 'profile_picture_base64': base64Img,
+          }),
+        );
+      }
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final s3Url = (data['photo_url'] ?? data['profile_picture_url'] ?? data['profile_picture'])?.toString().trim();
+        if (s3Url != null && s3Url.startsWith('http')) {
+          await prefs.setString('d_photo_url', s3Url);
+          await prefs.setString('partner_photo_url', s3Url);
+          await prefs.setString('active_order_partner_pic', s3Url);
+          await prefs.remove('d_profile_picture_base64');
+          if (mounted) {
+            setState(() => _profileBase64 = s3Url);
+          }
+        }
+      }
     } catch (_) {}
   }
 
@@ -117,15 +151,7 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
     await prefs.setString('d_bank_ifsc', bankIFSC);
     await prefs.setString('d_bank_branch', bankBranch);
 
-    String? b64 = _profileBase64;
-    if (_profileImagePath != null && File(_profileImagePath!).existsSync()) {
-      try {
-        final bytes = await File(_profileImagePath!).readAsBytes();
-        b64 = base64Encode(bytes);
-        await prefs.setString('d_profile_picture_base64', b64);
-      } catch (_) {}
-    }
-    _syncProfileToBackend(b64);
+    await _syncProfileToBackend(filePath: _profileImagePath, base64Img: _profileBase64);
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -175,16 +201,12 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                     final picker = ImagePicker();
                     final photo = await picker.pickImage(source: ImageSource.camera);
                     if (photo != null) {
-                      final bytes = await photo.readAsBytes();
-                      final b64 = base64Encode(bytes);
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setString('d_profile_image', photo.path);
-                      await prefs.setString('d_profile_picture_base64', b64);
                       setState(() {
                         _profileImagePath = photo.path;
-                        _profileBase64 = b64;
                       });
-                      _syncProfileToBackend(b64);
+                      _syncProfileToBackend(filePath: photo.path);
                     }
                   } catch (e) {
                     debugPrint("Camera error: $e");
@@ -200,16 +222,12 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                     final picker = ImagePicker();
                     final photo = await picker.pickImage(source: ImageSource.gallery);
                     if (photo != null) {
-                      final bytes = await photo.readAsBytes();
-                      final b64 = base64Encode(bytes);
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setString('d_profile_image', photo.path);
-                      await prefs.setString('d_profile_picture_base64', b64);
                       setState(() {
                         _profileImagePath = photo.path;
-                        _profileBase64 = b64;
                       });
-                      _syncProfileToBackend(b64);
+                      _syncProfileToBackend(filePath: photo.path);
                     }
                   } catch (e) {
                     debugPrint("Gallery error: $e");
@@ -413,6 +431,24 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
     );
   }
 
+  ImageProvider _buildProfileAvatarProvider() {
+    if (_profileImagePath != null && File(_profileImagePath!).existsSync()) {
+      return FileImage(File(_profileImagePath!));
+    }
+    final val = _profileBase64?.trim();
+    if (val != null && val.isNotEmpty) {
+      if (val.startsWith('http://') || val.startsWith('https://')) {
+        return NetworkImage(val);
+      }
+      try {
+        final clean = val.contains(',') ? val.split(',').last.trim() : val;
+        final bytes = base64Decode(clean);
+        if (bytes.isNotEmpty) return MemoryImage(bytes);
+      } catch (_) {}
+    }
+    return const AssetImage('assets/delivery_boy_toon.png');
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -462,11 +498,7 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                       child: CircleAvatar(
                         radius: 50,
                         backgroundColor: AppColors.primaryLight,
-                        backgroundImage: (_profileImagePath != null && File(_profileImagePath!).existsSync())
-                            ? FileImage(File(_profileImagePath!)) as ImageProvider
-                            : (_profileBase64 != null && _profileBase64!.isNotEmpty)
-                                ? MemoryImage(base64Decode(_profileBase64!)) as ImageProvider
-                                : const AssetImage('assets/delivery_boy_toon.png') as ImageProvider,
+                        backgroundImage: _buildProfileAvatarProvider(),
                       ),
                     ),
                     Container(

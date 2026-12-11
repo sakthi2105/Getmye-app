@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const QuickCraving = require('../models/QuickCraving');
 const Counter = require('../models/Counter');
 const { convertToWebp } = require('../utils/imageConverter');
+const { deleteFromS3 } = require('../utils/s3Storage');
 
 // Helper to generate custom sequence ID e.g. CRV-001
 async function getNextSequence(name, prefix = 'CRV-', pad = 3) {
@@ -224,7 +225,12 @@ router.post('/upload', async (req, res) => {
     }
 
     const cravingId = await getNextSequence('quick_craving_id', 'CRV-', 3);
-    const converted = await convertToWebp({ image_base64, image_url });
+    const converted = await convertToWebp({
+      image_base64,
+      image_url,
+      folder: 'cravings',
+      filenamePrefix: cravingId
+    });
 
     const newCraving = new QuickCraving({
       craving_id: cravingId,
@@ -267,13 +273,23 @@ router.put('/:id', async (req, res) => {
       updates.isVeg = updates.isVeg === true || String(updates.isVeg).toLowerCase() === 'true';
     }
 
+    const existing = await QuickCraving.findOne(filter).select('craving_id image_url').lean();
+    if (!existing) {
+      return res.status(404).json({ error: 'Quick Craving not found' });
+    }
+
     if (updates.image_base64 !== undefined || updates.image_url !== undefined) {
       const converted = await convertToWebp({
         image_base64: updates.image_base64,
-        image_url: updates.image_url
+        image_url: updates.image_url,
+        folder: 'cravings',
+        filenamePrefix: existing.craving_id || id
       });
       updates.image_base64 = converted.image_base64;
       updates.image_url = converted.image_url;
+      if (existing.image_url && existing.image_url !== converted.image_url) {
+        deleteFromS3(existing.image_url).catch(() => {});
+      }
     }
 
     const updated = await QuickCraving.findOneAndUpdate(
@@ -303,6 +319,9 @@ router.delete('/:id', async (req, res) => {
     const { id } = req.params;
     const filter = buildCravingFilter(id);
     const deleted = await QuickCraving.findOneAndDelete(filter);
+    if (deleted && deleted.image_url) {
+      deleteFromS3(deleted.image_url).catch(() => {});
+    }
 
     if (!deleted) {
       return res.status(404).json({ error: 'Quick Craving not found' });

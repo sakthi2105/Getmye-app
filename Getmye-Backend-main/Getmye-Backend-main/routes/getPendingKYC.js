@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const DeliveryPerson = require('../models/DeliveryPerson');
 const { RegisteredDeliveryPerson, RegisteredDeliveryPersonSnake } = require('../models/RegisteredDeliveryPerson');
+const { getSignedS3Url, resolveStoredImageValue } = require('../utils/s3Storage');
 
 function toBase64(val) {
   if (!val) return '';
@@ -59,10 +60,17 @@ router.get('/:dp_id', async (req, res) => {
       return res.status(404).json({ error: 'Delivery person not found' });
     }
 
-    // Convert BSON Binary / Buffers to Base64 strings for images
-    ['profile_picture', 'aadhar_proof_picture', 'pancard_proof_picture'].forEach(field => {
-      person[field] = toBase64(person[field]);
-    });
+    // Return S3 URL (pre-signed for private KYC docs) or legacy base64 for unmigrated Buffer records
+    for (const field of ['profile_picture', 'aadhar_proof_picture', 'pancard_proof_picture']) {
+      const val = person[field];
+      if (typeof val === 'string' && val.trim().startsWith('http')) {
+        person[field] = field === 'profile_picture'
+          ? val.trim()
+          : await getSignedS3Url(val.trim(), 3600);
+      } else {
+        person[field] = toBase64(val);
+      }
+    }
 
     // Return as array containing the person object to maintain exact compatibility with Admin app
     res.status(200).json([person]);

@@ -113,7 +113,18 @@ class _ProfilePageState extends State<ProfilePage> {
             var request = http.MultipartRequest('PUT', ApiConfig.profileUpdate);
             request.fields['mobile_number'] = mobileNumber;
             request.files.add(await http.MultipartFile.fromPath('profile_picture', picked.path));
-            await request.send().timeout(const Duration(seconds: 8));
+            final streamed = await request.send().timeout(const Duration(seconds: 20));
+            if (streamed.statusCode == 200) {
+              final respStr = await streamed.stream.bytesToString();
+              final respData = json.decode(respStr);
+              final s3Url = (respData['profile_picture_url'] ?? respData['profile_picture'])?.toString().trim();
+              if (s3Url != null && s3Url.startsWith('http')) {
+                await prefs.setString('profile_picture_url', s3Url);
+                if (mounted) {
+                  setState(() => profilePictureUrl = s3Url);
+                }
+              }
+            }
           } catch (e) {
             debugPrint("Backend avatar upload note: $e");
           }

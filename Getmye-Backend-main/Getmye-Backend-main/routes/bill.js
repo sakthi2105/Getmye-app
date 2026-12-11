@@ -1,14 +1,56 @@
 const express = require('express');
 const router = express.Router();
+const multer = require('multer');
 const Bill = require('../models/Bill');
 const Order = require('../models/Order');
 const LiveLocation = require('../models/LiveLocation');
 const { getNextSequence } = require('../models/Counter');
 const { calculateDistanceKm } = require('../services/orderDispatchService');
 const { emitOrderStatusUpdated } = require('../services/socketService');
+const { uploadImageToS3 } = require('../utils/s3Storage');
+
+const upload = multer({ storage: multer.memoryStorage() });
+
+function parseRawBillImages({ bill_image_url, bill_images, files }) {
+  const inputs = [];
+  if (Array.isArray(files) && files.length > 0) {
+    for (const f of files) {
+      if (f && f.buffer) inputs.push(f.buffer);
+    }
+  }
+  if (Array.isArray(bill_images) && bill_images.length > 0) {
+    for (const item of bill_images) {
+      if (item) inputs.push(item);
+    }
+  } else if (bill_image_url) {
+    try {
+      const parsed = JSON.parse(bill_image_url);
+      if (Array.isArray(parsed)) inputs.push(...parsed.filter(Boolean));
+      else inputs.push(bill_image_url);
+    } catch (_) {
+      inputs.push(bill_image_url);
+    }
+  }
+  return inputs;
+}
+
+async function uploadBillImagesToS3(orderId, inputs) {
+  const uploadedUrls = [];
+  for (let i = 0; i < inputs.length; i++) {
+    const result = await uploadImageToS3(inputs[i], {
+      folder: `bills/${orderId}`,
+      filenamePrefix: `bill_${i + 1}`,
+      maxWidth: 1400,
+      maxHeight: 1400,
+      quality: 82
+    });
+    if (result.url) uploadedUrls.push(result.url);
+  }
+  return uploadedUrls;
+}
 
 // POST /api/bill/submit - Delivery partner submits bill after buying food
-router.post('/submit', async (req, res) => {
+router.post('/submit', upload.array('bill_images', 10), async (req, res) => {
   try {
     const {
       order_id,
@@ -28,21 +70,12 @@ router.post('/submit', async (req, res) => {
       return res.status(400).json({ error: 'order_id, items, and grand_total are required' });
     }
 
-    let imagesList = [];
-    if (Array.isArray(bill_images) && bill_images.length > 0) {
-      imagesList = bill_images.filter(Boolean);
-    } else if (bill_image_url) {
-      try {
-        const parsed = JSON.parse(bill_image_url);
-        if (Array.isArray(parsed)) imagesList = parsed.filter(Boolean);
-        else imagesList = [bill_image_url];
-      } catch (_) {
-        imagesList = [bill_image_url];
-      }
-    }
-    const primaryBillImage = imagesList.length > 0 ? imagesList[0] : (bill_image_url || null);
+    const parsedItems = typeof items === 'string' ? JSON.parse(items) : items;
+    const rawInputs = parseRawBillImages({ bill_image_url, bill_images, files: req.files });
+    const imagesList = await uploadBillImagesToS3(order_id, rawInputs);
+    const primaryBillImage = imagesList.length > 0 ? imagesList[0] : null;
 
-    const processedItems = (items || []).map(item => ({
+    const processedItems = (parsedItems || []).map(item => ({
       name: item.name || 'Item',
       hotel_name: (item.hotel_name || item.hotelName || item.hotel || '').toString().trim(),
       quantity: Number(item.quantity) || 1,
@@ -187,7 +220,13 @@ router.post('/submit', async (req, res) => {
     if (updatedOrderForEmit) {
       emitOrderStatusUpdated(updatedOrderForEmit, { event: 'bill_sent' });
     }
-    res.status(201).json({ success: true, message: 'Bill submitted successfully', bill: newBill });
+    res.status(201).json({
+      success: true,
+      message: 'Bill submitted successfully',
+      bill: newBill,
+      bill_image_url: primaryBillImage,
+      bill_images: imagesList
+    });
   } catch (err) {
     console.error('Error submitting bill:', err);
     res.status(500).json({ error: 'Failed to submit bill', details: err.message });
@@ -195,25 +234,15 @@ router.post('/submit', async (req, res) => {
 });
 
 // POST /api/bill/upload-image - Update or upload bill receipt image(s)
-router.post('/upload-image', async (req, res) => {
+router.post('/upload-image', upload.array('bill_images', 10), async (req, res) => {
   try {
     const { order_id, bill_image_url, bill_images } = req.body;
     if (!order_id) {
       return res.status(400).json({ error: 'order_id is required' });
     }
-    let imagesList = [];
-    if (Array.isArray(bill_images) && bill_images.length > 0) {
-      imagesList = bill_images.filter(Boolean);
-    } else if (bill_image_url) {
-      try {
-        const parsed = JSON.parse(bill_image_url);
-        if (Array.isArray(parsed)) imagesList = parsed.filter(Boolean);
-        else imagesList = [bill_image_url];
-      } catch (_) {
-        imagesList = [bill_image_url];
-      }
-    }
-    const primaryBillImage = imagesList.length > 0 ? imagesList[0] : (bill_image_url || null);
+    const rawInputs = parseRawBillImages({ bill_image_url, bill_images, files: req.files });
+    const imagesList = await uploadBillImagesToS3(order_id, rawInputs);
+    const primaryBillImage = imagesList.length > 0 ? imagesList[0] : null;
     await Bill.findOneAndUpdate(
       { order_id },
       { bill_image_url: primaryBillImage, bill_images: imagesList },
@@ -223,7 +252,12 @@ router.post('/upload-image', async (req, res) => {
       { order_id },
       { bill_image_url: primaryBillImage, bill_images: imagesList, bill_confirmed: true }
     );
-    res.json({ success: true, message: 'Bill image(s) uploaded and synced successfully', bill_images: imagesList });
+    res.json({
+      success: true,
+      message: 'Bill image(s) uploaded and synced successfully',
+      bill_image_url: primaryBillImage,
+      bill_images: imagesList
+    });
   } catch (err) {
     console.error('Error updating bill image:', err);
     res.status(500).json({ error: 'Failed to update bill image' });

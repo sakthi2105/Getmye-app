@@ -116,13 +116,24 @@ class _DeliveryPersonDetailsPageState
         await prefs.clear();
 
         String dpId = 'DP001';
+        String? photoUrl;
         try {
           final data = jsonDecode(response.body);
           if (data['dp_id'] != null) dpId = data['dp_id'].toString();
+          final rawPhoto = data['photo_url'] ?? data['profile_picture'];
+          if (rawPhoto != null && rawPhoto.toString().trim().isNotEmpty) {
+            photoUrl = rawPhoto.toString().trim();
+          }
         } catch (_) {}
 
         await prefs.setString('d_id', dpId);
         await prefs.setString('active_order_partner_id', dpId);
+        if (photoUrl != null && photoUrl.isNotEmpty) {
+          await prefs.setString('d_photo_url', photoUrl);
+          await prefs.setString('partner_photo_url', photoUrl);
+          await prefs.setString('active_order_partner_pic_url', photoUrl);
+          await prefs.setString('active_order_partner_pic', photoUrl);
+        }
         await prefs.setString('d_name', nameController.text.trim());
         await prefs.setString('d_phone', phoneController.text.trim());
         await prefs.setString('d_email', emailController.text.trim());

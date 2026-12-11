@@ -3,6 +3,7 @@ const multer = require('multer');
 const DeliveryPerson = require('../models/DeliveryPerson');
 const { RegisteredDeliveryPerson, RegisteredDeliveryPersonSnake } = require('../models/RegisteredDeliveryPerson');
 const { getNextSequence } = require('../models/Counter');
+const { uploadImageToS3, deleteFromS3 } = require('../utils/s3Storage');
 
 const router = express.Router();
 const storage = multer.memoryStorage();
@@ -35,11 +36,23 @@ router.post('/add', upload.fields([
       return res.status(400).json({ message: 'Mobile number is already registered as partner. Please log in.' });
     }
 
-    const personImage = req.files?.personImage ? req.files.personImage[0].buffer : null;
-    const aadhaarImage = req.files?.aadhaarImage ? req.files.aadhaarImage[0].buffer : null;
-    const pancardImage = req.files?.pancardImage ? req.files.pancardImage[0].buffer : null;
+    const personBuffer = req.files?.personImage ? req.files.personImage[0].buffer : null;
+    const aadhaarBuffer = req.files?.aadhaarImage ? req.files.aadhaarImage[0].buffer : null;
+    const pancardBuffer = req.files?.pancardImage ? req.files.pancardImage[0].buffer : null;
 
     const dpId = await getNextSequence('dp_id', 'dp_', 3);
+
+    const [personUpload, aadhaarUpload, pancardUpload] = await Promise.all([
+      personBuffer
+        ? uploadImageToS3(personBuffer, { folder: 'profiles/partners', filenamePrefix: dpId, maxWidth: 600, maxHeight: 600, quality: 82 })
+        : Promise.resolve({ url: null }),
+      aadhaarBuffer
+        ? uploadImageToS3(aadhaarBuffer, { folder: `kyc/${dpId}`, filenamePrefix: 'aadhar', maxWidth: 1600, maxHeight: 1600, quality: 85, isPrivate: true })
+        : Promise.resolve({ url: null }),
+      pancardBuffer
+        ? uploadImageToS3(pancardBuffer, { folder: `kyc/${dpId}`, filenamePrefix: 'pan', maxWidth: 1600, maxHeight: 1600, quality: 85, isPrivate: true })
+        : Promise.resolve({ url: null })
+    ]);
 
     const partnerData = {
       DP_id: dpId,
@@ -48,11 +61,11 @@ router.post('/add', upload.fields([
       name: (name || 'Delivery Partner').trim(),
       email: email || '',
       address: address || '',
-      profile_picture: personImage,
+      profile_picture: personUpload.url,
       aadhar_number: aadhar_number || '',
-      aadhar_proof_picture: aadhaarImage,
+      aadhar_proof_picture: aadhaarUpload.url,
       pancard_number: pancard_number || '',
-      pancard_proof_picture: pancardImage,
+      pancard_proof_picture: pancardUpload.url,
       know_your_partner_status: know_your_partner_status || 'completed',
       dp_status: (dp_status || 'offline').toString().trim().toLowerCase(),
       bank_name: bank_name || '',
@@ -78,6 +91,8 @@ router.post('/add', upload.fields([
     res.json({
       message: '✅ Delivery person registered successfully!',
       dp_id: dpId,
+      photo_url: personUpload.url,
+      profile_picture: personUpload.url,
       table: 'registered delivery person'
     });
   } catch (error) {
@@ -198,7 +213,7 @@ router.post('/login', async (req, res) => {
     }
 
     const partner = await DeliveryPerson.findOne({ $or: orList })
-      .select('-aadhar_proof_picture -pancard_proof_picture -profile_picture');
+      .select('-aadhar_proof_picture -pancard_proof_picture');
     if (!partner) {
       return res.status(404).json({ error: 'Delivery partner account not found. Please register.' });
     }
@@ -230,7 +245,10 @@ router.post('/login', async (req, res) => {
 
     const host = req.get('host');
     const protocol = req.protocol;
-    const photoUrl = `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`;
+    const s3Photo = typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')
+      ? partner.profile_picture
+      : null;
+    const photoUrl = s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`;
 
     res.json({
       success: true,
@@ -241,7 +259,7 @@ router.post('/login', async (req, res) => {
       email: partner.email || '',
       address: partner.address || '',
       photo_url: photoUrl,
-      profile_picture: null
+      profile_picture: s3Photo
     });
   } catch (err) {
     console.error('Partner login error:', err);
@@ -294,16 +312,46 @@ router.put('/update', upload.single('profile_picture'), async (req, res) => {
     if (email) partner.email = email.toString().trim().toLowerCase();
     if (address) partner.address = address.toString().trim();
 
-    if (req.file && req.file.buffer) {
-      partner.profile_picture = req.file.buffer;
-    } else if (profile_picture_base64) {
-      partner.profile_picture = Buffer.from(profile_picture_base64, 'base64');
+    const previousPic = partner.profile_picture;
+    const pictureInput = (req.file && req.file.buffer)
+      ? req.file.buffer
+      : (profile_picture_base64 || null);
+
+    if (pictureInput) {
+      const uploaded = await uploadImageToS3(pictureInput, {
+        folder: 'profiles/partners',
+        filenamePrefix: partner.DP_id,
+        maxWidth: 600,
+        maxHeight: 600,
+        quality: 82
+      });
+      if (uploaded.url) {
+        partner.profile_picture = uploaded.url;
+        if (typeof previousPic === 'string' && previousPic !== uploaded.url) {
+          deleteFromS3(previousPic).catch(() => {});
+        }
+      }
     }
 
     await partner.save();
 
+    try {
+      const syncFields = {
+        name: partner.name,
+        email: partner.email,
+        address: partner.address,
+        profile_picture: partner.profile_picture
+      };
+      await RegisteredDeliveryPerson.updateOne({ DP_id: partner.DP_id }, { $set: syncFields });
+      await RegisteredDeliveryPersonSnake.updateOne({ DP_id: partner.DP_id }, { $set: syncFields });
+    } catch (_) {}
+
     partnerPhotoCache.delete(partner.DP_id);
     partnerPhotoCache.delete(partner.mobile_number);
+
+    const s3Photo = typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')
+      ? partner.profile_picture
+      : null;
 
     res.json({
       success: true,
@@ -313,7 +361,9 @@ router.put('/update', upload.single('profile_picture'), async (req, res) => {
       mobile_number: partner.mobile_number,
       email: partner.email,
       address: partner.address,
-      profile_picture: partner.profile_picture ? Buffer.from(partner.profile_picture).toString('base64') : null
+      photo_url: s3Photo,
+      profile_picture_url: s3Photo,
+      profile_picture: s3Photo || (partner.profile_picture ? Buffer.from(partner.profile_picture).toString('base64') : null)
     });
   } catch (err) {
     console.error('Update delivery partner error:', err);
@@ -355,6 +405,10 @@ router.get('/photo/:identifier', async (req, res) => {
 
     if (!partner || !partner.profile_picture) {
       return res.status(404).send('Photo not found');
+    }
+
+    if (typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')) {
+      return res.redirect(302, partner.profile_picture);
     }
 
     let buffer = null;
@@ -401,14 +455,17 @@ router.get('/:identifier', async (req, res) => {
         { mobile_number: id },
         { email: id.toLowerCase() }
       ]
-    }).select('-profile_picture').lean();
+    }).select('-aadhar_proof_picture -pancard_proof_picture').lean();
     if (!partner) {
       return res.status(404).json({ error: 'Delivery partner not found' });
     }
 
     const host = req.get('host');
     const protocol = req.protocol;
-    const photoUrl = `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`;
+    const s3Photo = typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')
+      ? partner.profile_picture
+      : null;
+    const photoUrl = s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`;
 
     res.json({
       success: true,
@@ -417,6 +474,7 @@ router.get('/:identifier', async (req, res) => {
       mobile_number: partner.mobile_number,
       email: partner.email || '',
       address: partner.address || '',
+      profile_picture: s3Photo,
       profile_picture_url: photoUrl,
       photo_url: photoUrl
     });

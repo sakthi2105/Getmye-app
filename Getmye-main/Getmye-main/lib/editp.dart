@@ -148,11 +148,21 @@ class _EditProfilePageState extends State<EditProfilePage> {
         ));
       }
 
-      var response = await request.send().timeout(const Duration(seconds: 8));
+      var response = await request.send().timeout(const Duration(seconds: 20));
       final respStr = await response.stream.bytesToString();
       debugPrint('Update profile response: $respStr');
 
       if (response.statusCode == 200) {
+        try {
+          final respData = json.decode(respStr);
+          final s3Url = (respData['profile_picture_url'] ?? respData['profile_picture'])?.toString().trim();
+          if (s3Url != null && s3Url.startsWith('http')) {
+            await prefs.setString('profile_picture_url', s3Url);
+            if (mounted) {
+              setState(() => _profileBase64 = s3Url);
+            }
+          }
+        } catch (_) {}
         _fetchProfile(mobileNumber);
       }
     } catch (e) {

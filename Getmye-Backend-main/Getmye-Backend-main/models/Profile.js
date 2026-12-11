@@ -25,8 +25,9 @@ const ProfileSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Stores S3 image URL string (Mixed preserves compatibility with legacy Buffer records)
   profile_picture: {
-    type: Buffer,
+    type: mongoose.Schema.Types.Mixed,
     default: null
   },
   fixed_order_otp: {
