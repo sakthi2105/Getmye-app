@@ -10,20 +10,38 @@ if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
 
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
+const { createRateLimiter } = require('../utils/rateLimit');
 
-// Persistent high-performance pooled SMTP transporter (Forced IPv4 to prevent ENETUNREACH)
-// Reliable Gmail SMTP transporter creator (no connection pooling to avoid dead-socket timeouts)
+const OTP_EXPIRY_MS = 10 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+const MAX_RESET_OTP_ATTEMPTS = 5;
+
+const sendOtpRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  message: 'Too many OTP requests from this IP. Please try again after 15 minutes.'
+});
+
+const verifyOtpRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 15,
+  message: 'Too many verification attempts. Please try again after 15 minutes.'
+});
+
 const emailUser = process.env.EMAIL_USER || 'getmye.official@gmail.com';
 const emailPass = process.env.EMAIL_PASS || 'wyabgjacrprbdtgu';
 
-function createTransporter() {
+function createSmtpTransporter({ port = 465, secure = true, pool = false } = {}) {
   if (!emailUser || !emailPass) return null;
   return nodemailer.createTransport({
     host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
+    port,
+    secure,
     family: 4,
+    pool,
+    ...(pool ? { maxConnections: 3, maxMessages: 100 } : {}),
     auth: { user: emailUser, pass: emailPass },
     tls: { rejectUnauthorized: false },
     connectionTimeout: 10000,
@@ -32,10 +50,12 @@ function createTransporter() {
   });
 }
 
-// Fast email sending helper with automated fallback
+// Reuse a single pooled SSL transporter for primary email dispatch
+const primaryMailTransporter = createSmtpTransporter({ port: 465, secure: true, pool: true });
+
+// Fast email sending helper with STARTTLS (port 587) fallback
 async function sendEmailOtp(email, otp) {
-  const mailTransporter = createTransporter();
-  if (!mailTransporter) {
+  if (!primaryMailTransporter) {
     console.log(`🔑 [EMAIL OTP GATEWAY] Target email: ${email} -> OTP: ${otp} (Set EMAIL_USER and EMAIL_PASS in .env for live SMTP delivery)`);
     return false;
   }
@@ -63,29 +83,21 @@ async function sendEmailOtp(email, otp) {
   };
 
   try {
-    const info = await mailTransporter.sendMail(mailOptions);
+    const info = await primaryMailTransporter.sendMail(mailOptions);
     console.log(`✅ [EMAIL OTP SENT] Fast dispatch to ${email} (Message ID: ${info.messageId})`);
     return true;
   } catch (err) {
-    console.warn(`⚠️ [EMAIL OTP RETRY] Service dispatch notice (${err.message}). Retrying on Port 465 SSL IPv4...`);
+    console.warn(`⚠️ [EMAIL OTP RETRY] Primary port 465 failed (${err.message}). Retrying via STARTTLS port 587...`);
+    const fallbackTransporter = createSmtpTransporter({ port: 587, secure: false, pool: false });
     try {
-      const fallbackTransporter = nodemailer.createTransport({
-        host: 'smtp.gmail.com',
-        port: 465,
-        secure: true,
-        family: 4,
-        auth: { user: emailUser, pass: emailPass },
-        tls: { rejectUnauthorized: false },
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000
-      });
       const info = await fallbackTransporter.sendMail(mailOptions);
-      console.log(`✅ [EMAIL OTP SENT] Fallback dispatch to ${email} (Message ID: ${info.messageId})`);
+      console.log(`✅ [EMAIL OTP SENT] Fallback port 587 dispatch to ${email} (Message ID: ${info.messageId})`);
       return true;
     } catch (fallbackErr) {
       console.error(`⚠️ [EMAIL OTP ERROR] Nodemailer error:`, fallbackErr.message);
       return false;
+    } finally {
+      fallbackTransporter?.close();
     }
   }
 }
@@ -102,7 +114,7 @@ function toBase64(val) {
 }
 
 function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 // ✅ Dispatch SMS via Twilio to the physical phone owning the mobile number
@@ -430,85 +442,112 @@ function maskEmail(email) {
   return `${start}****${end}@${domain}`;
 }
 
+function extractLookupQuery({ mobile_number, email, identifier }) {
+  const rawMobile = (mobile_number || '').toString().trim();
+  const rawEmail = (email || '').toString().trim();
+  const rawIdentifier = (identifier || '').toString().trim();
+
+  // Check explicit 10-digit mobile first (handles clients that pass an email in mobile_number)
+  const mobileSource = rawMobile && !rawMobile.includes('@') ? rawMobile : (!rawIdentifier.includes('@') ? rawIdentifier : '');
+  const cleanMobile = mobileSource.replace(/[^0-9]/g, '');
+  if (cleanMobile.length >= 10) {
+    return { type: 'mobile', value: cleanMobile.slice(-10) };
+  }
+
+  const emailCandidate = [rawEmail, rawMobile, rawIdentifier].find(v => v.includes('@'));
+  if (emailCandidate) {
+    return { type: 'email', value: emailCandidate.toLowerCase() };
+  }
+
+  return null;
+}
+
+async function findAccountByQuery(query, role) {
+  const filter = query.type === 'email' ? { email: query.value } : { mobile_number: query.value };
+  const preferPartner = role === 'partner';
+  const primaryModel = preferPartner ? DeliveryPerson : Profile;
+  const secondaryModel = preferPartner ? Profile : DeliveryPerson;
+
+  let account = await primaryModel.findOne(filter);
+  if (account) {
+    return { account, foundRole: preferPartner ? 'partner' : 'customer' };
+  }
+
+  account = await secondaryModel.findOne(filter);
+  if (account) {
+    return { account, foundRole: preferPartner ? 'customer' : 'partner' };
+  }
+
+  return { account: null, foundRole: role || 'customer' };
+}
+
+async function validateResetOtp(account, cleanOtp) {
+  if (!account.reset_otp) {
+    return { valid: false, status: 400, error: 'Invalid or expired OTP. Please request a new OTP.' };
+  }
+
+  if (account.reset_otp_expires_at && new Date() > new Date(account.reset_otp_expires_at)) {
+    return { valid: false, status: 400, error: 'OTP has expired. Please request a new OTP.' };
+  }
+
+  if (account.reset_otp !== cleanOtp) {
+    const attempts = (account.reset_otp_attempts || 0) + 1;
+    account.reset_otp_attempts = attempts;
+    if (attempts >= MAX_RESET_OTP_ATTEMPTS) {
+      account.reset_otp = null;
+      account.reset_otp_expires_at = null;
+      account.reset_otp_attempts = 0;
+      await account.save();
+      return { valid: false, status: 429, error: 'Too many invalid OTP attempts. Please request a new OTP.' };
+    }
+    await account.save();
+    const remaining = MAX_RESET_OTP_ATTEMPTS - attempts;
+    return { valid: false, status: 400, error: `Invalid OTP entered. ${remaining} attempt(s) remaining.` };
+  }
+
+  return { valid: true };
+}
+
 // ✅ POST /api/profile/forgot-password/send-otp — Look up user by mobile number or email, and dispatch OTP to registered email
-router.post('/forgot-password/send-otp', async (req, res) => {
+router.post('/forgot-password/send-otp', sendOtpRateLimiter, async (req, res) => {
   try {
     const { mobile_number, email, identifier, role } = req.body;
-    let account = null;
-    let foundRole = role || 'customer';
-
     const rawInput = (email || mobile_number || identifier || '').toString().trim();
     if (!rawInput) {
       return res.status(400).json({ error: 'Please enter your registered email ID or mobile number' });
     }
 
-    if (rawInput.includes('@')) {
-      // User entered an Email ID
-      const cleanEmail = rawInput.toLowerCase();
-      const emailRegex = new RegExp('^' + cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+    const query = extractLookupQuery({ mobile_number, email, identifier });
+    if (!query) {
+      return res.status(400).json({ error: 'Please enter a valid email ID or 10-digit mobile number' });
+    }
 
-      if (role === 'partner') {
-        account = await DeliveryPerson.findOne({ email: emailRegex });
-        if (!account) {
-          account = await Profile.findOne({ email: emailRegex });
-          if (account) foundRole = 'customer';
-        }
-      } else if (role === 'customer') {
-        account = await Profile.findOne({ email: emailRegex });
-        if (!account) {
-          account = await DeliveryPerson.findOne({ email: emailRegex });
-          if (account) foundRole = 'partner';
-        }
-      } else {
-        account = await Profile.findOne({ email: emailRegex });
-        if (!account) {
-          account = await DeliveryPerson.findOne({ email: emailRegex });
-          if (account) foundRole = 'partner';
-        }
-      }
+    const { account, foundRole } = await findAccountByQuery(query, role);
+    if (!account) {
+      const label = query.type === 'email' ? 'email' : 'mobile number';
+      return res.status(404).json({ error: `No registered account found with ${label}: ${query.value}` });
+    }
 
-      if (!account) {
-        return res.status(404).json({ error: `No registered account found with email: ${cleanEmail}` });
-      }
-    } else {
-      // User entered a Mobile number
-      const cleanMobile = rawInput.replace(/[^0-9]/g, '').slice(-10);
-      if (!cleanMobile || cleanMobile.length !== 10) {
-        return res.status(400).json({ error: 'Please enter a valid email ID or 10-digit mobile number' });
-      }
-
-      if (role === 'partner') {
-        account = await DeliveryPerson.findOne({ mobile_number: cleanMobile });
-        foundRole = 'partner';
-      } else if (role === 'customer') {
-        account = await Profile.findOne({ mobile_number: cleanMobile });
-        foundRole = 'customer';
-      } else {
-        account = await Profile.findOne({ mobile_number: cleanMobile });
-        if (!account) {
-          account = await DeliveryPerson.findOne({ mobile_number: cleanMobile });
-          if (account) foundRole = 'partner';
-        }
-      }
-
-      if (!account) {
-        return res.status(404).json({ error: `No registered account found with mobile number: ${cleanMobile}` });
+    // Enforce per-account resend cooldown to prevent email spam
+    if (account.reset_otp_sent_at) {
+      const elapsedMs = Date.now() - new Date(account.reset_otp_sent_at).getTime();
+      if (elapsedMs < OTP_RESEND_COOLDOWN_MS) {
+        const retryAfterSeconds = Math.ceil((OTP_RESEND_COOLDOWN_MS - elapsedMs) / 1000);
+        res.set('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          error: `Please wait ${retryAfterSeconds}s before requesting another OTP.`,
+          retry_after_seconds: retryAfterSeconds
+        });
       }
     }
 
     let targetEmail = (account.email || '').toString().trim().toLowerCase();
-    if (!targetEmail || !targetEmail.includes('@')) {
-      // Check if the user has an email in the other collection for the same mobile number
-      if (account.mobile_number) {
-        const altAccount = foundRole === 'partner'
-          ? await Profile.findOne({ mobile_number: account.mobile_number })
-          : await DeliveryPerson.findOne({ mobile_number: account.mobile_number });
-
-        if (altAccount && altAccount.email && altAccount.email.includes('@')) {
-          targetEmail = altAccount.email.toString().trim().toLowerCase();
-          account.email = targetEmail;
-          await account.save();
-        }
+    if ((!targetEmail || !targetEmail.includes('@')) && account.mobile_number) {
+      const altModel = foundRole === 'partner' ? Profile : DeliveryPerson;
+      const altAccount = await altModel.findOne({ mobile_number: account.mobile_number });
+      if (altAccount?.email && altAccount.email.includes('@')) {
+        targetEmail = altAccount.email.toString().trim().toLowerCase();
+        account.email = targetEmail;
       }
     }
 
@@ -516,7 +555,6 @@ router.post('/forgot-password/send-otp', async (req, res) => {
       if (email && email.toString().trim().includes('@')) {
         targetEmail = email.toString().trim().toLowerCase();
         account.email = targetEmail;
-        await account.save();
       } else {
         return res.status(400).json({
           error: 'No email address is linked to this mobile number in database. Please enter your email ID to link and receive OTP.',
@@ -526,9 +564,11 @@ router.post('/forgot-password/send-otp', async (req, res) => {
       }
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateOTP();
     account.reset_otp = otp;
-    account.reset_otp_expires_at = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes expiry
+    account.reset_otp_expires_at = new Date(Date.now() + OTP_EXPIRY_MS);
+    account.reset_otp_sent_at = new Date();
+    account.reset_otp_attempts = 0;
     await account.save();
 
     // Dispatch email in background so the mobile app gets an instant response (< 500ms)
@@ -536,11 +576,11 @@ router.post('/forgot-password/send-otp', async (req, res) => {
       console.error(`⚠️ [EMAIL OTP DISPATCH ERROR] to ${targetEmail}:`, err.message);
     });
 
+    const masked = maskEmail(targetEmail);
     res.json({
       success: true,
-      message: `Password reset OTP has been sent to your registered email (${maskEmail(targetEmail)})`,
-      email: targetEmail,
-      masked_email: maskEmail(targetEmail),
+      message: `Password reset OTP has been sent to your registered email (${masked})`,
+      masked_email: masked,
       mobile_number: account.mobile_number,
       role: foundRole,
       name: account.name || ''
@@ -552,45 +592,26 @@ router.post('/forgot-password/send-otp', async (req, res) => {
 });
 
 // ✅ POST /api/profile/forgot-password/verify-otp — Verify entered email OTP
-router.post('/forgot-password/verify-otp', async (req, res) => {
+router.post('/forgot-password/verify-otp', verifyOtpRateLimiter, async (req, res) => {
   try {
-    const { mobile_number, email, otp, role } = req.body;
+    const { mobile_number, email, identifier, otp, role } = req.body;
     if (!otp) {
       return res.status(400).json({ error: 'OTP is required' });
     }
-    const cleanOtp = otp.toString().trim();
 
-    let account = null;
-    if (mobile_number) {
-      const cleanMobile = mobile_number.toString().trim().replace(/[^0-9]/g, '').slice(-10);
-      if (role === 'partner') {
-        account = await DeliveryPerson.findOne({ mobile_number: cleanMobile });
-      } else if (role === 'customer') {
-        account = await Profile.findOne({ mobile_number: cleanMobile });
-      } else {
-        account = await Profile.findOne({ mobile_number: cleanMobile }) || await DeliveryPerson.findOne({ mobile_number: cleanMobile });
-      }
-    } else if (email) {
-      const cleanEmail = email.toString().trim().toLowerCase();
-      if (role === 'partner') {
-        account = await DeliveryPerson.findOne({ email: cleanEmail });
-      } else if (role === 'customer') {
-        account = await Profile.findOne({ email: cleanEmail });
-      } else {
-        account = await Profile.findOne({ email: cleanEmail }) || await DeliveryPerson.findOne({ email: cleanEmail });
-      }
+    const query = extractLookupQuery({ mobile_number, email, identifier });
+    if (!query) {
+      return res.status(400).json({ error: 'Mobile number or email is required' });
     }
 
+    const { account } = await findAccountByQuery(query, role);
     if (!account) {
       return res.status(404).json({ error: 'Account not found' });
     }
 
-    if (!account.reset_otp || account.reset_otp !== cleanOtp) {
-      return res.status(400).json({ error: 'Invalid OTP entered. Please check and try again.' });
-    }
-
-    if (account.reset_otp_expires_at && new Date() > new Date(account.reset_otp_expires_at)) {
-      return res.status(400).json({ error: 'OTP has expired. Please request a new OTP.' });
+    const check = await validateResetOtp(account, otp.toString().trim());
+    if (!check.valid) {
+      return res.status(check.status).json({ error: check.error });
     }
 
     res.json({
@@ -604,79 +625,48 @@ router.post('/forgot-password/verify-otp', async (req, res) => {
 });
 
 // ✅ POST /api/profile/forgot-password/reset-password — Set new password with OTP
-router.post('/forgot-password/reset-password', async (req, res) => {
+router.post('/forgot-password/reset-password', verifyOtpRateLimiter, async (req, res) => {
   try {
-    const { mobile_number, email, otp, new_password, role } = req.body;
+    const { mobile_number, email, identifier, otp, new_password, role } = req.body;
     if (!otp || !new_password) {
       return res.status(400).json({ error: 'OTP and new password are required' });
     }
-    const cleanOtp = otp.toString().trim();
-    const cleanPass = new_password.toString().trim();
 
+    const cleanPass = new_password.toString().trim();
     if (cleanPass.length < 4) {
       return res.status(400).json({ error: 'Password must be at least 4 characters long' });
     }
 
-    let account = null;
-    let foundRole = role || 'customer';
-
-    if (mobile_number) {
-      const cleanMobile = mobile_number.toString().trim().replace(/[^0-9]/g, '').slice(-10);
-      if (role === 'partner') {
-        account = await DeliveryPerson.findOne({ mobile_number: cleanMobile });
-        foundRole = 'partner';
-      } else if (role === 'customer') {
-        account = await Profile.findOne({ mobile_number: cleanMobile });
-        foundRole = 'customer';
-      } else {
-        account = await Profile.findOne({ mobile_number: cleanMobile });
-        if (!account) {
-          account = await DeliveryPerson.findOne({ mobile_number: cleanMobile });
-          if (account) foundRole = 'partner';
-        }
-      }
-    } else if (email) {
-      const cleanEmail = email.toString().trim().toLowerCase();
-      if (role === 'partner') {
-        account = await DeliveryPerson.findOne({ email: cleanEmail });
-        foundRole = 'partner';
-      } else if (role === 'customer') {
-        account = await Profile.findOne({ email: cleanEmail });
-        foundRole = 'customer';
-      } else {
-        account = await Profile.findOne({ email: cleanEmail });
-        if (!account) {
-          account = await DeliveryPerson.findOne({ email: cleanEmail });
-          if (account) foundRole = 'partner';
-        }
-      }
+    const query = extractLookupQuery({ mobile_number, email, identifier });
+    if (!query) {
+      return res.status(400).json({ error: 'Mobile number or email is required' });
     }
 
+    const { account, foundRole } = await findAccountByQuery(query, role);
     if (!account) {
       return res.status(404).json({ error: 'Account not found' });
     }
 
-    if (!account.reset_otp || account.reset_otp !== cleanOtp) {
-      return res.status(400).json({ error: 'Invalid or expired OTP. Cannot reset password.' });
-    }
-
-    if (account.reset_otp_expires_at && new Date() > new Date(account.reset_otp_expires_at)) {
-      return res.status(400).json({ error: 'OTP has expired. Please request a new OTP.' });
+    const check = await validateResetOtp(account, otp.toString().trim());
+    if (!check.valid) {
+      return res.status(check.status).json({ error: check.error });
     }
 
     account.password = cleanPass;
     account.reset_otp = null;
     account.reset_otp_expires_at = null;
+    account.reset_otp_sent_at = null;
+    account.reset_otp_attempts = 0;
     await account.save();
 
-    console.log(`✅ [PASSWORD RESET SUCCESS] Mobile: ${account.mobile_number}, Email: ${account.email}, Role: ${foundRole}`);
+    console.log(`✅ [PASSWORD RESET SUCCESS] Mobile: ${account.mobile_number}, Email: ${maskEmail(account.email)}, Role: ${foundRole}`);
 
     res.json({
       success: true,
       message: 'Password has been reset successfully! You can now log in with your new password.',
       role: foundRole,
       mobile_number: account.mobile_number,
-      email: account.email
+      masked_email: maskEmail(account.email)
     });
   } catch (err) {
     console.error('Forgot password reset error:', err);

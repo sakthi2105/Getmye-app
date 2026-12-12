@@ -1,0 +1,180 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
+import '../api_config.dart';
+import '../widgets/force_update_screen.dart';
+
+class AppVersionInfo {
+  final String versionName;
+  final int versionCode;
+
+  const AppVersionInfo({
+    required this.versionName,
+    required this.versionCode,
+  });
+}
+
+class AppUpdateResult {
+  final bool updateRequired;
+  final String currentVersion;
+  final int currentBuild;
+  final String latestVersion;
+  final int latestBuild;
+  final String playStoreUrl;
+  final String title;
+  final String message;
+
+  const AppUpdateResult({
+    required this.updateRequired,
+    required this.currentVersion,
+    required this.currentBuild,
+    required this.latestVersion,
+    required this.latestBuild,
+    required this.playStoreUrl,
+    required this.title,
+    required this.message,
+  });
+}
+
+class AppUpdateService {
+  AppUpdateService._();
+  static final AppUpdateService instance = AppUpdateService._();
+
+  static const MethodChannel _channel = MethodChannel('com.getmye.alarm');
+  static const String defaultPlayStoreUrl =
+      'https://play.google.com/store/apps/details?id=com.getmye.app';
+  static const String _marketUrl = 'market://details?id=com.getmye.app';
+  static const String fallbackVersionName = '1.0.3';
+  static const int fallbackVersionCode = 5;
+
+  bool isForceUpdateUiActive = false;
+  DateTime? _lastResumeCheckAt;
+
+  Future<AppVersionInfo> getInstalledVersion() async {
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>('getAppVersion');
+      if (result != null) {
+        final name = (result['versionName'] ?? fallbackVersionName).toString().trim();
+        final rawCode = result['versionCode'];
+        final code = rawCode is int ? rawCode : int.tryParse('$rawCode') ?? fallbackVersionCode;
+        return AppVersionInfo(
+          versionName: name.isNotEmpty ? name : fallbackVersionName,
+          versionCode: code > 0 ? code : fallbackVersionCode,
+        );
+      }
+    } catch (e) {
+      debugPrint('AppUpdateService.getInstalledVersion fallback: $e');
+    }
+    return const AppVersionInfo(
+      versionName: fallbackVersionName,
+      versionCode: fallbackVersionCode,
+    );
+  }
+
+  static int compareSemver(String v1, String v2) {
+    final p1 = v1.split('+').first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final p2 = v2.split('+').first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final len = [p1.length, p2.length, 3].reduce((a, b) => a > b ? a : b);
+    for (int i = 0; i < len; i++) {
+      final a = i < p1.length ? p1[i] : 0;
+      final b = i < p2.length ? p2[i] : 0;
+      if (a > b) return 1;
+      if (a < b) return -1;
+    }
+    return 0;
+  }
+
+  Future<AppUpdateResult?> checkForUpdate() async {
+    final installed = await getInstalledVersion();
+    try {
+      final uri = ApiConfig.appVersionStatus(
+        version: installed.versionName,
+        build: installed.versionCode,
+      );
+      final res = await http.get(uri).timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return null;
+
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final forceUpdate = data['force_update'] == true;
+      final minVersion = (data['min_version'] ?? installed.versionName).toString().trim();
+      final latestVersion = (data['latest_version'] ?? minVersion).toString().trim();
+      final minBuild = (data['min_build_number'] is int)
+          ? data['min_build_number'] as int
+          : int.tryParse('${data['min_build_number'] ?? 0}') ?? 0;
+      final latestBuild = (data['latest_build_number'] is int)
+          ? data['latest_build_number'] as int
+          : int.tryParse('${data['latest_build_number'] ?? minBuild}') ?? minBuild;
+
+      bool needsUpdate = data['update_required'] == true;
+      if (forceUpdate && !needsUpdate) {
+        if (minBuild > 0 && installed.versionCode < minBuild) {
+          needsUpdate = true;
+        } else if (compareSemver(installed.versionName, minVersion) < 0) {
+          needsUpdate = true;
+        }
+      }
+
+      final storeUrl = (data['play_store_url'] ?? '').toString().trim();
+      return AppUpdateResult(
+        updateRequired: forceUpdate && needsUpdate,
+        currentVersion: installed.versionName,
+        currentBuild: installed.versionCode,
+        latestVersion: latestVersion,
+        latestBuild: latestBuild,
+        playStoreUrl: storeUrl.isNotEmpty ? storeUrl : defaultPlayStoreUrl,
+        title: (data['title'] ?? 'Update Required').toString(),
+        message: (data['message'] ??
+                'A newer version of Getmye is available on Google Play. Please update to continue.')
+            .toString(),
+      );
+    } catch (e) {
+      debugPrint('AppUpdateService.checkForUpdate error: $e');
+      return null;
+    }
+  }
+
+  Future<void> openPlayStore([String? customUrl]) async {
+    final fallbackHttps = Uri.parse(
+      (customUrl != null && customUrl.trim().isNotEmpty)
+          ? customUrl.trim()
+          : defaultPlayStoreUrl,
+    );
+    final marketUri = Uri.parse(_marketUrl);
+
+    try {
+      if (await canLaunchUrl(marketUri)) {
+        final launched = await launchUrl(marketUri, mode: LaunchMode.externalApplication);
+        if (launched) return;
+      }
+    } catch (_) {}
+
+    await launchUrl(fallbackHttps, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> checkOnResume(GlobalKey<NavigatorState> navigatorKey) async {
+    if (isForceUpdateUiActive) return;
+    final now = DateTime.now();
+    if (_lastResumeCheckAt != null &&
+        now.difference(_lastResumeCheckAt!).inSeconds < 15) {
+      return;
+    }
+    _lastResumeCheckAt = now;
+
+    final result = await checkForUpdate();
+    if (result == null || !result.updateRequired) return;
+    if (isForceUpdateUiActive) return;
+
+    final nav = navigatorKey.currentState;
+    if (nav == null) return;
+
+    isForceUpdateUiActive = true;
+    nav.pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => ForceUpdateScreen(updateResult: result),
+      ),
+      (route) => false,
+    );
+  }
+}

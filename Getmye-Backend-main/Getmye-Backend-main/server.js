@@ -25,6 +25,7 @@ const bannerRoutes = require('./routes/banner');
 const quickCravingRoutes = require('./routes/quickCraving');
 const preferredHotelRoutes = require('./routes/preferredHotel');
 const appScheduleRoutes = require('./routes/appSchedule');
+const appVersionRoutes = require('./routes/appVersion');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -58,6 +59,7 @@ app.use('/api/quick-cravings', quickCravingRoutes);
 app.use('/api/banner/cravings', quickCravingRoutes);
 app.use('/api/preferred-hotels', preferredHotelRoutes);
 app.use('/api/app-schedule', appScheduleRoutes);
+app.use('/api/app-version', appVersionRoutes);
 
 // Serve Privacy Policy & Help (for Play Store & Web View)
 app.use(express.static(require('path').join(__dirname, 'public')));

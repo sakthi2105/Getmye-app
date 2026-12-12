@@ -24,7 +24,7 @@ router.put('/update', upload.single('profile_picture'), async (req, res) => {
 
     const updateFields = {};
     if (name !== undefined) updateFields.name = name;
-    if (email !== undefined) updateFields.email = email;
+    if (email !== undefined) updateFields.email = email.toString().trim().toLowerCase();
 
     if (profilePictureInput) {
       const uploaded = await uploadImageToS3(profilePictureInput, {

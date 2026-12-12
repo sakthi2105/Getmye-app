@@ -719,6 +719,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🕒 App Operational Schedule States (Online/Offline Window)
   bool _isStoreOnline =
       true; // Default true so it doesn't flash closed while checking
+  String _scheduleStartDate = "";
+  String _serverCurrentDateIst = "";
   String _scheduleStartTime = "12:30";
   String _scheduleEndTime = "12:45";
   int _secondsUntilOpen = 0;
@@ -1878,6 +1880,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
           setState(() {
             _isStoreOnline = newOnline;
+            _scheduleStartDate = (data['start_date'] ?? '').toString().trim();
+            _serverCurrentDateIst = (data['current_date_ist'] ?? '').toString().trim();
             _scheduleStartTime = data['start_time'] ?? "12:30";
             _scheduleEndTime = data['end_time'] ?? "12:45";
             _secondsUntilOpen = data['seconds_until_open'] ?? 0;
@@ -2014,15 +2018,89 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  String _formatSeconds(int totalSec) {
-    if (totalSec <= 0) return "00:00";
-    final h = totalSec ~/ 3600;
-    final m = (totalSec % 3600) ~/ 60;
-    final s = totalSec % 60;
-    if (h > 0) {
-      return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  bool get _isBeforeStartDate {
+    if (_scheduleStartDate.isEmpty) return false;
+    if (_serverCurrentDateIst.isNotEmpty) {
+      return _serverCurrentDateIst.compareTo(_scheduleStartDate) < 0;
     }
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    final startDt = DateTime.tryParse(_scheduleStartDate);
+    if (startDt == null) return false;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(startDt.year, startDt.month, startDt.day);
+    return today.isBefore(target);
+  }
+
+  String _formatScheduleDate(String isoDate) {
+    if (isoDate.trim().isEmpty) return '';
+    final dt = DateTime.tryParse(isoDate.trim());
+    if (dt == null) return isoDate;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  String _formatScheduleDateShort(String isoDate) {
+    if (isoDate.trim().isEmpty) return '';
+    final dt = DateTime.tryParse(isoDate.trim());
+    if (dt == null) return isoDate;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    return '${dt.day} ${months[dt.month - 1]}';
+  }
+
+  Widget _buildCountdownTile(String value, String label) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF1A355B), Color(0xFF0E2039)],
+          ),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.14),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF0C1B30).withValues(alpha: 0.22),
+              blurRadius: 8,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              value,
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                color: Colors.white,
+                height: 1.1,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF94A3B8),
+                letterSpacing: 0.7,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _requestLiveLocation({
@@ -4635,30 +4713,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onTap: _showStoreClosedPopup,
             child: Container(
               margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
-                color: const Color(0xFFFEF2F2),
+                color: _isBeforeStartDate
+                    ? const Color(0xFFF0F6FF)
+                    : const Color(0xFFFFFBEB),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFFECACA)),
+                border: Border.all(
+                  color: _isBeforeStartDate
+                      ? const Color(0xFFBFDBFE)
+                      : const Color(0xFFFDE68A),
+                ),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const CircleAvatar(
+                  CircleAvatar(
                     radius: 3.5,
-                    backgroundColor: Color(0xFFDC2626),
+                    backgroundColor: _isBeforeStartDate
+                        ? const Color(0xFFF96E14)
+                        : const Color(0xFFEA580C),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 7),
                   Flexible(
                     child: Text(
-                      "Service Closed • Opens at ${_format24to12(_scheduleStartTime)} (Tap for details)",
+                      _isBeforeStartDate
+                          ? "Launching ${_formatScheduleDateShort(_scheduleStartDate)} at ${_format24to12(_scheduleStartTime)} • Tap to view countdown"
+                          : "Orders Open at ${_format24to12(_scheduleStartTime)} • Tap for countdown",
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 11,
+                      style: TextStyle(
+                        fontSize: 12.2,
                         fontWeight: FontWeight.w800,
-                        color: Color(0xFF991B1B),
+                        color: _isBeforeStartDate
+                            ? AppColors.primary
+                            : const Color(0xFF9A3412),
                       ),
                     ),
                   ),
@@ -4793,8 +4883,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                 ),
                 const SizedBox(width: 8),
-                const Icon(
-                  Icons.arrow_forward_rounded,
+                Icon(
+                  _isStoreOnline
+                      ? Icons.arrow_forward_rounded
+                      : Icons.lock_rounded,
                   size: 19,
                   color: Colors.white,
                 ),
@@ -4820,6 +4912,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _closedPopupSetState = setPopupState;
             final startFormatted = _format24to12(_scheduleStartTime);
             final endFormatted = _format24to12(_scheduleEndTime);
+            final daysLeft = _secondsUntilOpen ~/ 86400;
+            final hoursLeft = (_secondsUntilOpen % 86400) ~/ 3600;
+            final minsLeft = (_secondsUntilOpen % 3600) ~/ 60;
+            final secsLeft = _secondsUntilOpen % 60;
 
             return Dialog(
               backgroundColor: Colors.transparent,
@@ -4828,274 +4924,353 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 vertical: 24,
               ),
               child: Container(
-                constraints: const BoxConstraints(maxWidth: 400),
+                constraints: const BoxConstraints(maxWidth: 390),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
+                  borderRadius: BorderRadius.circular(26),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.16),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
+                      color: const Color(0xFF0C1B30).withValues(alpha: 0.28),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
                     ),
                   ],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(24),
+                  borderRadius: BorderRadius.circular(26),
                   child: SingleChildScrollView(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Top Row: (X) Close Button
-                          Align(
-                            alignment: Alignment.topRight,
-                            child: InkWell(
-                              onTap: () => Navigator.of(dialogCtx).pop(),
-                              borderRadius: BorderRadius.circular(20),
-                              child: Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFFF1F5F9),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: Color(0xFF64748B),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-
-                          // Big Clock / Store Closed Icon
-                          Container(
-                            width: 80,
-                            height: 80,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFFFBEB),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: const Color(0xFFFDE68A),
-                                width: 2.5,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: const Color(
-                                    0xFFEA580C,
-                                  ).withValues(alpha: 0.12),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 4),
-                                ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // 1. Sleek Navy Hero Header with GetMye Logo
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                Color(0xFF0C1B30),
+                                Color(0xFF142B4A),
+                                Color(0xFF1B3A63),
                               ],
                             ),
-                            child: const Icon(
-                              Icons.access_time_filled_rounded,
-                              size: 46,
-                              color: Color(0xFFEA580C),
-                            ),
                           ),
-                          const SizedBox(height: 14),
-
-                          // Closed Badge
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFEE2E2),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: const Color(0xFFFCA5A5),
-                              ),
-                            ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                CircleAvatar(
-                                  radius: 3.5,
-                                  backgroundColor: Color(0xFFDC2626),
-                                ),
-                                SizedBox(width: 6),
-                                Text(
-                                  "SERVICE CURRENTLY CLOSED",
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w900,
-                                    color: Color(0xFFB91C1C),
-                                    letterSpacing: 0.4,
+                          child: Column(
+                            children: [
+                              Align(
+                                alignment: Alignment.topRight,
+                                child: InkWell(
+                                  onTap: () => Navigator.of(dialogCtx).pop(),
+                                  borderRadius: BorderRadius.circular(20),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.14),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-
-                          // Title
-                          Text(
-                            _offlineTitle,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                              color: AppColors.textPrimary,
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-
-                          // Description / Offline Message
-                          Text(
-                            _offlineMessage,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey.shade600,
-                              height: 1.4,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          // Operating Hours Slot Card
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF8FAFC),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: const Color(0xFFE2E8F0),
                               ),
-                            ),
-                            child: Column(
-                              children: [
+
+                              // GetMye Logo Emblem Card (Prominent Size)
+                              Container(
+                                width: 92,
+                                height: 92,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(22),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.6),
+                                    width: 1.5,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.28),
+                                      blurRadius: 20,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Image.asset(
+                                    'assets/G_LOGO.PNG',
+                                    fit: BoxFit.contain,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              // Prominent Status Pill
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: const Color(0xFFF96E14).withValues(alpha: 0.65),
+                                    width: 1.2,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const CircleAvatar(
+                                      radius: 4.5,
+                                      backgroundColor: Color(0xFFF96E14),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      _isBeforeStartDate
+                                          ? "LAUNCHING SOON"
+                                          : "NEXT ORDERING SLOT",
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w900,
+                                        color: Colors.white,
+                                        letterSpacing: 1.1,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+
+                              // Title Only
+                              Text(
+                                _offlineTitle,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.white,
+                                  letterSpacing: -0.3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        // 2. Clean White Body
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Opening Date & Slot Card
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 14,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF4F8FF),
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
+                                    color: const Color(0xFFD6E4F5),
+                                  ),
+                                ),
+                                child: Column(
+                                  children: [
+                                    Text(
+                                      _isBeforeStartDate
+                                          ? "OPENING DATE & SLOT"
+                                          : "TODAY'S ORDERING WINDOW",
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: Color(0xFF64748B),
+                                        letterSpacing: 0.8,
+                                      ),
+                                    ),
+                                    if (_isBeforeStartDate) ...[
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          const Icon(
+                                            Icons.calendar_today_rounded,
+                                            color: AppColors.primary,
+                                            size: 18,
+                                          ),
+                                          const SizedBox(width: 7),
+                                          Text(
+                                            _formatScheduleDate(
+                                              _scheduleStartDate,
+                                            ),
+                                            style: const TextStyle(
+                                              fontSize: 21,
+                                              fontWeight: FontWeight.w900,
+                                              color: AppColors.primary,
+                                              letterSpacing: 0.2,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                    const SizedBox(height: 10),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(24),
+                                        border: Border.all(
+                                          color: const Color(0xFFE2E8F0),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(
+                                            Icons.access_time_rounded,
+                                            color: Color(0xFFF96E14),
+                                            size: 16,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            "$startFormatted – $endFormatted",
+                                            style: const TextStyle(
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w900,
+                                              color: Color(0xFF0F172A),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              // 3. Countdown Bento Tiles
+                              if (_secondsUntilOpen > 0) ...[
                                 const Text(
-                                  "TODAY'S ORDERING WINDOW",
+                                  "COUNTDOWN TO OPEN",
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w800,
                                     color: Color(0xFF64748B),
-                                    letterSpacing: 0.8,
+                                    letterSpacing: 0.9,
                                   ),
                                 ),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: 10),
                                 Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    const Icon(
-                                      Icons.alarm_on_rounded,
-                                      color: Color(0xFFEA580C),
-                                      size: 18,
+                                    _buildCountdownTile(
+                                      daysLeft.toString().padLeft(2, '0'),
+                                      'DAYS',
                                     ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      "$startFormatted – $endFormatted",
-                                      style: const TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w900,
-                                        color: Color(0xFF0F172A),
-                                      ),
+                                    const SizedBox(width: 8),
+                                    _buildCountdownTile(
+                                      hoursLeft.toString().padLeft(2, '0'),
+                                      'HOURS',
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _buildCountdownTile(
+                                      minsLeft.toString().padLeft(2, '0'),
+                                      'MINS',
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _buildCountdownTile(
+                                      secsLeft.toString().padLeft(2, '0'),
+                                      'SECS',
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 10),
-                                const Divider(
-                                  height: 1,
-                                  color: Color(0xFFE2E8F0),
+                              ] else
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF2F2),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: const Color(0xFFFECACA),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    "Currently Offline — Please Check Back Soon",
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFFB91C1C),
+                                    ),
+                                  ),
                                 ),
-                                const SizedBox(height: 10),
+                              const SizedBox(height: 18),
 
-                                // Countdown Timer
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    const Text(
-                                      "Orders Open in: ",
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF475569),
-                                      ),
-                                    ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFFEF3C7),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: const Color(0xFFFDE68A),
+                              // 4. Primary Refresh CTA Button
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton.icon(
+                                  onPressed: () async {
+                                    await _checkAppScheduleStatus();
+                                    await _loadActiveOfferBanner();
+                                    if (_isStoreOnline && dialogCtx.mounted) {
+                                      Navigator.of(dialogCtx).pop();
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            '🎉 Store is now OPEN for orders!',
+                                          ),
+                                          backgroundColor: Color(0xFF16A34A),
                                         ),
-                                      ),
-                                      child: Text(
-                                        _formatSeconds(_secondsUntilOpen),
-                                        style: const TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w900,
-                                          color: Color(0xFF9A3412),
-                                          fontFamily: 'monospace',
-                                        ),
-                                      ),
+                                      );
+                                    } else {
+                                      setPopupState(() {});
+                                    }
+                                  },
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'Check Status Again',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13.5,
                                     ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-
-                          // Refresh Status Button
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton.icon(
-                              onPressed: () async {
-                                await _checkAppScheduleStatus();
-                                await _loadActiveOfferBanner();
-                                if (_isStoreOnline && dialogCtx.mounted) {
-                                  Navigator.of(dialogCtx).pop();
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        '🎉 Store is now OPEN for orders!',
-                                      ),
-                                      backgroundColor: Color(0xFF16A34A),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor: Colors.white,
+                                    elevation: 0,
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 13,
                                     ),
-                                  );
-                                } else {
-                                  setPopupState(() {});
-                                }
-                              },
-                              icon: const Icon(Icons.refresh_rounded, size: 15),
-                              label: const Text(
-                                'Check Status Again',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
                                 ),
                               ),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFF142B4A),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 11,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                side: const BorderSide(
-                                  color: Color(0xFFCBD5E1),
-                                  width: 1.2,
-                                ),
-                              ),
-                            ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

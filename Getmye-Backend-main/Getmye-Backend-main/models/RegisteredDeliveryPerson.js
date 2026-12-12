@@ -22,7 +22,10 @@ const RegisteredDeliveryPersonSchema = new mongoose.Schema({
   },
   email: {
     type: String,
-    default: ''
+    default: '',
+    lowercase: true,
+    trim: true,
+    index: true
   },
   address: {
     type: String,
@@ -119,6 +122,14 @@ const RegisteredDeliveryPersonSchema = new mongoose.Schema({
   reset_otp_expires_at: {
     type: Date,
     default: null
+  },
+  reset_otp_sent_at: {
+    type: Date,
+    default: null
+  },
+  reset_otp_attempts: {
+    type: Number,
+    default: 0
   }
 }, {
   collection: 'registered delivery person',

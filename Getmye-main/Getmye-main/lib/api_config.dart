@@ -155,4 +155,14 @@ class ApiConfig {
 
   // App Operational Schedule Endpoint (Store Online / Offline Window)
   static Uri get scheduleStatus => Uri.parse('$baseUrl/api/app-schedule/status');
+
+  // App Version & Forced Update Check Endpoint
+  static Uri appVersionStatus({String? version, int? build}) {
+    final query = <String, String>{};
+    if (version != null && version.isNotEmpty) query['version'] = version;
+    if (build != null && build > 0) query['build'] = build.toString();
+    return Uri.parse('$baseUrl/api/app-version/status').replace(
+      queryParameters: query.isNotEmpty ? query : null,
+    );
+  }
 }

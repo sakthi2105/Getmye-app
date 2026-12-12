@@ -3,30 +3,62 @@ const router = express.Router();
 const AppSchedule = require('../models/AppSchedule');
 
 // Helper to get current Indian Standard Time (IST) components
-function getISTTime() {
-  const now = new Date();
+function getISTTime(now = new Date()) {
   const options = {
     timeZone: 'Asia/Kolkata',
     hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit'
   };
-  const parts = new Intl.DateTimeFormat([], options).formatToParts(now);
+  const parts = new Intl.DateTimeFormat('en-CA', options).formatToParts(now);
+  let year = '1970', month = '01', day = '01';
   let h = 0, m = 0, s = 0;
   for (const p of parts) {
+    if (p.type === 'year') year = p.value;
+    if (p.type === 'month') month = p.value;
+    if (p.type === 'day') day = p.value;
     if (p.type === 'hour') h = parseInt(p.value, 10);
     if (p.type === 'minute') m = parseInt(p.value, 10);
     if (p.type === 'second') s = parseInt(p.value, 10);
   }
   if (h === 24) h = 0;
   return {
+    year,
+    month,
+    day,
+    dateString: `${year}-${month}-${day}`,
     hours: h,
     minutes: m,
     seconds: s,
     totalSeconds: h * 3600 + m * 60 + s,
     timeString: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
   };
+}
+
+function normalizeDateStr(val) {
+  if (!val || typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
+}
+
+function addDaysToDateStr(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(n => parseInt(n, 10));
+  const utc = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = utc.getUTCFullYear();
+  const mm = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(utc.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function istDateTimeToEpochMs(dateStr, timeStr) {
+  const parts = (timeStr || '00:00').trim().split(':');
+  const hh = String(parseInt(parts[0], 10) || 0).padStart(2, '0');
+  const mm = String(parseInt(parts[1], 10) || 0).padStart(2, '0');
+  return Date.parse(`${dateStr}T${hh}:${mm}:00+05:30`);
 }
 
 function parseTimeToSeconds(timeStr) {
@@ -37,12 +69,117 @@ function parseTimeToSeconds(timeStr) {
   return h * 3600 + m * 60;
 }
 
+function evaluateSchedule(schedule, now = new Date()) {
+  const ist = getISTTime(now);
+  const currDate = ist.dateString;
+  const currSec = ist.totalSeconds;
+  const nowMs = now.getTime();
+
+  const startDate = normalizeDateStr(schedule.start_date);
+  const endDate = normalizeDateStr(schedule.end_date);
+  const startTime = (schedule.start_time || '12:30').trim();
+  const endTime = (schedule.end_time || '12:45').trim();
+  const startSec = parseTimeToSeconds(startTime);
+  const endSec = parseTimeToSeconds(endTime);
+
+  const isAfterStart = !startDate || currDate >= startDate;
+  const isBeforeEnd = !endDate || currDate <= endDate;
+  const isWithinDateRange = isAfterStart && isBeforeEnd;
+  let scheduleExpired = Boolean(endDate && currDate > endDate);
+
+  let isWithinWindow = false;
+  let secondsUntilClose = 0;
+  let secondsUntilOpen = 0;
+
+  if (startSec <= endSec) {
+    if (isWithinDateRange && currSec >= startSec && currSec < endSec) {
+      isWithinWindow = true;
+      secondsUntilClose = endSec - currSec;
+    } else {
+      let nextOpenDate;
+      if (startDate && currDate < startDate) {
+        nextOpenDate = startDate;
+      } else if (isWithinDateRange && currSec < startSec) {
+        nextOpenDate = currDate;
+      } else {
+        nextOpenDate = addDaysToDateStr(currDate, 1);
+      }
+
+      if (!endDate || nextOpenDate <= endDate) {
+        secondsUntilOpen = Math.max(
+          0,
+          Math.floor((istDateTimeToEpochMs(nextOpenDate, startTime) - nowMs) / 1000)
+        );
+      } else {
+        secondsUntilOpen = 0;
+        scheduleExpired = true;
+      }
+    }
+  } else {
+    // Overnight window e.g. 23:00 to 02:00
+    const prevDate = addDaysToDateStr(currDate, -1);
+    const prevInRange = (!startDate || prevDate >= startDate) && (!endDate || prevDate <= endDate);
+
+    if ((isWithinDateRange && currSec >= startSec) || (prevInRange && currSec < endSec)) {
+      isWithinWindow = true;
+      const closeDate = currSec >= startSec ? addDaysToDateStr(currDate, 1) : currDate;
+      secondsUntilClose = Math.max(
+        0,
+        Math.floor((istDateTimeToEpochMs(closeDate, endTime) - nowMs) / 1000)
+      );
+    } else {
+      let nextOpenDate;
+      if (startDate && currDate < startDate) {
+        nextOpenDate = startDate;
+      } else if (isWithinDateRange && currSec < startSec) {
+        nextOpenDate = currDate;
+      } else {
+        nextOpenDate = addDaysToDateStr(currDate, 1);
+      }
+
+      if (!endDate || nextOpenDate <= endDate) {
+        secondsUntilOpen = Math.max(
+          0,
+          Math.floor((istDateTimeToEpochMs(nextOpenDate, startTime) - nowMs) / 1000)
+        );
+      } else {
+        secondsUntilOpen = 0;
+        scheduleExpired = true;
+      }
+    }
+  }
+
+  let isOnline = isWithinWindow;
+  if (schedule.manual_override === 'always_online') {
+    isOnline = true;
+  } else if (schedule.manual_override === 'always_offline') {
+    isOnline = false;
+  } else if (!schedule.is_schedule_enabled) {
+    isOnline = true; // If schedule feature disabled, default open
+  }
+
+  return {
+    ist,
+    startDate,
+    endDate,
+    startTime,
+    endTime,
+    isWithinDateRange,
+    scheduleExpired,
+    isOnline,
+    secondsUntilClose,
+    secondsUntilOpen
+  };
+}
+
 async function getOrCreateSchedule() {
   let schedule = await AppSchedule.findOne({ schedule_id: 'DEFAULT_SCHEDULE' });
   if (!schedule) {
     schedule = new AppSchedule({
       schedule_id: 'DEFAULT_SCHEDULE',
       is_schedule_enabled: true,
+      start_date: '',
+      end_date: '',
       start_time: '12:30',
       end_time: '12:45',
       manual_override: 'auto',
@@ -58,56 +195,23 @@ async function getOrCreateSchedule() {
 router.get('/status', async (req, res) => {
   try {
     const schedule = await getOrCreateSchedule();
-    const ist = getISTTime();
-
-    const startSec = parseTimeToSeconds(schedule.start_time);
-    const endSec = parseTimeToSeconds(schedule.end_time);
-    const currSec = ist.totalSeconds;
-
-    let isWithinWindow = false;
-    let secondsUntilClose = 0;
-    let secondsUntilOpen = 0;
-
-    if (startSec <= endSec) {
-      isWithinWindow = currSec >= startSec && currSec < endSec;
-      if (isWithinWindow) {
-        secondsUntilClose = endSec - currSec;
-      } else {
-        if (currSec < startSec) {
-          secondsUntilOpen = startSec - currSec;
-        } else {
-          secondsUntilOpen = (86400 - currSec) + startSec;
-        }
-      }
-    } else {
-      // Overnight window e.g. 23:00 to 02:00
-      isWithinWindow = currSec >= startSec || currSec < endSec;
-      if (isWithinWindow) {
-        secondsUntilClose = currSec >= startSec ? (86400 - currSec) + endSec : endSec - currSec;
-      } else {
-        secondsUntilOpen = startSec - currSec;
-      }
-    }
-
-    let isOnline = isWithinWindow;
-    if (schedule.manual_override === 'always_online') {
-      isOnline = true;
-    } else if (schedule.manual_override === 'always_offline') {
-      isOnline = false;
-    } else if (!schedule.is_schedule_enabled) {
-      isOnline = true; // If schedule feature disabled, default open
-    }
+    const evaluated = evaluateSchedule(schedule);
 
     res.json({
       success: true,
-      is_online: isOnline,
-      current_time_ist: ist.timeString,
-      start_time: schedule.start_time,
-      end_time: schedule.end_time,
+      is_online: evaluated.isOnline,
+      current_time_ist: evaluated.ist.timeString,
+      current_date_ist: evaluated.ist.dateString,
+      start_date: evaluated.startDate,
+      end_date: evaluated.endDate,
+      start_time: evaluated.startTime,
+      end_time: evaluated.endTime,
+      is_within_date_range: evaluated.isWithinDateRange,
+      schedule_expired: evaluated.scheduleExpired,
       is_schedule_enabled: schedule.is_schedule_enabled,
       manual_override: schedule.manual_override,
-      seconds_until_close: secondsUntilClose,
-      seconds_until_open: secondsUntilOpen,
+      seconds_until_close: evaluated.secondsUntilClose,
+      seconds_until_open: evaluated.secondsUntilOpen,
       offline_title: schedule.offline_title,
       offline_message: schedule.offline_message,
       updated_at: schedule.updated_at
@@ -138,6 +242,8 @@ router.get('/config', async (req, res) => {
 router.post('/update', async (req, res) => {
   try {
     const {
+      start_date,
+      end_date,
       start_time,
       end_time,
       is_schedule_enabled,
@@ -148,6 +254,15 @@ router.post('/update', async (req, res) => {
 
     const schedule = await getOrCreateSchedule();
 
+    const nextStartDate = start_date !== undefined ? normalizeDateStr(String(start_date)) : normalizeDateStr(schedule.start_date);
+    const nextEndDate = end_date !== undefined ? normalizeDateStr(String(end_date)) : normalizeDateStr(schedule.end_date);
+
+    if (nextStartDate && nextEndDate && nextEndDate < nextStartDate) {
+      return res.status(400).json({ error: 'End date cannot be earlier than start date' });
+    }
+
+    if (start_date !== undefined) schedule.start_date = nextStartDate;
+    if (end_date !== undefined) schedule.end_date = nextEndDate;
     if (start_time !== undefined) schedule.start_time = start_time.trim();
     if (end_time !== undefined) schedule.end_time = end_time.trim();
     if (is_schedule_enabled !== undefined) schedule.is_schedule_enabled = Boolean(is_schedule_enabled);
@@ -168,5 +283,7 @@ router.post('/update', async (req, res) => {
     res.status(500).json({ error: 'Failed to update schedule', details: err.message });
   }
 });
+
+router.evaluateSchedule = evaluateSchedule;
 
 module.exports = router;

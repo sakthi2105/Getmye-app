@@ -59,7 +59,7 @@ router.post('/add', upload.fields([
       mobile_number: cleanMobile,
       password: (password || '123456').toString().trim(),
       name: (name || 'Delivery Partner').trim(),
-      email: email || '',
+      email: (email || '').toString().trim().toLowerCase(),
       address: address || '',
       profile_picture: personUpload.url,
       aadhar_number: aadhar_number || '',

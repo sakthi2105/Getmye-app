@@ -126,6 +126,33 @@ class MainActivity : FlutterActivity() {
                     DeliveryOrderForegroundService.isFlutterSocketConnected = call.argument<Boolean>("connected") ?: false
                     result.success(true)
                 }
+                "getAppVersion" -> {
+                    try {
+                        val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(
+                                packageName,
+                                android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pInfo.longVersionCode.toInt()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pInfo.versionCode
+                        }
+                        result.success(
+                            mapOf(
+                                "versionName" to (pInfo.versionName ?: "1.0.3"),
+                                "versionCode" to vCode
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.success(mapOf("versionName" to "1.0.3", "versionCode" to 5))
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
