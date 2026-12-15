@@ -9,8 +9,8 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://sivaprakash9941_db
 async function connectDB() {
   try {
     await mongoose.connect(MONGODB_URI, {
-      maxPoolSize: 20,
-      minPoolSize: 5,
+      maxPoolSize: 60,
+      minPoolSize: 10,
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 45000
     });

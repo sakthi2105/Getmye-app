@@ -1293,6 +1293,10 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   bool _isShowingCancelledDialog = false;
   List<Map<String, String>> _hotelOptions = List<Map<String, String>>.from(_defaultHotelOptions);
   bool _isLoadingHotels = false;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _statusTickCount = 0;
 
   static const List<Map<String, String>> _defaultHotelOptions = [
     {'name': 'Hotel Saravana Bhavan', 'area': 'Kumbakonam'},
@@ -1371,7 +1375,32 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
       p.setString('active_order_status', 'purchasing_food');
     });
 
-    _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) => _checkOrderCancelled());
+    SocketService.instance.joinOrder(_order.orderId);
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == _order.orderId.trim().toUpperCase()) {
+        _checkOrderCancelled();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == _order.orderId.trim().toUpperCase()) {
+        _checkOrderCancelled();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _checkOrderCancelled();
+      }
+    });
+
+    _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      _statusTickCount++;
+      if (SocketService.instance.isConnected && (_statusTickCount % 6 != 0)) {
+        return;
+      }
+      _checkOrderCancelled();
+    });
     _checkOrderCancelled();
     _loadHotelOptions();
     _syncChecklistToBackend();
@@ -1414,6 +1443,9 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
 
   @override
   void dispose() {
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _statusCheckTimer?.cancel();
     super.dispose();
   }
@@ -2644,7 +2676,11 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   String? _partnerId;
   GoogleMapController? _navMapController;
   StreamSubscription<Position>? _gpsStreamSubscription;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
   Timer? _trackingTimer;
+  int _trackingTickCount = 0;
   bool _isBroadcasting = false;
   bool _isCheckingCancel = false;
   double _liveGrandTotal = 0.0;
@@ -2676,12 +2712,36 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
       }),
     ).catchError((_) => http.Response('', 500));
 
-    // Broadcast live location to backend and check for customer cancellation every 2 seconds
+    SocketService.instance.joinOrder(widget.order.orderId);
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == widget.order.orderId.trim().toUpperCase()) {
+        _checkOrderCancelled();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == widget.order.orderId.trim().toUpperCase()) {
+        _checkOrderCancelled();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _checkOrderCancelled();
+      }
+    });
+
+    // Broadcast live location to backend (every 4s + instant on 15m move); order status/cancel via Socket.IO + fallback
     _broadcastLocation();
     _checkOrderCancelled();
     _trackingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      _broadcastLocation();
-      _checkOrderCancelled();
+      _trackingTickCount++;
+      if (_trackingTickCount % 2 == 0) {
+        _broadcastLocation();
+      }
+      if (!SocketService.instance.isConnected || (_trackingTickCount % 6 == 0)) {
+        _checkOrderCancelled();
+      }
     });
   }
 
@@ -2800,12 +2860,14 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   @override
   void dispose() {
     _gpsStreamSubscription?.cancel();
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _trackingTimer?.cancel();
     super.dispose();
   }
 
   void _broadcastLocation() {
-    _checkOrderCancelled();
     if (_isBroadcasting) return;
     _isBroadcasting = true;
     http.post(
@@ -3523,6 +3585,10 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
   bool _isVerifying = false;
   String _effectiveOtp = "";
   Timer? _refreshTimer;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _refreshTickCount = 0;
   double _liveFoodPrice = 0.0;
   double _liveTipAmount = 0.0;
   double _liveTotalAmount = 0.0;
@@ -3542,11 +3608,38 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
     _liveTotalAmount = widget.totalAmount;
     _loadSavedOtp();
     _initArrivalWaitTimer();
-    _refreshTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) => _loadSavedOtp());
+    SocketService.instance.joinOrder(widget.order.orderId);
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == widget.order.orderId.trim().toUpperCase()) {
+        _loadSavedOtp();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == widget.order.orderId.trim().toUpperCase()) {
+        _loadSavedOtp();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _loadSavedOtp();
+      }
+    });
+    _refreshTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      _refreshTickCount++;
+      if (SocketService.instance.isConnected && (_refreshTickCount % 6 != 0)) {
+        return;
+      }
+      _loadSavedOtp();
+    });
   }
 
   @override
   void dispose() {
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _refreshTimer?.cancel();
     _fifteenMinuteTimer?.cancel();
     _otpController.dispose();

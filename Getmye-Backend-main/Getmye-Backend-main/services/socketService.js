@@ -1,4 +1,5 @@
 const { Server } = require('socket.io');
+const { buildPartnerIdVariants, buildPhoneVariants } = require('../utils/idVariants');
 
 let io = null;
 
@@ -122,17 +123,23 @@ function initSocket(httpServer) {
         const DeliveryPerson = require('../models/DeliveryPerson');
         const Order = require('../models/Order');
         const raw = pId.toString().trim();
-        const numPart = raw.replace(/[^0-9]/g, '');
-        const numClean = numPart.replace(/^0+/, '');
-        const pRegex = new RegExp(`^(dp_?0*)?${numClean || numPart}$`, 'i');
+        const partnerIdVariants = buildPartnerIdVariants(raw);
+        const partnerPhoneVariants = buildPhoneVariants(raw);
         const partnerDoc = await DeliveryPerson.findOne({
-          $or: [{ DP_id: raw }, { DP_id: pRegex }, { mobile_number: raw }]
+          $or: [
+            { DP_id: { $in: partnerIdVariants } },
+            { mobile_number: { $in: partnerPhoneVariants } }
+          ]
         }).select('DP_id dp_status').lean();
         if (!partnerDoc || !/^online$/i.test(partnerDoc.dp_status || '')) return;
 
         const canonicalId = partnerDoc.DP_id;
+        const allPartnerVariants = Array.from(new Set([
+          ...partnerIdVariants,
+          ...buildPartnerIdVariants(canonicalId)
+        ]));
         const existingLoc = await LiveLocation.findOne({
-          $or: [{ partner_id: canonicalId }, { partner_id: raw }, { partner_id: pRegex }]
+          partner_id: { $in: allPartnerVariants }
         }).select('partner_id is_online last_updated').lean();
 
         const prevUpdatedAt = existingLoc && existingLoc.last_updated ? new Date(existingLoc.last_updated).getTime() : 0;
@@ -152,7 +159,7 @@ function initSocket(httpServer) {
 
         if (wasHeartbeatExpired) {
           const activeCount = await Order.countDocuments({
-            partner_id: { $in: [canonicalId, raw, pRegex] },
+            partner_id: { $in: allPartnerVariants },
             status: { $in: ['bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
           });
           if (activeCount === 0) {

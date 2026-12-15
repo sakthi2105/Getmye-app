@@ -15,6 +15,7 @@ import 'services/alarm_service.dart';
 import 'services/app_notification_service.dart';
 import 'services/order_chat_sheet.dart';
 import 'services/route_service.dart';
+import 'services/socket_service.dart';
 import 'services/upi_payment_service.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cferrorresponse/cferrorresponse.dart';
 import 'services/cashfree_sdk_service.dart';
@@ -68,6 +69,10 @@ class _PaymentPageState extends State<PaymentPage> {
   String? uploadedBillImageUrl;
   List<String> uploadedBillImages = [];
   Timer? _pollTimer;
+  StreamSubscription<Map<String, dynamic>>? _socketOrderStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketTrackingSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _pollTickCount = 0;
   GoogleMapController? _mapController;
 
   String? agreedPriceRange;
@@ -233,6 +238,9 @@ class _PaymentPageState extends State<PaymentPage> {
 
   @override
   void dispose() {
+    _socketOrderStatusSub?.cancel();
+    _socketTrackingSub?.cancel();
+    _socketConnSub?.cancel();
     _pollTimer?.cancel();
     super.dispose();
   }
@@ -318,6 +326,8 @@ class _PaymentPageState extends State<PaymentPage> {
       if (currentOrderId == null || currentOrderId.isEmpty || activeStatus == 'delivered' || activeStatus == 'completed') {
         return;
       }
+
+      SocketService.instance.joinOrder(currentOrderId);
 
       // 1. Fetch Order Status from backend MongoDB
       String? orderBillImg;
@@ -438,6 +448,9 @@ class _PaymentPageState extends State<PaymentPage> {
           // Order chat messages are tracked globally and deduplicated via AppNotificationService
 
           final pId = order['partner_id']?.toString() ?? partnerId ?? prefs.getString('active_order_partner_id');
+          if (pId != null && pId.isNotEmpty) {
+            SocketService.instance.joinTrackingPartner(pId);
+          }
           if (pId != null && pId.isNotEmpty && prefs.getString('active_order_partner_id') != pId) {
             prefs.setString('active_order_partner_id', pId);
           }
@@ -1700,6 +1713,53 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
+  void _attachSocketListeners() {
+    SocketService.instance.syncFromPrefs();
+    if (orderId.isNotEmpty) {
+      SocketService.instance.joinOrder(orderId);
+    }
+
+    _socketOrderStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      if (!mounted) return;
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (orderId.isEmpty || oid == orderId.trim().toUpperCase()) {
+        _pollFromBackend();
+      }
+    });
+
+    _socketTrackingSub = SocketService.instance.onTrackingUpdated.listen((payload) {
+      if (!mounted) return;
+      final loc = payload['location'];
+      if (loc is! Map) return;
+      if (loc['latitude'] == null || loc['longitude'] == null) return;
+      final locPid = (loc['partner_id'] ?? payload['partner_id'] ?? '').toString().trim().toLowerCase();
+      if (partnerId != null && partnerId!.isNotEmpty && locPid.isNotEmpty) {
+        final myDigits = partnerId!.toLowerCase().replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+        final evDigits = locPid.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+        if (locPid != partnerId!.toLowerCase() && (myDigits.isEmpty || evDigits.isEmpty || myDigits != evDigits)) {
+          return;
+        }
+      }
+      final newLoc = LatLng(
+        (loc['latitude'] as num).toDouble(),
+        (loc['longitude'] as num).toDouble(),
+      );
+      if (_partnerLocation.latitude != newLoc.latitude || _partnerLocation.longitude != newLoc.longitude) {
+        setState(() {
+          _partnerLocation = newLoc;
+        });
+        _fitMapBounds();
+        _fetchRoadRoute();
+      }
+    });
+
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _pollFromBackend();
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1708,8 +1768,14 @@ class _PaymentPageState extends State<PaymentPage> {
       onError: _onCashfreeNativeError,
     );
     _loadInitialPrefs();
+    _attachSocketListeners();
     _pollFromBackend();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      _pollTickCount++;
+      // Event-driven via Socket.IO when connected; poll every 2.5s if socket drops, or 15s safety sync
+      if (SocketService.instance.isConnected && (_pollTickCount % 6 != 0)) {
+        return;
+      }
       _pollFromBackend();
     });
     // Auto open Cashfree if requested

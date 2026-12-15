@@ -3,6 +3,7 @@ const router = express.Router();
 const LiveLocation = require('../models/LiveLocation');
 
 const { emitTrackingUpdate } = require('../services/socketService');
+const { buildPartnerIdVariants, buildPhoneVariants } = require('../utils/idVariants');
 
 // POST /api/tracking/update - Partner sends live GPS coordinates
 router.post('/update', async (req, res) => {
@@ -41,14 +42,10 @@ router.post('/update', async (req, res) => {
     let partnerDpOnline = isOnlineVal;
     try {
       const DeliveryPerson = require('../models/DeliveryPerson');
-      const numPart = partner_id.toString().trim().replace(/^dp_?/i, '');
-      const dpIdRegex = new RegExp(`^(dp_?0*)?${numPart}$`, 'i');
       const existingDp = await DeliveryPerson.findOne({
         $or: [
-          { DP_id: partner_id },
-          { DP_id: new RegExp(`^${partner_id}$`, 'i') },
-          { DP_id: dpIdRegex },
-          { mobile_number: partner_id }
+          { DP_id: { $in: buildPartnerIdVariants(partner_id) } },
+          { mobile_number: { $in: buildPhoneVariants(partner_id) } }
         ]
       }).select('DP_id dp_status');
 

@@ -8,6 +8,7 @@ import '../api_config.dart';
 import '../homed.dart';
 import '../services/alarm_service.dart';
 import '../services/app_notification_service.dart';
+import '../services/socket_service.dart';
 
 /// Popup dialog shown to the Delivery Person right after accepting an order.
 /// Includes:
@@ -44,6 +45,11 @@ class _DeliveryPartnerPriceRangeDialogState
   bool _isSent = false;
   bool _isCustomerAccepted = false;
   Timer? _statusCheckTimer;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _pollTickCount = 0;
+  bool _isCheckingStatusOnce = false;
   String? _errorMessage;
 
   final List<String> _quickRanges = [
@@ -64,7 +70,41 @@ class _DeliveryPartnerPriceRangeDialogState
     } else {
       _priceRangeController = TextEditingController(text: '150 - 250');
     }
+    _attachSocketListeners();
     _checkInitialOrderStatus();
+  }
+
+  void _attachSocketListeners() {
+    final targetOrderId = widget.orderId.trim().toUpperCase();
+    SocketService.instance.joinOrder(widget.orderId);
+
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (!mounted || oid != targetOrderId) return;
+      final orderPayload = payload['order'];
+      if (orderPayload is Map) {
+        _processOrderStatusSnapshot(Map<String, dynamic>.from(orderPayload));
+      } else {
+        _checkCustomerResponseOnce();
+      }
+    });
+
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (!mounted || oid != targetOrderId) return;
+      final orderPayload = payload['order'];
+      if (orderPayload is Map) {
+        _processOrderStatusSnapshot(Map<String, dynamic>.from(orderPayload));
+      } else {
+        _checkCustomerResponseOnce();
+      }
+    });
+
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted && _isSent && !_isCustomerAccepted) {
+        _checkCustomerResponseOnce();
+      }
+    });
   }
 
   Future<void> _checkInitialOrderStatus() async {
@@ -189,6 +229,9 @@ class _DeliveryPartnerPriceRangeDialogState
 
   @override
   void dispose() {
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _statusCheckTimer?.cancel();
     _priceRangeController.dispose();
     super.dispose();
@@ -263,111 +306,130 @@ class _DeliveryPartnerPriceRangeDialogState
 
   void _startPollingCustomerResponse() {
     _statusCheckTimer?.cancel();
-    _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
-      try {
-        final res = await http
-            .get(ApiConfig.orderById(widget.orderId))
-            .timeout(const Duration(seconds: 3));
-        if (res.statusCode == 200) {
-          final data = jsonDecode(res.body);
-          final order = data['order'];
-          if (order != null) {
-            final String prStatus = (order['price_range_status'] ?? '').toString().toLowerCase();
-            final String ordStatus = (order['status'] ?? '').toString().toLowerCase();
-            final String assignedPartnerId = (order['partner_id'] ?? '').toString().toLowerCase();
-            final List declinedList = (order['declined_partners'] as List?)
-                ?.map((e) => e.toString().toLowerCase().trim())
-                .toList() ?? [];
-
-            final prefs = await SharedPreferences.getInstance();
-            final myPId = (prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'dp001')
-                .trim()
-                .toLowerCase();
-            final numPart = myPId.replaceAll(RegExp(r'[^0-9]'), '');
-            final numClean = numPart.replaceFirst(RegExp(r'^0+'), '');
-            final assignedClean = assignedPartnerId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-            final bool isSamePartner = assignedPartnerId == myPId ||
-                (numClean.isNotEmpty && assignedClean.isNotEmpty && numClean == assignedClean);
-
-            final bool isDeclinedForMe = declinedList.contains(myPId) ||
-                (numClean.isNotEmpty &&
-                    declinedList.any((d) =>
-                        d.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '') == numClean));
-
-            if (prStatus == 'accepted') {
-              timer.cancel();
-              final notifKey = 'partner_notified_ack_acc_${widget.orderId}';
-              if (prefs.getBool(notifKey) != true) {
-                await prefs.setBool(notifKey, true);
-                await AppNotificationService.showCustomerAckResponseNotification(
-                  orderId: widget.orderId,
-                  isAccepted: true,
-                );
-              }
-              if (mounted) {
-                setState(() {
-                  _isCustomerAccepted = true;
-                });
-                await Future.delayed(const Duration(milliseconds: 900));
-                if (mounted) {
-                  Navigator.of(context).pop(true);
-                }
-              }
-            } else if (ordStatus == 'cancelled') {
-              timer.cancel();
-              final notifKey = 'partner_notified_ack_dec_${widget.orderId}';
-              if (prefs.getBool(notifKey) != true) {
-                await prefs.setBool(notifKey, true);
-                await AppNotificationService.showCustomerAckResponseNotification(
-                  orderId: widget.orderId,
-                  isAccepted: false,
-                  reason: order['cancel_reason'] ?? 'Order stopped by customer',
-                );
-              }
-              if (mounted) {
-                await _handleOrderCancelledOrReassigned(wasReassigned: false);
-              }
-            } else if (isDeclinedForMe ||
-                (ordStatus == 'pending' && _isSent) ||
-                (assignedPartnerId.isNotEmpty && !isSamePartner) ||
-                (assignedPartnerId.isEmpty && ordStatus != 'accepted')) {
-              timer.cancel();
-              final notifKey = 'partner_notified_ack_dec_${widget.orderId}';
-              if (prefs.getBool(notifKey) != true) {
-                await prefs.setBool(notifKey, true);
-                await AppNotificationService.showCustomerAckResponseNotification(
-                  orderId: widget.orderId,
-                  isAccepted: false,
-                  reason: 'Customer declined price range and requested another delivery partner',
-                );
-              }
-              if (mounted) {
-                await _handleOrderCancelledOrReassigned(wasReassigned: true);
-              }
-            } else if (prStatus == 'rejected') {
-              timer.cancel();
-              final notifKey = 'partner_notified_ack_dec_${widget.orderId}';
-              if (prefs.getBool(notifKey) != true) {
-                await prefs.setBool(notifKey, true);
-                await AppNotificationService.showCustomerAckResponseNotification(
-                  orderId: widget.orderId,
-                  isAccepted: false,
-                  reason: 'Customer declined this price range',
-                );
-              }
-              if (mounted) {
-                setState(() {
-                  _errorMessage = 'Customer declined this price range. Please call customer to renegotiate.';
-                  _isSent = false;
-                });
-              }
-            }
-          }
-        }
-      } catch (e) {
-        debugPrint('Polling error: $e');
+    _pollTickCount = 0;
+    _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      _pollTickCount++;
+      // Instant updates via Socket.IO; poll every 2s if socket drops, or 10s safety check
+      if (SocketService.instance.isConnected && (_pollTickCount % 5 != 0)) {
+        return;
       }
+      await _checkCustomerResponseOnce();
     });
+  }
+
+  Future<void> _checkCustomerResponseOnce() async {
+    if (_isCheckingStatusOnce || !_isSent || _isCustomerAccepted) return;
+    _isCheckingStatusOnce = true;
+    try {
+      final res = await http
+          .get(ApiConfig.orderById(widget.orderId))
+          .timeout(const Duration(seconds: 3));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final order = data['order'];
+        if (order is Map) {
+          await _processOrderStatusSnapshot(Map<String, dynamic>.from(order));
+        }
+      }
+    } catch (e) {
+      debugPrint('Polling error: $e');
+    } finally {
+      _isCheckingStatusOnce = false;
+    }
+  }
+
+  Future<void> _processOrderStatusSnapshot(Map<String, dynamic> order) async {
+    if (!_isSent || _isCustomerAccepted) return;
+    final String prStatus = (order['price_range_status'] ?? '').toString().toLowerCase();
+    final String ordStatus = (order['status'] ?? '').toString().toLowerCase();
+    final String assignedPartnerId = (order['partner_id'] ?? '').toString().toLowerCase();
+    final List declinedList = (order['declined_partners'] as List?)
+        ?.map((e) => e.toString().toLowerCase().trim())
+        .toList() ?? [];
+
+    final prefs = await SharedPreferences.getInstance();
+    final myPId = (prefs.getString('d_id') ?? prefs.getString('active_order_partner_id') ?? 'dp001')
+        .trim()
+        .toLowerCase();
+    final numPart = myPId.replaceAll(RegExp(r'[^0-9]'), '');
+    final numClean = numPart.replaceFirst(RegExp(r'^0+'), '');
+    final assignedClean = assignedPartnerId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+    final bool isSamePartner = assignedPartnerId == myPId ||
+        (numClean.isNotEmpty && assignedClean.isNotEmpty && numClean == assignedClean);
+
+    final bool isDeclinedForMe = declinedList.contains(myPId) ||
+        (numClean.isNotEmpty &&
+            declinedList.any((d) =>
+                d.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '') == numClean));
+
+    if (prStatus == 'accepted') {
+      _statusCheckTimer?.cancel();
+      final notifKey = 'partner_notified_ack_acc_${widget.orderId}';
+      if (prefs.getBool(notifKey) != true) {
+        await prefs.setBool(notifKey, true);
+        await AppNotificationService.showCustomerAckResponseNotification(
+          orderId: widget.orderId,
+          isAccepted: true,
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _isCustomerAccepted = true;
+        });
+        await Future.delayed(const Duration(milliseconds: 900));
+        if (mounted) {
+          Navigator.of(context).pop(true);
+        }
+      }
+    } else if (ordStatus == 'cancelled') {
+      _statusCheckTimer?.cancel();
+      final notifKey = 'partner_notified_ack_dec_${widget.orderId}';
+      if (prefs.getBool(notifKey) != true) {
+        await prefs.setBool(notifKey, true);
+        await AppNotificationService.showCustomerAckResponseNotification(
+          orderId: widget.orderId,
+          isAccepted: false,
+          reason: order['cancel_reason'] ?? 'Order stopped by customer',
+        );
+      }
+      if (mounted) {
+        await _handleOrderCancelledOrReassigned(wasReassigned: false);
+      }
+    } else if (isDeclinedForMe ||
+        (ordStatus == 'pending' && _isSent) ||
+        (assignedPartnerId.isNotEmpty && !isSamePartner) ||
+        (assignedPartnerId.isEmpty && ordStatus != 'accepted')) {
+      _statusCheckTimer?.cancel();
+      final notifKey = 'partner_notified_ack_dec_${widget.orderId}';
+      if (prefs.getBool(notifKey) != true) {
+        await prefs.setBool(notifKey, true);
+        await AppNotificationService.showCustomerAckResponseNotification(
+          orderId: widget.orderId,
+          isAccepted: false,
+          reason: 'Customer declined price range and requested another delivery partner',
+        );
+      }
+      if (mounted) {
+        await _handleOrderCancelledOrReassigned(wasReassigned: true);
+      }
+    } else if (prStatus == 'rejected') {
+      _statusCheckTimer?.cancel();
+      final notifKey = 'partner_notified_ack_dec_${widget.orderId}';
+      if (prefs.getBool(notifKey) != true) {
+        await prefs.setBool(notifKey, true);
+        await AppNotificationService.showCustomerAckResponseNotification(
+          orderId: widget.orderId,
+          isAccepted: false,
+          reason: 'Customer declined this price range',
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Customer declined this price range. Please call customer to renegotiate.';
+          _isSent = false;
+        });
+      }
+    }
   }
 
   @override

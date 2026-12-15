@@ -187,6 +187,7 @@ class DeliveryOrderForegroundService : Service() {
     private val knownOrderIds = Collections.synchronizedSet(HashSet<String>())
     private val silencedOrderIds = Collections.synchronizedSet(HashSet<String>())
     private var isInitialCheckDone = false
+    private var backgroundPollTickCount = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -488,6 +489,9 @@ class DeliveryOrderForegroundService : Service() {
         if (!isServiceRunning) return
         // When Flutter UI is in foreground and Socket.IO is live, skip redundant native HTTP polling.
         if (isAppInForeground && isFlutterSocketConnected) return
+        // When in background while Flutter Socket.IO is still connected, keep 4s safety backup polling (2s when disconnected).
+        backgroundPollTickCount++
+        if (isFlutterSocketConnected && (backgroundPollTickCount % 2 != 0)) return
         if (isCustomerMode) {
             checkCustomerOrder()
             return

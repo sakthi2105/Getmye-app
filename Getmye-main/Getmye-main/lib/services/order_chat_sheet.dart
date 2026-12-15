@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api_config.dart';
 import '../theme/app_theme.dart';
 import 'app_notification_service.dart';
+import 'socket_service.dart';
 
 class OrderChatSheet extends StatefulWidget {
   final String orderId;
@@ -58,6 +59,8 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
   final ScrollController _scrollController = ScrollController();
   final List<Map<String, dynamic>> _messages = [];
   Timer? _pollTimer;
+  StreamSubscription<Map<String, dynamic>>? _socketMsgSub;
+  StreamSubscription<bool>? _socketConnSub;
   bool _isLoading = true;
 
   @override
@@ -67,7 +70,41 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
     AppNotificationService.activeChatOrderId = widget.orderId;
     _loadLocalMessages();
     _fetchRemoteMessages();
+    SocketService.instance.joinOrder(widget.orderId);
+    _socketMsgSub = SocketService.instance.onOrderMessage.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (oid.isNotEmpty && oid == widget.orderId.trim().toUpperCase()) {
+        final rawMsg = payload['message'];
+        if (rawMsg is Map) {
+          final incoming = Map<String, dynamic>.from(rawMsg);
+          final inSender = (incoming['sender'] ?? '').toString();
+          final inText = (incoming['text'] ?? '').toString();
+          final inTs = (incoming['timestamp'] ?? '').toString();
+          final alreadyExists = _messages.any((m) =>
+              (m['sender'] ?? '').toString() == inSender &&
+              (m['text'] ?? '').toString() == inText &&
+              ((inTs.isNotEmpty && (m['timestamp'] ?? '').toString() == inTs) ||
+               (m['time'] ?? '').toString() == (incoming['time'] ?? '').toString()));
+          if (!alreadyExists && mounted) {
+            setState(() {
+              _messages.add(incoming);
+              _isLoading = false;
+            });
+            _saveLocalMessages();
+            _scrollToBottom();
+            return;
+          }
+        }
+        _fetchRemoteMessages();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _fetchRemoteMessages();
+      }
+    });
     _pollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+      if (SocketService.instance.isConnected) return;
       _fetchRemoteMessages();
     });
   }
@@ -76,6 +113,8 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
   void dispose() {
     AppNotificationService.isChatOpen = false;
     AppNotificationService.activeChatOrderId = null;
+    _socketMsgSub?.cancel();
+    _socketConnSub?.cancel();
     _pollTimer?.cancel();
     _msgController.dispose();
     _scrollController.dispose();

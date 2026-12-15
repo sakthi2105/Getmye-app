@@ -4,6 +4,7 @@ const DeliveryPerson = require('../models/DeliveryPerson');
 const { RegisteredDeliveryPerson, RegisteredDeliveryPersonSnake } = require('../models/RegisteredDeliveryPerson');
 const { getNextSequence } = require('../models/Counter');
 const { uploadImageToS3, deleteFromS3 } = require('../utils/s3Storage');
+const { buildPartnerIdVariants, buildPhoneVariants } = require('../utils/idVariants');
 
 const router = express.Router();
 const storage = multer.memoryStorage();
@@ -387,14 +388,12 @@ router.get('/photo/:identifier', async (req, res) => {
       return res.end(cached);
     }
 
-    const numPart = id.replace(/^dp_?/i, '');
-    const dpIdRegex = new RegExp(`^dp_?0*${numPart}$`, 'i');
+    const partnerIdVariants = buildPartnerIdVariants(id);
+    const partnerPhoneVariants = buildPhoneVariants(id);
     let partner = await DeliveryPerson.findOne({
       $or: [
-        { DP_id: id },
-        { DP_id: new RegExp(`^${id}$`, 'i') },
-        { DP_id: dpIdRegex },
-        { mobile_number: id },
+        { DP_id: { $in: partnerIdVariants } },
+        { mobile_number: { $in: partnerPhoneVariants } },
         { email: id.toLowerCase() }
       ]
     }).select('profile_picture DP_id mobile_number').lean();
@@ -450,9 +449,8 @@ router.get('/:identifier', async (req, res) => {
 
     const partner = await DeliveryPerson.findOne({
       $or: [
-        { DP_id: id },
-        { DP_id: new RegExp(`^${id}$`, 'i') },
-        { mobile_number: id },
+        { DP_id: { $in: buildPartnerIdVariants(id) } },
+        { mobile_number: { $in: buildPhoneVariants(id) } },
         { email: id.toLowerCase() }
       ]
     }).select('-aadhar_proof_picture -pancard_proof_picture').lean();
@@ -494,17 +492,14 @@ router.post('/status', async (req, res) => {
     const cleanStatus = status === 'online' ? 'online' : 'offline';
     const isOnline = cleanStatus === 'online';
 
-    const numPart = partner_id.toString().trim().replace(/[^0-9]/g, '');
-    const numClean = numPart.replace(/^0+/, '');
-    const dpIdRegex = numClean ? new RegExp(`^(dp_?0*)?${numClean}$`, 'i') : new RegExp(`^${partner_id}$`, 'i');
+    const partnerIdVariants = buildPartnerIdVariants(partner_id);
+    const partnerPhoneVariants = buildPhoneVariants(partner_id);
 
     const updatedPartner = await DeliveryPerson.findOneAndUpdate(
       {
         $or: [
-          { DP_id: partner_id },
-          { DP_id: new RegExp(`^${partner_id}$`, 'i') },
-          { DP_id: dpIdRegex },
-          { mobile_number: partner_id }
+          { DP_id: { $in: partnerIdVariants } },
+          { mobile_number: { $in: partnerPhoneVariants } }
         ]
       },
       { dp_status: cleanStatus },
@@ -512,15 +507,13 @@ router.post('/status', async (req, res) => {
     ).select('DP_id').lean();
 
     const canonicalPartnerId = (updatedPartner && updatedPartner.DP_id) ? updatedPartner.DP_id : partner_id;
+    const allPartnerVariants = Array.from(new Set([
+      ...partnerIdVariants,
+      ...buildPartnerIdVariants(canonicalPartnerId)
+    ]));
     const LiveLocation = require('../models/LiveLocation');
     await LiveLocation.updateMany(
-      {
-        $or: [
-          { partner_id },
-          { partner_id: canonicalPartnerId },
-          { partner_id: dpIdRegex }
-        ]
-      },
+      { partner_id: { $in: allPartnerVariants } },
       {
         is_online: isOnline,
         status: isOnline ? 'idle' : 'offline',

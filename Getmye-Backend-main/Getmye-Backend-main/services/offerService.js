@@ -1,4 +1,5 @@
 const OfferBanner = require('../models/OfferBanner');
+const { buildPhoneVariants } = require('../utils/idVariants');
 
 const DEFAULT_DAILY_OFFER_STOCK = 25;
 
@@ -66,13 +67,9 @@ function buildCustomerFilter(userId, mobile) {
     orList.push({ user_id: cleanUserId });
   }
   if (cleanMobile) {
-    orList.push({ user_id: cleanMobile });
-    orList.push({ customer_phone: cleanMobile });
-    const digits = cleanMobile.replace(/\D/g, '');
-    if (digits.length >= 10) {
-      const last10 = digits.slice(-10);
-      orList.push({ customer_phone: new RegExp(`${last10}$`) });
-    }
+    const phoneVariants = buildPhoneVariants(cleanMobile);
+    orList.push({ user_id: { $in: phoneVariants } });
+    orList.push({ customer_phone: { $in: phoneVariants } });
   }
 
   if (orList.length === 0 && cleanUserId && cleanUserId !== 'usr_001' && cleanUserId !== 'guest') {

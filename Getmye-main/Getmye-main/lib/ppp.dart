@@ -7961,12 +7961,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     SocketService.instance.joinOrder(orderId);
     _clearWaitingPartnerState();
     _searchRiderTimer?.cancel();
+    int searchPollTick = 0;
     _searchRiderTimer = Timer.periodic(const Duration(milliseconds: 2500), (
       timer,
     ) async {
-      // Once rider accepted and Socket.IO is live, rely on instant order:status_updated events
-      if (SocketService.instance.isConnected && hasRiderAccepted) {
-        return;
+      searchPollTick++;
+      // Rely on instant Socket.IO order:status_updated events when connected;
+      // keep a 10s safety fallback while searching before rider accept.
+      if (SocketService.instance.isConnected) {
+        if (hasRiderAccepted || (searchPollTick % 4 != 0)) {
+          return;
+        }
       }
       await _pollOrderStatusOnce(orderId, timer: timer);
     });
