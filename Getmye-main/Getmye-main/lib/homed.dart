@@ -1711,8 +1711,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         final b64 = data['profile_picture']?.toString();
         final newName = data['name']?.toString();
         final newPhone = data['mobile_number']?.toString();
-        final pUrl = data['photo_url']?.toString() ?? data['profile_picture_url']?.toString();
-        final bool picChanged = b64 != null && b64.isNotEmpty && b64 != profileImageBase64;
+        final pUrl = data['photo_url']?.toString() ??
+            data['profile_picture_url']?.toString() ??
+            (b64 != null && b64.startsWith('http') ? b64 : null);
+        final bool isLegacyBase64 = b64 != null && b64.isNotEmpty && !b64.startsWith('http');
+        final bool picChanged = isLegacyBase64 && b64 != profileImageBase64;
         final bool nameChanged = newName != null && newName.isNotEmpty && newName != partnerName;
         final bool urlChanged = pUrl != null && pUrl.isNotEmpty && pUrl != profileImageUrl;
 
@@ -1726,6 +1729,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           if (urlChanged) {
             await prefs.setString('d_photo_url', pUrl);
             await prefs.setString('partner_photo_url', pUrl);
+            await prefs.setString('active_order_partner_pic', pUrl);
+            await prefs.remove('d_profile_picture_base64');
           }
           if (nameChanged) {
             await prefs.setString('d_name', newName);
@@ -1824,12 +1829,22 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     }
 
     if (profileImageBase64 != null && profileImageBase64!.isNotEmpty) {
-      if (_lastDecodedBase64 == profileImageBase64 && _cachedAvatarProvider != null) {
+      final raw = profileImageBase64!.trim();
+      if (raw.startsWith('http://') || raw.startsWith('https://')) {
+        if (_lastProfileUrl == raw && _cachedAvatarProvider != null) {
+          return _cachedAvatarProvider!;
+        }
+        _lastProfileUrl = raw;
+        _cachedAvatarProvider = ResizeImage(NetworkImage(raw), width: 160);
+        return _cachedAvatarProvider!;
+      }
+      if (_lastDecodedBase64 == raw && _cachedAvatarProvider != null) {
         return _cachedAvatarProvider!;
       }
       try {
-        _cachedProfileBytes = base64Decode(profileImageBase64!);
-        _lastDecodedBase64 = profileImageBase64;
+        final clean = raw.contains(',') ? raw.split(',').last.trim() : raw;
+        _cachedProfileBytes = base64Decode(clean);
+        _lastDecodedBase64 = raw;
         _cachedAvatarProvider = MemoryImage(_cachedProfileBytes!);
         return _cachedAvatarProvider!;
       } catch (_) {}

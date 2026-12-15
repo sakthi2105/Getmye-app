@@ -1979,15 +1979,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     }
 
     final prefs = await SharedPreferences.getInstance();
-    List<String> base64Images = [];
-    for (var img in _billImages) {
-      try {
-        final bytes = await File(img.path).readAsBytes();
-        base64Images.add('data:image/jpeg;base64,${base64Encode(bytes)}');
-      } catch (e) {
-        debugPrint("Error encoding bill image: $e");
-      }
-    }
+    List<String> uploadedS3BillUrls = [];
 
     try {
       final currentPartnerId = prefs.getString('active_order_partner_id') ?? prefs.getString('d_id') ?? prefs.getString('partner_id') ?? 'DP001';
@@ -1999,28 +1991,40 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
       final resolvedShopName = distinctHotels.isNotEmpty
           ? distinctHotels.join(', ')
           : (_order.restaurantName.isNotEmpty ? _order.restaurantName : 'Restaurant');
-      await http.post(
-        ApiConfig.billSubmit,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'order_id': _order.orderId,
-          'partner_id': currentPartnerId,
-          'user_id': 'usr_001',
-          'shop_name': resolvedShopName,
-          'items': _items.map((i) => {
-            'name': i.name,
-            'hotel_name': i.hotelName,
-            'quantity': i.quantity,
-            'price': i.price,
-            'total': i.total,
-          }).toList(),
-          'item_total': _subtotal,
-          'delivery_fee': 0.0,
-          'grand_total': _grandTotal,
-          'bill_image_url': base64Images.isNotEmpty ? base64Images.first : '',
-          'bill_images': base64Images,
-        }),
-      );
+
+      final request = http.MultipartRequest('POST', ApiConfig.billSubmit);
+      request.fields['order_id'] = _order.orderId;
+      request.fields['partner_id'] = currentPartnerId;
+      request.fields['user_id'] = 'usr_001';
+      request.fields['shop_name'] = resolvedShopName;
+      request.fields['items'] = jsonEncode(_items.map((i) => {
+        'name': i.name,
+        'hotel_name': i.hotelName,
+        'quantity': i.quantity,
+        'price': i.price,
+        'total': i.total,
+      }).toList());
+      request.fields['item_total'] = _subtotal.toString();
+      request.fields['delivery_fee'] = '0.0';
+      request.fields['grand_total'] = _grandTotal.toString();
+
+      for (var img in _billImages) {
+        if (File(img.path).existsSync()) {
+          request.files.add(await http.MultipartFile.fromPath('bill_images', img.path));
+        }
+      }
+
+      final streamed = await request.send().timeout(const Duration(seconds: 25));
+      if (streamed.statusCode == 200 || streamed.statusCode == 201) {
+        final respStr = await streamed.stream.bytesToString();
+        final data = jsonDecode(respStr);
+        if (data['bill_images'] is List) {
+          uploadedS3BillUrls = (data['bill_images'] as List)
+              .map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      }
     } catch (e) {
       debugPrint("Error submitting bill to backend: $e");
     }
@@ -2034,12 +2038,14 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     await prefs.setString('active_order_customer_address', _order.deliveryAddress);
     await prefs.setDouble('active_order_grand_total', _grandTotal);
     await prefs.setDouble('active_order_delivery_fee', 0.0);
-    final billPaths = _billImages.map((e) => e.path).toList();
+    final billPaths = uploadedS3BillUrls.isNotEmpty
+        ? uploadedS3BillUrls
+        : _billImages.map((e) => e.path).toList();
     await prefs.setStringList('order_${_order.orderId}_bill_images', billPaths);
     await prefs.setStringList('active_order_bill_images', billPaths);
-    if (_billImages.isNotEmpty) {
-      await prefs.setString('order_${_order.orderId}_bill_image', _billImages.first.path);
-      await prefs.setString('active_order_bill_image', _billImages.first.path);
+    if (billPaths.isNotEmpty) {
+      await prefs.setString('order_${_order.orderId}_bill_image', billPaths.first);
+      await prefs.setString('active_order_bill_image', billPaths.first);
     }
     final itemsJson = jsonEncode(_items.map((i) => i.toJson()).toList());
     await prefs.setString('active_order_items_json', itemsJson);
@@ -4567,24 +4573,31 @@ class _CustomerBillViewPageState extends State<CustomerBillViewPage> {
         await prefs.setString('order_${activeOrderId}_bill_image', image.path);
         await prefs.setString('active_order_bill_image', image.path);
 
-        // Sync immediately to backend MongoDB so customer sees the new receipts in real time
+        // Sync immediately to backend S3 + MongoDB so customer sees the new receipts in real time
         try {
-          List<String> base64Imgs = [];
+          final request = http.MultipartRequest('POST', ApiConfig.billUploadImage);
+          request.fields['order_id'] = activeOrderId;
+          final existingUrls = _billImagePaths.where((p) => p.startsWith('http')).toList();
+          if (existingUrls.isNotEmpty) {
+            request.fields['bill_image_url'] = jsonEncode(existingUrls);
+          }
           for (var p in _billImagePaths) {
-            if (File(p).existsSync()) {
-              final bytes = await File(p).readAsBytes();
-              base64Imgs.add('data:image/jpeg;base64,${base64Encode(bytes)}');
+            if (!p.startsWith('http') && File(p).existsSync()) {
+              request.files.add(await http.MultipartFile.fromPath('bill_images', p));
             }
           }
-          await http.post(
-            ApiConfig.billUploadImage,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'order_id': activeOrderId,
-              'bill_image_url': base64Imgs.isNotEmpty ? base64Imgs.first : '',
-              'bill_images': base64Imgs,
-            }),
-          ).timeout(const Duration(seconds: 5));
+          final streamed = await request.send().timeout(const Duration(seconds: 25));
+          if (streamed.statusCode == 200) {
+            final respStr = await streamed.stream.bytesToString();
+            final data = jsonDecode(respStr);
+            if (data['bill_images'] is List && (data['bill_images'] as List).isNotEmpty) {
+              final s3Urls = (data['bill_images'] as List).map((e) => e.toString()).toList();
+              await prefs.setStringList('order_${activeOrderId}_bill_images', s3Urls);
+              await prefs.setStringList('active_order_bill_images', s3Urls);
+              await prefs.setString('order_${activeOrderId}_bill_image', s3Urls.first);
+              await prefs.setString('active_order_bill_image', s3Urls.first);
+            }
+          }
         } catch (syncErr) {
           debugPrint("Error syncing bill image to backend: $syncErr");
         }

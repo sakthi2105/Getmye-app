@@ -5,6 +5,7 @@ const SlidingBanner = require('../models/SlidingBanner');
 const WaitingBanner = require('../models/WaitingBanner');
 const { getNextSequence } = require('../models/Counter');
 const { convertToWebp } = require('../utils/imageConverter');
+const { deleteFromS3 } = require('../utils/s3Storage');
 const {
   DEFAULT_DAILY_OFFER_STOCK,
   getISTDayWindow,
@@ -114,7 +115,12 @@ router.post('/upload', async (req, res) => {
     } = req.body;
 
     const bannerId = await getNextSequence('banner_id', 'BNR-', 4);
-    const converted = await convertToWebp({ image_base64, image_url });
+    const converted = await convertToWebp({
+      image_base64,
+      image_url,
+      folder: 'banners/offer',
+      filenamePrefix: bannerId
+    });
 
     // If setting active, deactivate existing active banners
     const activeState = is_active !== false;
@@ -227,7 +233,10 @@ router.get('/sliding/image/:id', async (req, res) => {
     }
 
     const filter = buildIdFilter(cleanId);
-    const banner = await SlidingBanner.findOne(filter).select('banner_id image_base64').lean();
+    const banner = await SlidingBanner.findOne(filter).select('banner_id image_base64 image_url').lean();
+    if (banner && typeof banner.image_url === 'string' && banner.image_url.startsWith('http')) {
+      return res.redirect(302, banner.image_url);
+    }
     if (!banner || !banner.image_base64) {
       return res.status(404).send('Image not found');
     }
@@ -318,7 +327,12 @@ router.post('/sliding/upload', async (req, res) => {
     } = req.body;
 
     const bannerId = await getNextSequence('sliding_banner_id', 'SLD-', 3);
-    const converted = await convertToWebp({ image_base64, image_url });
+    const converted = await convertToWebp({
+      image_base64,
+      image_url,
+      folder: 'banners/sliding',
+      filenamePrefix: bannerId
+    });
 
     const priceOffer = (offer_price != null && offer_price !== '' && !isNaN(Number(offer_price))) ? Number(offer_price) : 49;
     const priceBudget = (budget != null && budget !== '' && !isNaN(Number(budget))) ? Number(budget) : priceOffer;
@@ -377,13 +391,23 @@ router.put('/sliding/:id', async (req, res) => {
     if (updates.budget != null) updates.budget = Number(updates.budget);
     if (updates.order_index != null) updates.order_index = Number(updates.order_index);
 
+    const existing = await SlidingBanner.findOne(filter).select('banner_id image_url').lean();
+    if (!existing) {
+      return res.status(404).json({ error: 'Sliding banner not found' });
+    }
+
     if (updates.image_base64 !== undefined || updates.image_url !== undefined) {
       const converted = await convertToWebp({
         image_base64: updates.image_base64,
-        image_url: updates.image_url
+        image_url: updates.image_url,
+        folder: 'banners/sliding',
+        filenamePrefix: existing.banner_id || id
       });
       updates.image_base64 = converted.image_base64;
       updates.image_url = converted.image_url;
+      if (existing.image_url && existing.image_url !== converted.image_url) {
+        deleteFromS3(existing.image_url).catch(() => {});
+      }
     }
 
     const updated = await SlidingBanner.findOneAndUpdate(
@@ -411,6 +435,9 @@ router.delete('/sliding/:id', async (req, res) => {
     const cleanId = String(id || '').trim();
     const filter = buildIdFilter(cleanId);
     let deleted = await SlidingBanner.findOneAndDelete(filter);
+    if (deleted && deleted.image_url) {
+      deleteFromS3(deleted.image_url).catch(() => {});
+    }
 
     // If banner was a default preset in memory, ensure it is suppressed
     if (!deleted && cleanId.startsWith('DEFAULT-')) {
@@ -496,7 +523,10 @@ router.get('/waiting/image/:id', async (req, res) => {
     }
 
     const filter = buildIdFilter(cleanId);
-    const banner = await WaitingBanner.findOne(filter).select('banner_id image_base64').lean();
+    const banner = await WaitingBanner.findOne(filter).select('banner_id image_base64 image_url').lean();
+    if (banner && typeof banner.image_url === 'string' && banner.image_url.startsWith('http')) {
+      return res.redirect(302, banner.image_url);
+    }
     if (!banner || !banner.image_base64) {
       return res.status(404).send('Image not found');
     }
@@ -584,7 +614,12 @@ router.post('/waiting/upload', async (req, res) => {
     } = req.body;
 
     const bannerId = await getNextSequence('waiting_banner_id', 'WTG-', 3);
-    const converted = await convertToWebp({ image_base64, image_url });
+    const converted = await convertToWebp({
+      image_base64,
+      image_url,
+      folder: 'banners/waiting',
+      filenamePrefix: bannerId
+    });
 
     const newBanner = new WaitingBanner({
       banner_id: bannerId,
@@ -624,13 +659,23 @@ router.put('/waiting/:id', async (req, res) => {
 
     if (updates.order_index != null) updates.order_index = Number(updates.order_index);
 
+    const existing = await WaitingBanner.findOne(filter).select('banner_id image_url').lean();
+    if (!existing) {
+      return res.status(404).json({ error: 'Waiting banner not found' });
+    }
+
     if (updates.image_base64 !== undefined || updates.image_url !== undefined) {
       const converted = await convertToWebp({
         image_base64: updates.image_base64,
-        image_url: updates.image_url
+        image_url: updates.image_url,
+        folder: 'banners/waiting',
+        filenamePrefix: existing.banner_id || req.params.id
       });
       updates.image_base64 = converted.image_base64;
       updates.image_url = converted.image_url;
+      if (existing.image_url && existing.image_url !== converted.image_url) {
+        deleteFromS3(existing.image_url).catch(() => {});
+      }
     }
 
     const updated = await WaitingBanner.findOneAndUpdate(
@@ -657,6 +702,9 @@ router.delete('/waiting/:id', async (req, res) => {
     const cleanId = String(req.params.id || '').trim();
     const filter = buildIdFilter(cleanId);
     const deleted = await WaitingBanner.findOneAndDelete(filter);
+    if (deleted && deleted.image_url) {
+      deleteFromS3(deleted.image_url).catch(() => {});
+    }
 
     waitingImageCache.clear();
     res.json({

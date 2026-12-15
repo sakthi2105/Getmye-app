@@ -350,7 +350,7 @@ async function enrichOrderWithPartner(orderObj, req) {
           { DP_id: new RegExp(`^${orderObj.partner_id}$`, 'i') },
           { DP_id: new RegExp(`^dp_?0*${numPart}$`, 'i') }
         ]
-      }).select('DP_id name mobile_number').lean();
+      }).select('DP_id name mobile_number profile_picture').lean();
     } catch (_) { }
   }
 
@@ -367,7 +367,7 @@ async function enrichOrderWithPartner(orderObj, req) {
             { DP_id: new RegExp(`^${live.partner_id}$`, 'i') },
             { DP_id: new RegExp(`^dp_?0*${numPart}$`, 'i') }
           ]
-        }).select('DP_id name mobile_number').lean();
+        }).select('DP_id name mobile_number profile_picture').lean();
       }
     } catch (_) { }
   }
@@ -378,11 +378,19 @@ async function enrichOrderWithPartner(orderObj, req) {
     orderObj.partner_phone = dp.mobile_number || orderObj.partner_phone || '';
     orderObj.partner_rating = "4.9";
     orderObj.partner_deliveries = 120;
-    const photoUrl = `${protocol}://${host}/api/deliveryperson/photo/${dp.DP_id}`;
+    const s3Photo = typeof dp.profile_picture === 'string' && dp.profile_picture.startsWith('http')
+      ? dp.profile_picture
+      : null;
+    const photoUrl = s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${dp.DP_id}`;
     orderObj.partner_photo_url = photoUrl;
     orderObj.partner_profile_picture = photoUrl;
   } else if (orderObj.partner_id) {
-    const photoUrl = `${protocol}://${host}/api/deliveryperson/photo/${orderObj.partner_id}`;
+    const existingS3 = typeof orderObj.partner_profile_picture === 'string' &&
+      orderObj.partner_profile_picture.startsWith('http') &&
+      !orderObj.partner_profile_picture.includes('/api/deliveryperson/photo/')
+      ? orderObj.partner_profile_picture
+      : null;
+    const photoUrl = existingS3 || `${protocol}://${host}/api/deliveryperson/photo/${orderObj.partner_id}`;
     orderObj.partner_photo_url = photoUrl;
     orderObj.partner_profile_picture = photoUrl;
     orderObj.partner_rating = "4.9";
@@ -443,6 +451,7 @@ router.post('/accept', async (req, res) => {
     let actualPartnerPhone = (partner_phone && partner_phone.toString().trim().length >= 10) ? partner_phone.toString().trim() : null;
     let resolvedPartnerId = partner_id;
 
+    let partnerS3Photo = null;
     if (partner_id || actualPartnerPhone) {
       try {
         const numPart = partner_id.replace(/^dp_?/i, '');
@@ -454,12 +463,15 @@ router.post('/accept', async (req, res) => {
             { DP_id: dpIdRegex },
             { mobile_number: actualPartnerPhone || partner_id }
           ]
-        }).select('DP_id name mobile_number').lean();
+        }).select('DP_id name mobile_number profile_picture').lean();
 
         if (dp) {
           resolvedPartnerId = dp.DP_id;
           actualPartnerName = dp.name || actualPartnerName;
           actualPartnerPhone = dp.mobile_number || actualPartnerPhone;
+          if (typeof dp.profile_picture === 'string' && dp.profile_picture.startsWith('http')) {
+            partnerS3Photo = dp.profile_picture;
+          }
         }
       } catch (dpErr) {
         console.warn('DeliveryPerson lookup warning:', dpErr);
@@ -472,7 +484,7 @@ router.post('/accept', async (req, res) => {
 
     const host = req.get('host');
     const protocol = req.protocol;
-    const partnerPhotoUrl = `${protocol}://${host}/api/deliveryperson/photo/${resolvedPartnerId}`;
+    const partnerPhotoUrl = partnerS3Photo || `${protocol}://${host}/api/deliveryperson/photo/${resolvedPartnerId}`;
 
     // Check if order was cancelled before accepting
     const existing = await Order.findOne({

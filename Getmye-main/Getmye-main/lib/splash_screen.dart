@@ -6,6 +6,8 @@ import 'theme/app_theme.dart';
 import 'ppp.dart';
 import 'homed.dart';
 import 'main.dart';
+import 'services/app_update_service.dart';
+import 'widgets/force_update_screen.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -102,8 +104,9 @@ class _SplashScreenState extends State<SplashScreen>
   Future<void> _startTimerAndNavigate() async {
     bool isLoggedIn = false;
     String accountType = 'customer';
+    AppUpdateResult? updateResult;
 
-    // Check persistent session in parallel while branded reveal plays (1200ms)
+    // Check persistent session & forced update status in parallel while branded reveal plays (1200ms)
     await Future.wait([
       () async {
         try {
@@ -114,13 +117,20 @@ class _SplashScreenState extends State<SplashScreen>
           debugPrint('SplashScreen session check failed: $e');
         }
       }(),
+      () async {
+        // Brief yield so dotenv in _initServicesAsync finishes initializing ApiConfig.baseUrl
+        await Future.delayed(const Duration(milliseconds: 100));
+        updateResult = await AppUpdateService.instance.checkForUpdate();
+      }(),
       Future.delayed(const Duration(milliseconds: 1200)),
     ]);
 
     if (!mounted) return;
 
     final Widget target;
-    if (isLoggedIn) {
+    if (updateResult != null && updateResult!.updateRequired) {
+      target = ForceUpdateScreen(updateResult: updateResult!);
+    } else if (isLoggedIn) {
       if (accountType == 'partner') {
         target = const DeliveryHomePage();
       } else {

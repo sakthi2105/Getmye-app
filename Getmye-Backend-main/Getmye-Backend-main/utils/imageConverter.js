@@ -1,78 +1,45 @@
-const sharp = require('sharp');
-const axios = require('axios');
+const { uploadImageToS3 } = require('./s3Storage');
 
 /**
  * Converts any image (base64 data URI, raw base64, or HTTP/HTTPS image URL)
- * into a WebP data URI (`data:image/webp;base64,...`).
+ * to optimized WebP, uploads it to AWS S3, and returns `{ image_base64: null, image_url }`.
  *
- * Returns `{ image_base64, image_url }`:
- * - If conversion succeeds, `image_base64` is `data:image/webp;base64,...` and `image_url` is `null`
- *   so clients always render the converted WebP image.
- * - If `image_url` is a local asset path (e.g. `assets/...`), it is left untouched.
- * - If fetching an external `image_url` fails, the original `image_url` is preserved as fallback.
+ * - Local asset paths (`assets/...`) are preserved in `image_url` untouched.
+ * - If S3 upload succeeds, `image_url` is the S3 URL and `image_base64` is `null`
+ *   so only the path URL is stored in MongoDB.
  */
-async function convertToWebp({ image_base64, image_url, quality = 78, maxWidth = 1200, maxHeight = 800 } = {}) {
-  let inputBuffer = null;
+async function convertToWebp({
+  image_base64,
+  image_url,
+  folder = 'banners',
+  filenamePrefix = 'banner',
+  quality = 80,
+  maxWidth = 1200,
+  maxHeight = 800
+} = {}) {
+  const source =
+    (image_base64 && typeof image_base64 === 'string' && image_base64.trim() !== '')
+      ? image_base64.trim()
+      : (image_url && typeof image_url === 'string' && image_url.trim() !== '')
+        ? image_url.trim()
+        : null;
 
-  if (image_base64 && typeof image_base64 === 'string' && image_base64.trim() !== '') {
-    const trimmed = image_base64.trim();
-    const base64Data = trimmed.includes(',') ? trimmed.split(',').slice(1).join(',') : trimmed;
-    inputBuffer = Buffer.from(base64Data, 'base64');
-
-    if (!inputBuffer.length) {
-      throw new Error('Invalid base64 image data');
-    }
-
-    const webpBuffer = await sharp(inputBuffer)
-      .rotate()
-      .resize({ width: maxWidth, height: maxHeight, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality })
-      .toBuffer();
-
-    return {
-      image_base64: `data:image/webp;base64,${webpBuffer.toString('base64')}`,
-      image_url: null
-    };
+  if (!source) {
+    return { image_base64: null, image_url: null };
   }
 
-  if (image_url && typeof image_url === 'string' && image_url.trim() !== '') {
-    const trimmedUrl = image_url.trim();
-    if (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')) {
-      try {
-        const response = await axios.get(trimmedUrl, {
-          responseType: 'arraybuffer',
-          timeout: 10000
-        });
-        inputBuffer = Buffer.from(response.data);
-        const webpBuffer = await sharp(inputBuffer)
-          .rotate()
-          .resize({ width: maxWidth, height: maxHeight, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality })
-          .toBuffer();
-
-        return {
-          image_base64: `data:image/webp;base64,${webpBuffer.toString('base64')}`,
-          image_url: null
-        };
-      } catch (err) {
-        console.warn(`⚠️ Could not fetch/convert image_url (${trimmedUrl}) to WebP, keeping URL:`, err.message);
-        return {
-          image_base64: null,
-          image_url: trimmedUrl
-        };
-      }
-    }
-
-    // Local asset path (e.g. assets/...)
-    return {
-      image_base64: null,
-      image_url: trimmedUrl
-    };
-  }
+  const uploaded = await uploadImageToS3(source, {
+    folder,
+    filenamePrefix,
+    quality,
+    maxWidth,
+    maxHeight,
+    fetchExternal: true
+  });
 
   return {
     image_base64: null,
-    image_url: null
+    image_url: uploaded.url
   };
 }
 

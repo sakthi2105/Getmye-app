@@ -11,6 +11,14 @@ const appScheduleSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  start_date: {
+    type: String,
+    default: '' // Optional YYYY-MM-DD (IST)
+  },
+  end_date: {
+    type: String,
+    default: '' // Optional YYYY-MM-DD (IST)
+  },
   start_time: {
     type: String,
     default: '12:30' // 24-hour format HH:mm

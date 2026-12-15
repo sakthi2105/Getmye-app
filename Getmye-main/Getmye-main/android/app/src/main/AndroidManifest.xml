@@ -102,6 +102,14 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="credpay"/>
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="market"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
         <package android:name="com.google.android.apps.nbu.paisa.user"/>
         <package android:name="com.phonepe.app"/>
         <package android:name="net.one97.paytm"/>

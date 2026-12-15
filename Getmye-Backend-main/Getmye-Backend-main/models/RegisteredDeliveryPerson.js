@@ -22,30 +22,36 @@ const RegisteredDeliveryPersonSchema = new mongoose.Schema({
   },
   email: {
     type: String,
-    default: ''
+    default: '',
+    lowercase: true,
+    trim: true,
+    index: true
   },
   address: {
     type: String,
     default: ''
   },
+  // Stores S3 image URL string (Mixed preserves compatibility with legacy Buffer records)
   profile_picture: {
-    type: Buffer,
+    type: mongoose.Schema.Types.Mixed,
     default: null
   },
   aadhar_number: {
     type: String,
     default: ''
   },
+  // Stores S3 image URL string (Mixed preserves compatibility with legacy Buffer records)
   aadhar_proof_picture: {
-    type: Buffer,
+    type: mongoose.Schema.Types.Mixed,
     default: null
   },
   pancard_number: {
     type: String,
     default: ''
   },
+  // Stores S3 image URL string (Mixed preserves compatibility with legacy Buffer records)
   pancard_proof_picture: {
-    type: Buffer,
+    type: mongoose.Schema.Types.Mixed,
     default: null
   },
   verification_time_slot: {
@@ -116,6 +122,14 @@ const RegisteredDeliveryPersonSchema = new mongoose.Schema({
   reset_otp_expires_at: {
     type: Date,
     default: null
+  },
+  reset_otp_sent_at: {
+    type: Date,
+    default: null
+  },
+  reset_otp_attempts: {
+    type: Number,
+    default: 0
   }
 }, {
   collection: 'registered delivery person',

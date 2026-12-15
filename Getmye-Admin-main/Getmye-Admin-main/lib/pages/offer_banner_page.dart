@@ -41,7 +41,9 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   String _selectedUploadTab = 'device'; // 'device', 'presets', 'url', 'base64'
   String? _previewImage; // Can be URL or Base64 or preset asset
 
-  // App Operational Schedule States (Start & End Time Window)
+  // App Operational Schedule States (Start & End Date + Time Window)
+  DateTime? _startDate;
+  DateTime? _endDate;
   TimeOfDay _startTime = const TimeOfDay(hour: 12, minute: 30);
   TimeOfDay _endTime = const TimeOfDay(hour: 12, minute: 45);
   bool _isScheduleEnabled = true;
@@ -846,6 +848,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
             _secondsUntilOpen = decoded['seconds_until_open'] ?? 0;
             _isScheduleEnabled = decoded['is_schedule_enabled'] ?? true;
             _manualOverride = decoded['manual_override'] ?? 'auto';
+            _startDate = _parseDateString(decoded['start_date']);
+            _endDate = _parseDateString(decoded['end_date']);
             if (decoded['start_time'] != null) {
               _startTime = _parseTimeOfDay(decoded['start_time']);
             }
@@ -910,25 +914,96 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
 
   String _formatSeconds(int totalSec) {
     if (totalSec <= 0) return "00:00";
-    final h = totalSec ~/ 3600;
+    final d = totalSec ~/ 86400;
+    final h = (totalSec % 86400) ~/ 3600;
     final m = (totalSec % 3600) ~/ 60;
     final s = totalSec % 60;
+    if (d > 0) {
+      return '${d}d ${h.toString().padLeft(2, '0')}h ${m.toString().padLeft(2, '0')}m';
+    }
     if (h > 0) {
       return '${h}h ${m.toString().padLeft(2, '0')}m';
     }
     return '${m.toString().padLeft(2, '0')}m ${s.toString().padLeft(2, '0')}s';
   }
 
+  DateTime? _parseDateString(dynamic val) {
+    if (val == null) return null;
+    final raw = val.toString().trim();
+    if (raw.isEmpty) return null;
+    return DateTime.tryParse(raw);
+  }
+
+  String _toIsoDate(DateTime dt) {
+    return '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+  }
+
+  String _formatDisplayDate(DateTime? dt, String fallback) {
+    if (dt == null) return fallback;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  Future<void> _selectStartDate() async {
+    final now = DateTime.now();
+    final initial = _startDate ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2025, 1, 1),
+      lastDate: DateTime(2035, 12, 31),
+      helpText: 'SELECT STORE ACTIVE START DATE',
+    );
+    if (picked != null) {
+      setState(() {
+        _startDate = picked;
+        if (_endDate != null && _endDate!.isBefore(picked)) {
+          _endDate = picked;
+        }
+      });
+    }
+  }
+
+  Future<void> _selectEndDate() async {
+    final now = DateTime.now();
+    final minDate = _startDate ?? DateTime(2025, 1, 1);
+    final initial = (_endDate != null && !_endDate!.isBefore(minDate)) ? _endDate! : (_startDate ?? now);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: minDate,
+      lastDate: DateTime(2035, 12, 31),
+      helpText: 'SELECT STORE ACTIVE END DATE',
+    );
+    if (picked != null) {
+      setState(() => _endDate = picked);
+    }
+  }
+
   Future<void> _saveSchedule() async {
+    if (_startDate != null && _endDate != null && _endDate!.isBefore(_startDate!)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('End Date cannot be earlier than Start Date.'),
+          backgroundColor: AdminColors.danger,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSavingSchedule = true);
     try {
       final startStr = '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}';
       final endStr = '${_endTime.hour.toString().padLeft(2, '0')}:${_endTime.minute.toString().padLeft(2, '0')}';
+      final startDateStr = _startDate != null ? _toIsoDate(_startDate!) : '';
+      final endDateStr = _endDate != null ? _toIsoDate(_endDate!) : '';
 
       final res = await http.post(
         AdminApiConfig.scheduleUpdate,
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
+          'start_date': startDateStr,
+          'end_date': endDateStr,
           'start_time': startStr,
           'end_time': endStr,
           'is_schedule_enabled': _isScheduleEnabled,
@@ -940,13 +1015,16 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
       setState(() => _isSavingSchedule = false);
 
       if (res.statusCode == 200) {
+        final dateSummary = (startDateStr.isNotEmpty || endDateStr.isNotEmpty)
+            ? ' (${startDateStr.isEmpty ? "Any" : startDateStr} to ${endDateStr.isEmpty ? "Any" : endDateStr})'
+            : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Row(
               children: [
                 const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
                 const SizedBox(width: 8),
-                Text('Store Operating Window saved: $startStr - $endStr!'),
+                Expanded(child: Text('Store Operating Window saved: $startStr - $endStr$dateSummary!')),
               ],
             ),
             backgroundColor: AdminColors.success,
@@ -1448,6 +1526,9 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   Widget _buildStoreScheduleSection() {
     final startFormatted = '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}';
     final endFormatted = '${_endTime.hour.toString().padLeft(2, '0')}:${_endTime.minute.toString().padLeft(2, '0')}';
+    final dateRangeText = (_startDate != null || _endDate != null)
+        ? '${_formatDisplayDate(_startDate, "Any")} – ${_formatDisplayDate(_endDate, "Any")}'
+        : 'All Days';
     final isOnline = _isStoreCurrentlyOnline;
 
     return Container(
@@ -1502,7 +1583,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Server Time (IST): ${_serverCurrentTimeIst.isNotEmpty ? _serverCurrentTimeIst : "Syncing..."}  •  Active Window: $startFormatted – $endFormatted',
+                        'Server Time (IST): ${_serverCurrentTimeIst.isNotEmpty ? _serverCurrentTimeIst : "Syncing..."}  •  Active Window: $startFormatted – $endFormatted  •  Dates: $dateRangeText',
                         style: const TextStyle(
                           fontSize: 11,
                           color: AdminColors.textSecondary,
@@ -1546,7 +1627,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
           ),
           const SizedBox(height: 16),
 
-          // Time Pickers Row
+          // Date & Time Pickers Container
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -1554,7 +1635,140 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: AdminColors.border),
             ),
-            child: Row(
+            child: Column(
+              children: [
+                // Start Date & End Date Row
+                Row(
+                  children: [
+                    // Start Date Card
+                    Expanded(
+                      child: InkWell(
+                        onTap: _selectStartDate,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AdminColors.primary.withOpacity(0.3)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Row(
+                                    children: [
+                                      Icon(Icons.event_available_rounded, size: 14, color: AdminColors.primary),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'START DATE',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: AdminColors.primaryDark,
+                                          letterSpacing: 0.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (_startDate != null)
+                                    InkWell(
+                                      onTap: () => setState(() => _startDate = null),
+                                      child: const Icon(Icons.close_rounded, size: 16, color: AdminColors.textMuted),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    _formatDisplayDate(_startDate, 'All Days (No Start)'),
+                                    style: TextStyle(
+                                      fontSize: _startDate != null ? 16 : 13.5,
+                                      fontWeight: _startDate != null ? FontWeight.w900 : FontWeight.w700,
+                                      color: _startDate != null ? AdminColors.textPrimary : AdminColors.textSecondary,
+                                    ),
+                                  ),
+                                  const Icon(Icons.calendar_month_rounded, size: 18, color: AdminColors.primary),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: Icon(Icons.arrow_forward_rounded, color: AdminColors.textMuted, size: 20),
+                    ),
+                    // End Date Card
+                    Expanded(
+                      child: InkWell(
+                        onTap: _selectEndDate,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFEA580C).withOpacity(0.3)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Row(
+                                    children: [
+                                      Icon(Icons.event_busy_rounded, size: 14, color: Color(0xFFEA580C)),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'END DATE',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF9A3412),
+                                          letterSpacing: 0.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (_endDate != null)
+                                    InkWell(
+                                      onTap: () => setState(() => _endDate = null),
+                                      child: const Icon(Icons.close_rounded, size: 16, color: AdminColors.textMuted),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    _formatDisplayDate(_endDate, 'No End Date'),
+                                    style: TextStyle(
+                                      fontSize: _endDate != null ? 16 : 13.5,
+                                      fontWeight: _endDate != null ? FontWeight.w900 : FontWeight.w700,
+                                      color: _endDate != null ? AdminColors.textPrimary : AdminColors.textSecondary,
+                                    ),
+                                  ),
+                                  const Icon(Icons.calendar_month_rounded, size: 18, color: Color(0xFFEA580C)),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                // Start Time & End Time Row
+                Row(
               children: [
                 // Start Time Card
                 Expanded(
@@ -1660,6 +1874,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                     ),
                   ),
                 ),
+              ],
+            ),
               ],
             ),
           ),
