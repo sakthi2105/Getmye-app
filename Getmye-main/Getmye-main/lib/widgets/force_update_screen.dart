@@ -159,7 +159,7 @@ class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
                               )
                             : const Icon(Icons.shop_rounded, size: 20),
                         label: Text(
-                          _isOpeningStore ? 'Opening Play Store...' : 'Update on Google Play',
+                          _isOpeningStore ? 'Opening Play Store...' : 'Update Now',
                           style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,

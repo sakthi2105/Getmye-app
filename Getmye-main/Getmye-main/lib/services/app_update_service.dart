@@ -46,8 +46,10 @@ class AppUpdateService {
   static const String defaultPlayStoreUrl =
       'https://play.google.com/store/apps/details?id=com.getmye.app';
   static const String _marketUrl = 'market://details?id=com.getmye.app';
-  static const String fallbackVersionName = '1.0.3';
-  static const int fallbackVersionCode = 5;
+  static const String fallbackVersionName = '1.0.4';
+  static const int fallbackVersionCode = 6;
+  static const String defaultMinVersion = '1.0.4';
+  static const int defaultMinBuild = 6;
 
   bool isForceUpdateUiActive = false;
   DateTime? _lastResumeCheckAt;
@@ -86,6 +88,22 @@ class AppUpdateService {
     return 0;
   }
 
+  AppUpdateResult _buildDefaultFallbackResult(AppVersionInfo installed) {
+    final bool needsUpdate = installed.versionCode < defaultMinBuild ||
+        compareSemver(installed.versionName, defaultMinVersion) < 0;
+    return AppUpdateResult(
+      updateRequired: needsUpdate,
+      currentVersion: installed.versionName,
+      currentBuild: installed.versionCode,
+      latestVersion: defaultMinVersion,
+      latestBuild: defaultMinBuild,
+      playStoreUrl: defaultPlayStoreUrl,
+      title: 'Update Available',
+      message:
+          'A newer version of Getmye is available on Google Play. Please update now to continue.',
+    );
+  }
+
   Future<AppUpdateResult?> checkForUpdate() async {
     final installed = await getInstalledVersion();
     try {
@@ -94,15 +112,21 @@ class AppUpdateService {
         build: installed.versionCode,
       );
       final res = await http.get(uri).timeout(const Duration(seconds: 5));
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) {
+        return _buildDefaultFallbackResult(installed);
+      }
 
       final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['fallback'] == true) {
+        return _buildDefaultFallbackResult(installed);
+      }
+
       final forceUpdate = data['force_update'] == true;
-      final minVersion = (data['min_version'] ?? installed.versionName).toString().trim();
+      final minVersion = (data['min_version'] ?? defaultMinVersion).toString().trim();
       final latestVersion = (data['latest_version'] ?? minVersion).toString().trim();
       final minBuild = (data['min_build_number'] is int)
           ? data['min_build_number'] as int
-          : int.tryParse('${data['min_build_number'] ?? 0}') ?? 0;
+          : int.tryParse('${data['min_build_number'] ?? defaultMinBuild}') ?? defaultMinBuild;
       final latestBuild = (data['latest_build_number'] is int)
           ? data['latest_build_number'] as int
           : int.tryParse('${data['latest_build_number'] ?? minBuild}') ?? minBuild;
@@ -124,14 +148,14 @@ class AppUpdateService {
         latestVersion: latestVersion,
         latestBuild: latestBuild,
         playStoreUrl: storeUrl.isNotEmpty ? storeUrl : defaultPlayStoreUrl,
-        title: (data['title'] ?? 'Update Required').toString(),
+        title: (data['title'] ?? 'Update Available').toString(),
         message: (data['message'] ??
-                'A newer version of Getmye is available on Google Play. Please update to continue.')
+                'A newer version of Getmye is available on Google Play. Please update now to continue.')
             .toString(),
       );
     } catch (e) {
       debugPrint('AppUpdateService.checkForUpdate error: $e');
-      return null;
+      return _buildDefaultFallbackResult(installed);
     }
   }
 

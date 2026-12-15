@@ -22,10 +22,10 @@ async function getOrCreateVersionConfig() {
   if (!config) {
     config = new AppVersion({
       config_id: 'DEFAULT_APP_VERSION',
-      min_version: process.env.MIN_APP_VERSION || '1.0.3',
-      latest_version: process.env.LATEST_APP_VERSION || '1.0.3',
-      min_build_number: parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 5,
-      latest_build_number: parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || 5,
+      min_version: process.env.MIN_APP_VERSION || '1.0.4',
+      latest_version: process.env.LATEST_APP_VERSION || '1.0.4',
+      min_build_number: parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 6,
+      latest_build_number: parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || 6,
       force_update: process.env.FORCE_APP_UPDATE !== 'false',
       play_store_url: PLAY_STORE_URL
     });
