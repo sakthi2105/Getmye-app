@@ -5,21 +5,21 @@ const WaitingCustomer = require('../models/WaitingCustomer');
 const Notification = require('../models/Notification');
 const { getNextSequence } = require('../models/Counter');
 
-// Kumbakonam Town Geofence Definition
-const KUMBAKONAM_GEOFENCE = {
-  center: {
-    latitude: 10.9601,
-    longitude: 79.3845
-  },
-  maxRadiusKm: 5.0, // 5 km — Progressive ring dispatch boundary for Kumbakonam
-  errorMessage: "Sorry, our service is currently unavailable in your location. We’re planning to expand to your area in the future. Thank you for your patience and understanding!"
-};
-
 // Kumbakonam Mahamaham Kulam (Tank) Center Definition
 const MAHAMAHAM_KULAM_CENTER = {
   latitude: 10.9585,
   longitude: 79.3820,
   name: "Kumbakonam Mahamaham Kulam Center"
+};
+
+// Kumbakonam Geofence Definition (5 km radius centered on Mahamaham Tank)
+const KUMBAKONAM_GEOFENCE = {
+  center: {
+    latitude: MAHAMAHAM_KULAM_CENTER.latitude,
+    longitude: MAHAMAHAM_KULAM_CENTER.longitude
+  },
+  maxRadiusKm: 5.0, // 5 km — Service availability & dispatch boundary centered at Mahamaham Tank
+  errorMessage: "Sorry, our service is currently unavailable in your location. We’re planning to expand to your area in the future. Thank you for your patience and understanding!"
 };
 
 // Progressive Ring Dispatch — Expanding radius rings (500m → 1km → 2km → 3.5km → 5km)

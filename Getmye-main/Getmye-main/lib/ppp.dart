@@ -17,6 +17,7 @@ import 'package:flutter_application_1/profile.dart';
 import 'delivery_bill_flow.dart';
 import 'address.dart';
 import 'api_config.dart';
+import 'services/geofence_service.dart';
 import 'services/order_chat_sheet.dart';
 import 'services/app_notification_service.dart';
 import 'services/alarm_service.dart';
@@ -230,83 +231,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isFetchingRiderLoc = false;
   List<Map<String, dynamic>> _inOrderChatMessages = [];
   GoogleMapController? _trackingMapController;
-  LatLng _customerLocation = const LatLng(10.9601, 79.3845);
+  LatLng _customerLocation = const LatLng(
+    GeofenceService.mahamahamTankLat,
+    GeofenceService.mahamahamTankLng,
+  );
+  bool _hasVerifiedCustomerCoords = false;
   LatLng _riderLocation = const LatLng(10.9620, 79.3860);
 
   bool _isLocationInKumbakonam(double lat, double lng) {
-    return true;
+    return GeofenceService.isWithinServiceArea(lat, lng);
   }
 
-  void _showGeofenceRestrictionDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder:
-          (ctx) => AlertDialog(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
+  void _showGeofenceRestrictionDialog({String? message}) {
+    GeofenceService.showServiceUnavailableDialog(context, message: message);
+  }
+
+  Future<bool> _ensureOrderLocationAllowed() async {
+    if (!_hasVerifiedCustomerCoords ||
+        !GeofenceService.isValidCoordinate(
+          _customerLocation.latitude,
+          _customerLocation.longitude,
+        )) {
+      await _requestLiveLocation(silent: false, forceOverrideAddress: false);
+    }
+
+    if (!_hasVerifiedCustomerCoords ||
+        !GeofenceService.isValidCoordinate(
+          _customerLocation.latitude,
+          _customerLocation.longitude,
+        )) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Unable to verify your delivery location. Please enable GPS or select a valid delivery address.",
             ),
-            backgroundColor: Colors.white,
-            contentPadding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-            title: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEF4444).withValues(alpha: 0.12),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.location_off_rounded,
-                    color: Color(0xFFEF4444),
-                    size: 28,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text(
-                    "Service Area Alert",
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            content: const Text(
-              "Sorry, our service is currently unavailable in your location.",
-              style: TextStyle(
-                fontSize: 14,
-                height: 1.5,
-                color: AppColors.textPrimary,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            actions: [
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 0,
-                  ),
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text(
-                    "Got it",
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-                  ),
-                ),
-              ),
-            ],
+            backgroundColor: AppColors.danger,
+            behavior: SnackBarBehavior.floating,
           ),
-    );
+        );
+      }
+      return false;
+    }
+
+    if (!_isLocationInKumbakonam(
+      _customerLocation.latitude,
+      _customerLocation.longitude,
+    )) {
+      if (mounted) {
+        _showGeofenceRestrictionDialog();
+      }
+      return false;
+    }
+
+    return true;
   }
 
   final ScrollController _scrollController = ScrollController();
@@ -1129,9 +1107,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
     }
 
-    if (lat != null && lng != null) {
+    if (GeofenceService.isValidCoordinate(lat, lng)) {
       setState(() {
-        _customerLocation = LatLng(lat, lng);
+        _customerLocation = LatLng(lat!, lng!);
+        _hasVerifiedCustomerCoords = true;
         _riderLocation = LatLng(lat + 0.003, lng + 0.003);
       });
     }
@@ -2149,6 +2128,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) {
           setState(() {
             _customerLocation = LatLng(curPos.latitude, curPos.longitude);
+            _hasVerifiedCustomerCoords = GeofenceService.isValidCoordinate(
+              curPos.latitude,
+              curPos.longitude,
+            );
             _riderLocation = LatLng(
               curPos.latitude + 0.003,
               curPos.longitude + 0.003,
@@ -2157,6 +2140,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _trackingMapController?.animateCamera(
             CameraUpdate.newLatLngZoom(_customerLocation, 15.0),
           );
+          if (!silent &&
+              !_isLocationInKumbakonam(curPos.latitude, curPos.longitude)) {
+            _showGeofenceRestrictionDialog();
+          }
         }
 
         String road = "";
@@ -3196,6 +3183,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           final lng =
                                               (addr['longitude'] as num)
                                                   .toDouble();
+                                          if (GeofenceService.isValidCoordinate(
+                                                lat,
+                                                lng,
+                                              ) &&
+                                              !_isLocationInKumbakonam(
+                                                lat,
+                                                lng,
+                                              )) {
+                                            if (mounted) {
+                                              _showGeofenceRestrictionDialog();
+                                            }
+                                            return;
+                                          }
                                           await p.setDouble(
                                             'customer_latitude',
                                             lat,
@@ -3210,12 +3210,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                 lat,
                                                 lng,
                                               );
+                                              _hasVerifiedCustomerCoords =
+                                                  GeofenceService.isValidCoordinate(
+                                                    lat,
+                                                    lng,
+                                                  );
                                               _riderLocation = LatLng(
                                                 lat + 0.003,
                                                 lng + 0.003,
                                               );
                                             });
                                           }
+                                        } else if (mounted) {
+                                          setState(() {
+                                            _hasVerifiedCustomerCoords = false;
+                                          });
                                         }
 
                                         if (userId != null && addId != null) {
@@ -4337,14 +4346,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     )
                                     .trim();
 
-                            final orderLat = _customerLocation.latitude;
-                            final orderLng = _customerLocation.longitude;
-
-                            if (!_isLocationInKumbakonam(orderLat, orderLng)) {
-                              Navigator.pop(sheetContext);
-                              _showGeofenceRestrictionDialog();
+                            if (!await _ensureOrderLocationAllowed()) {
                               return;
                             }
+
+                            final orderLat = _customerLocation.latitude;
+                            final orderLng = _customerLocation.longitude;
 
                             await _executeConfirmFirstTimeOfferOrder(
                               offerTitle: offerTitle,
@@ -4479,11 +4486,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) {
           if (Navigator.canPop(sheetContext)) Navigator.pop(sheetContext);
           if (isGeofenceErr) {
-            _showGeofenceRestrictionDialog();
+            _showGeofenceRestrictionDialog(
+              message: data['message']?.toString(),
+            );
           } else {
             final errMsg =
-                data['error'] ??
                 data['message'] ??
+                data['error'] ??
                 'Failed to create order on server';
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
@@ -6168,15 +6177,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         )
                         .trim();
 
+                // 🛑 Strict 5 km Geofencing around Mahamaham Tank
+                if (!await _ensureOrderLocationAllowed()) {
+                  return;
+                }
+
                 // ⚡ Fast: Live GPS coordinates of selected customer address
                 final orderLat = _customerLocation.latitude;
                 final orderLng = _customerLocation.longitude;
-
-                // 🛑 Strict Geofencing: Initially launching exclusively in Kumbakonam town
-                if (!_isLocationInKumbakonam(orderLat, orderLng)) {
-                  _showGeofenceRestrictionDialog();
-                  return;
-                }
 
                 // Show searching immediately with clean partner state
                 setState(() {
@@ -6257,11 +6265,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         showDeliveryDetails = false;
                       });
                       if (isGeofenceErr) {
-                        _showGeofenceRestrictionDialog();
+                        _showGeofenceRestrictionDialog(
+                          message: data['message']?.toString(),
+                        );
                       } else {
                         final errMsg =
-                            data['error'] ??
                             data['message'] ??
+                            data['error'] ??
                             'Failed to create order on server';
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
@@ -7637,13 +7647,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             .replaceAll(RegExp(r'\bmathi,?\s*', caseSensitive: false), '')
             .trim();
 
-    final orderLat = _customerLocation.latitude;
-    final orderLng = _customerLocation.longitude;
-
-    if (!_isLocationInKumbakonam(orderLat, orderLng)) {
-      _showGeofenceRestrictionDialog();
+    if (!await _ensureOrderLocationAllowed()) {
       return;
     }
+
+    final orderLat = _customerLocation.latitude;
+    final orderLng = _customerLocation.longitude;
 
     setState(() {
       showDeliveryDetails = true;
@@ -7721,11 +7730,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             showDeliveryDetails = false;
           });
           if (isGeofenceErr) {
-            _showGeofenceRestrictionDialog();
+            _showGeofenceRestrictionDialog(
+              message: data['message']?.toString(),
+            );
           } else {
             final errMsg =
-                data['error'] ??
                 data['message'] ??
+                data['error'] ??
                 'Failed to create order on server';
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(

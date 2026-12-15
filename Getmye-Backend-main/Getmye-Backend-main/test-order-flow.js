@@ -54,13 +54,15 @@ console.log('   calculateDistanceKm tests passed ✅\n');
 // 2. Test isWithinKumbakonam (Strict location-based check)
 console.log('2️⃣ Testing isWithinKumbakonam...');
 
-// Inside: Kumbakonam Town Center
-assert.strictEqual(isWithinKumbakonam(10.9601, 79.3845), true, 'Center must be inside');
-// Inside: Darasuram (approx 4 km away)
-assert.strictEqual(isWithinKumbakonam(10.9500, 79.3550), true, 'Darasuram must be inside');
-// Inside: Swamimalai (approx 7 km away)
-assert.strictEqual(isWithinKumbakonam(10.9550, 79.3250), true, 'Swamimalai must be inside');
+// Inside: Mahamaham Tank Center (0 km)
+assert.strictEqual(isWithinKumbakonam(10.9585, 79.3820), true, 'Mahamaham Tank center must be inside');
+// Inside: Kumbakonam Town Hall / Bus Stand area (< 1 km)
+assert.strictEqual(isWithinKumbakonam(10.9601, 79.3845), true, 'Town center must be inside');
+// Inside: Darasuram (~3.1 km from Mahamaham Tank)
+assert.strictEqual(isWithinKumbakonam(10.9500, 79.3550), true, 'Darasuram must be inside 5km');
 
+// Outside (> 5 km): Swamimalai (~6.2 km from Mahamaham Tank)
+assert.strictEqual(isWithinKumbakonam(10.9550, 79.3250), false, 'Swamimalai (>5km) must be outside');
 // Outside: Thanjavur
 assert.strictEqual(isWithinKumbakonam(10.7870, 79.1378), false, 'Thanjavur must be outside');
 // Outside: Mayiladuthurai
