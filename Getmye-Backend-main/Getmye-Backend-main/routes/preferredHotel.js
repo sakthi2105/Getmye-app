@@ -3,6 +3,11 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const PreferredHotel = require('../models/PreferredHotel');
 const Counter = require('../models/Counter');
+const cache = require('../utils/cache');
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_KEY_ACTIVE = 'preferredHotels:active';
+const CACHE_KEY_ALL = 'preferredHotels:all';
 
 // Helper to generate custom sequence ID e.g. HTL-001
 async function getNextSequence(name, prefix = 'HTL-', pad = 3) {
@@ -41,6 +46,11 @@ const DEFAULT_HOTELS = [
 // GET /api/preferred-hotels/active - Used by Customer App dropdown
 router.get('/active', async (req, res) => {
   try {
+    const cached = cache.get(CACHE_KEY_ACTIVE);
+    if (cached) {
+      return res.json(cached);
+    }
+
     const totalCount = await PreferredHotel.countDocuments();
     if (totalCount === 0) {
       for (const h of DEFAULT_HOTELS) {
@@ -50,9 +60,12 @@ router.get('/active', async (req, res) => {
     }
 
     const hotels = await PreferredHotel.find({ is_active: true })
-      .sort({ order_index: 1, created_at: 1 });
+      .sort({ order_index: 1, created_at: 1 })
+      .lean();
 
-    res.json({ success: true, count: hotels.length, hotels });
+    const payload = { success: true, count: hotels.length, hotels };
+    cache.set(CACHE_KEY_ACTIVE, payload, CACHE_TTL_MS);
+    res.json(payload);
   } catch (err) {
     console.error('Error fetching active preferred hotels:', err);
     res.status(500).json({ error: 'Failed to fetch active preferred hotels' });
@@ -62,6 +75,11 @@ router.get('/active', async (req, res) => {
 // GET /api/preferred-hotels/all - Used by Admin Portal
 router.get('/all', async (req, res) => {
   try {
+    const cached = cache.get(CACHE_KEY_ALL);
+    if (cached) {
+      return res.json(cached);
+    }
+
     const totalCount = await PreferredHotel.countDocuments();
     if (totalCount === 0) {
       for (const h of DEFAULT_HOTELS) {
@@ -70,8 +88,10 @@ router.get('/all', async (req, res) => {
       }
     }
 
-    const hotels = await PreferredHotel.find().sort({ order_index: 1, created_at: 1 });
-    res.json({ success: true, count: hotels.length, hotels });
+    const hotels = await PreferredHotel.find().sort({ order_index: 1, created_at: 1 }).lean();
+    const payload = { success: true, count: hotels.length, hotels };
+    cache.set(CACHE_KEY_ALL, payload, CACHE_TTL_MS);
+    res.json(payload);
   } catch (err) {
     console.error('Error fetching all preferred hotels:', err);
     res.status(500).json({ error: 'Failed to fetch preferred hotels' });
@@ -97,6 +117,7 @@ router.post('/add', async (req, res) => {
       is_active: true
     });
 
+    cache.clearPrefix('preferredHotels:');
     res.status(201).json({ success: true, hotel });
   } catch (err) {
     console.error('Error adding preferred hotel:', err);
@@ -119,6 +140,7 @@ router.put('/:id', async (req, res) => {
     if (order_index !== undefined) hotel.order_index = Number(order_index);
 
     await hotel.save();
+    cache.clearPrefix('preferredHotels:');
     res.json({ success: true, hotel });
   } catch (err) {
     console.error('Error updating preferred hotel:', err);
@@ -135,6 +157,7 @@ router.patch('/toggle/:id', async (req, res) => {
     }
     hotel.is_active = !hotel.is_active;
     await hotel.save();
+    cache.clearPrefix('preferredHotels:');
     res.json({ success: true, hotel });
   } catch (err) {
     console.error('Error toggling preferred hotel:', err);
@@ -149,6 +172,7 @@ router.delete('/:id', async (req, res) => {
     if (!deleted) {
       return res.status(404).json({ error: 'Preferred hotel not found' });
     }
+    cache.clearPrefix('preferredHotels:');
     res.json({ success: true, message: 'Preferred hotel deleted' });
   } catch (err) {
     console.error('Error deleting preferred hotel:', err);

@@ -4,6 +4,11 @@ const mongoose = require('mongoose');
 const QuickCraving = require('../models/QuickCraving');
 const Counter = require('../models/Counter');
 const { convertToWebp } = require('../utils/imageConverter');
+const cache = require('../utils/cache');
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_KEY_ACTIVE = 'quickCravings:active';
+const CACHE_KEY_ALL = 'quickCravings:all';
 
 // Helper to generate custom sequence ID e.g. CRV-001
 async function getNextSequence(name, prefix = 'CRV-', pad = 3) {
@@ -166,16 +171,23 @@ async function seedDefaultCravingsIfEmpty() {
 // GET /api/quick-cravings/active - Customer App reads active cravings
 router.get('/active', async (req, res) => {
   try {
+    const cached = cache.get(CACHE_KEY_ACTIVE);
+    if (cached) {
+      return res.json(cached);
+    }
+
     await seedDefaultCravingsIfEmpty();
     const cravings = await QuickCraving.find({ is_active: true })
       .sort({ order_index: 1, updated_at: -1 })
       .lean();
 
-    res.json({
+    const payload = {
       success: true,
       count: cravings.length,
       cravings
-    });
+    };
+    cache.set(CACHE_KEY_ACTIVE, payload, CACHE_TTL_MS);
+    res.json(payload);
   } catch (err) {
     console.error('Error fetching active quick cravings:', err);
     res.status(500).json({ error: 'Failed to fetch quick cravings' });
@@ -185,16 +197,23 @@ router.get('/active', async (req, res) => {
 // GET /api/quick-cravings/all - Admin Portal reads all cravings
 router.get('/all', async (req, res) => {
   try {
+    const cached = cache.get(CACHE_KEY_ALL);
+    if (cached) {
+      return res.json(cached);
+    }
+
     await seedDefaultCravingsIfEmpty();
     const cravings = await QuickCraving.find()
       .sort({ order_index: 1, updated_at: -1 })
       .lean();
 
-    res.json({
+    const payload = {
       success: true,
       count: cravings.length,
       cravings
-    });
+    };
+    cache.set(CACHE_KEY_ALL, payload, CACHE_TTL_MS);
+    res.json(payload);
   } catch (err) {
     console.error('Error fetching all quick cravings:', err);
     res.status(500).json({ error: 'Failed to fetch quick cravings' });
@@ -243,6 +262,7 @@ router.post('/upload', async (req, res) => {
     });
 
     await newCraving.save();
+    cache.clearPrefix('quickCravings:');
     res.status(201).json({
       success: true,
       message: 'Quick Craving created successfully!',
@@ -286,6 +306,7 @@ router.put('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Quick Craving not found' });
     }
 
+    cache.clearPrefix('quickCravings:');
     res.json({
       success: true,
       message: 'Quick Craving updated successfully!',
@@ -308,6 +329,7 @@ router.delete('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Quick Craving not found' });
     }
 
+    cache.clearPrefix('quickCravings:');
     res.json({
       success: true,
       message: 'Quick Craving deleted successfully!',
@@ -332,6 +354,7 @@ router.post('/toggle/:id', async (req, res) => {
 
     craving.is_active = !craving.is_active;
     await craving.save();
+    cache.clearPrefix('quickCravings:');
 
     res.json({
       success: true,

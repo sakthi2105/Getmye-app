@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
@@ -17,6 +18,7 @@ import 'package:flutter_application_1/profile.dart';
 import 'delivery_bill_flow.dart';
 import 'address.dart';
 import 'api_config.dart';
+import 'services/api_cache_service.dart';
 import 'services/order_chat_sheet.dart';
 import 'services/app_notification_service.dart';
 import 'services/alarm_service.dart';
@@ -812,6 +814,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _loadCachedOfferBanner();
     _loadCachedSlidingBanners();
     _loadCachedQuickCravings();
+    _loadCachedPreferredHotels();
     _loadRemainingBiryaniStock();
     _loadActiveOfferBanner();
     _loadActiveSlidingBanners();
@@ -1566,6 +1569,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  // 🏨 Load Preferred Hotels from local cache first, then refresh from Admin Portal
+  Future<void> _loadCachedPreferredHotels() async {
+    final cached = await ApiCacheService.getJson('preferred_hotels_active');
+    if (cached is List && cached.isNotEmpty && mounted && _preferredHotels.isEmpty) {
+      final parsed =
+          cached.whereType<Map>().map((h) => Map<String, dynamic>.from(h)).toList();
+      if (parsed.isNotEmpty) {
+        setState(() {
+          _preferredHotels = parsed;
+        });
+      }
+    }
+  }
+
   // 🏨 Load Preferred Hotels from Admin Portal
   Future<void> _loadPreferredHotels() async {
     try {
@@ -1583,6 +1600,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   .whereType<Map>()
                   .map((h) => Map<String, dynamic>.from(h))
                   .toList();
+          await ApiCacheService.setJson('preferred_hotels_active', parsed);
           if (mounted) {
             setState(() {
               _preferredHotels = parsed;
@@ -5128,17 +5146,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_adminBannerUrl != null &&
         _adminBannerUrl!.trim().isNotEmpty &&
         _adminBannerUrl!.startsWith('http')) {
-      return Image.network(
-        _adminBannerUrl!,
+      return CachedNetworkImage(
+        imageUrl: _adminBannerUrl!,
         fit: BoxFit.cover,
         alignment: Alignment.center,
         filterQuality: FilterQuality.high,
-        gaplessPlayback: true,
-        loadingBuilder: (context, child, loadingProgress) {
-          if (loadingProgress == null) return child;
-          return _buildBannerPlaceholder();
-        },
-        errorBuilder: (_, __, ___) => _buildBannerPlaceholder(),
+        placeholder: (_, __) => _buildBannerPlaceholder(),
+        errorWidget: (_, __, ___) => _buildBannerPlaceholder(),
       );
     }
     return _buildBannerPlaceholder();
@@ -5448,11 +5462,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     if (img.startsWith('http://') || img.startsWith('https://')) {
-      return Image.network(
-        img,
+      return CachedNetworkImage(
+        imageUrl: img,
         fit: BoxFit.cover,
-        gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => placeholderWidget,
+        memCacheWidth: 400,
+        placeholder: (_, __) => placeholderWidget,
+        errorWidget: (_, __, ___) => placeholderWidget,
       );
     } else if (img.startsWith('data:image') ||
         (img.length > 500 && !img.contains('/'))) {
@@ -6394,12 +6409,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     if (img.startsWith('http://') || img.startsWith('https://')) {
-      return Image.network(
-        img,
+      return CachedNetworkImage(
+        imageUrl: img,
         fit: BoxFit.fill,
-        gaplessPlayback: true,
         filterQuality: FilterQuality.high,
-        errorBuilder: (_, __, ___) => fallbackWidget,
+        placeholder: (_, __) => fallbackWidget,
+        errorWidget: (_, __, ___) => fallbackWidget,
       );
     } else if (img.startsWith('data:image') ||
         (img.length > 500 && !img.contains('/'))) {
@@ -9147,13 +9162,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         img = '${ApiConfig.baseUrl}$img';
       }
       if (img.startsWith('http://') || img.startsWith('https://')) {
-        return Image.network(
-          img,
-          cacheWidth: 200,
+        return CachedNetworkImage(
+          imageUrl: img,
+          memCacheWidth: 200,
           fit: BoxFit.cover,
           width: 56,
           height: 56,
-          errorBuilder: (_, __, ___) => _buildFallbackPartnerAvatar(),
+          placeholder: (_, __) => _buildFallbackPartnerAvatar(),
+          errorWidget: (_, __, ___) => _buildFallbackPartnerAvatar(),
         );
       } else if (img.startsWith('file:') ||
           img.contains('\\') ||
@@ -9905,11 +9921,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return Image.memory(base64Decode(base64Str), fit: fit);
       } catch (_) {}
     }
-    return Image.network(
-      path,
-      cacheWidth: 800,
+    return CachedNetworkImage(
+      imageUrl: path,
+      memCacheWidth: 800,
       fit: fit,
-      errorBuilder:
+      errorWidget:
           (_, __, ___) => const Center(
             child: Icon(
               Icons.broken_image_rounded,
@@ -9917,10 +9933,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               size: 40,
             ),
           ),
-      loadingBuilder: (_, child, progress) {
-        if (progress == null) return child;
-        return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-      },
+      placeholder: (_, __) => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
     );
   }
 
@@ -10884,12 +10897,12 @@ class _BikeRoadSearchingAnimationState
     );
 
     if (img.startsWith('http://') || img.startsWith('https://')) {
-      return Image.network(
-        img,
+      return CachedNetworkImage(
+        imageUrl: img,
         fit: fit,
-        gaplessPlayback: true,
         filterQuality: FilterQuality.high,
-        errorBuilder: (_, __, ___) => fallbackWidget,
+        placeholder: (_, __) => fallbackWidget,
+        errorWidget: (_, __, ___) => fallbackWidget,
       );
     } else if (img.startsWith('data:image') ||
         (img.length > 500 && !img.contains('/'))) {

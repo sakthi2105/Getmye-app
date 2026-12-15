@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'theme/app_theme.dart';
 import 'ppp.dart';
@@ -112,11 +113,12 @@ class FoodComboPage extends StatelessWidget {
                       borderRadius: const BorderRadius.vertical(top: Radius.circular(17)),
                       child: AspectRatio(
                         aspectRatio: 1.35,
-                        child: Image.network(
-                          food["image"]!,
-                          cacheWidth: 400,
+                        child: CachedNetworkImage(
+                          imageUrl: food["image"]!,
+                          memCacheWidth: 400,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(color: Colors.grey[200]),
+                          placeholder: (_, __) => Container(color: Colors.grey[100]),
+                          errorWidget: (_, __, ___) => Container(color: Colors.grey[200]),
                         ),
                       ),
                     ),

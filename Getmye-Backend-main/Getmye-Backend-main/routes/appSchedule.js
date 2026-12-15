@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const AppSchedule = require('../models/AppSchedule');
+const cache = require('../utils/cache');
+
+const SCHEDULE_CACHE_KEY = 'appSchedule:default';
+const SCHEDULE_CACHE_TTL_MS = 60 * 1000;
 
 // Helper to get current Indian Standard Time (IST) components
 function getISTTime() {
@@ -37,7 +41,12 @@ function parseTimeToSeconds(timeStr) {
   return h * 3600 + m * 60;
 }
 
-async function getOrCreateSchedule() {
+async function getOrCreateSchedule({ useCache = true } = {}) {
+  if (useCache) {
+    const cached = cache.get(SCHEDULE_CACHE_KEY);
+    if (cached) return cached;
+  }
+
   let schedule = await AppSchedule.findOne({ schedule_id: 'DEFAULT_SCHEDULE' });
   if (!schedule) {
     schedule = new AppSchedule({
@@ -51,7 +60,9 @@ async function getOrCreateSchedule() {
     });
     await schedule.save();
   }
-  return schedule;
+  const plain = schedule.toObject();
+  cache.set(SCHEDULE_CACHE_KEY, plain, SCHEDULE_CACHE_TTL_MS);
+  return plain;
 }
 
 // GET /api/app-schedule/status - Public check for Customer & Admin
@@ -146,7 +157,11 @@ router.post('/update', async (req, res) => {
       offline_message
     } = req.body;
 
-    const schedule = await getOrCreateSchedule();
+    let schedule = await AppSchedule.findOne({ schedule_id: 'DEFAULT_SCHEDULE' });
+    if (!schedule) {
+      await getOrCreateSchedule({ useCache: false });
+      schedule = await AppSchedule.findOne({ schedule_id: 'DEFAULT_SCHEDULE' });
+    }
 
     if (start_time !== undefined) schedule.start_time = start_time.trim();
     if (end_time !== undefined) schedule.end_time = end_time.trim();
@@ -157,6 +172,7 @@ router.post('/update', async (req, res) => {
     schedule.updated_at = new Date();
 
     await schedule.save();
+    cache.del(SCHEDULE_CACHE_KEY);
 
     res.json({
       success: true,

@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/dperson.dart';
 import 'dlogin.dart';
@@ -190,11 +191,14 @@ class DeliveryPersonJoinPage extends StatelessWidget {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(20),
-                child: Image.network(
-                  "https://st.depositphotos.com/20582790/53398/v/450/depositphotos_533983672-stock-illustration-fast-delivery-motorcycle-pop-art.jpg",
-                  cacheWidth: 600,
+                child: CachedNetworkImage(
+                  imageUrl: "https://st.depositphotos.com/20582790/53398/v/450/depositphotos_533983672-stock-illustration-fast-delivery-motorcycle-pop-art.jpg",
+                  memCacheWidth: 600,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const Center(
+                  placeholder: (_, __) => const Center(
+                    child: Icon(Icons.delivery_dining_rounded, size: 64, color: AppColors.primary),
+                  ),
+                  errorWidget: (_, __, ___) => const Center(
                     child: Icon(Icons.delivery_dining_rounded, size: 80, color: AppColors.primary),
                   ),
                 ),
