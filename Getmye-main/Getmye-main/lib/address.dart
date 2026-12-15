@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'ppp.dart';
+import 'services/geofence_service.dart';
 import 'theme/app_theme.dart';
 
 void main() => runApp(const MyApp());
@@ -37,67 +38,11 @@ class _AddressScreenState extends State<AddressScreen> {
   String? _activeAddId;
 
   bool _isLocationInKumbakonam(double lat, double lng) {
-    return true;
+    return GeofenceService.isWithinServiceArea(lat, lng);
   }
 
   void _showGeofenceRestrictionDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        backgroundColor: Colors.white,
-        contentPadding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEF4444).withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.location_off_rounded, color: Color(0xFFEF4444), size: 28),
-            ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Text(
-                "Service Area Alert",
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: const Text(
-          "Sorry, our service is currently unavailable in your location.",
-          style: TextStyle(
-            fontSize: 14,
-            height: 1.5,
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        actions: [
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                elevation: 0,
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text("Got it", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-            ),
-          ),
-        ],
-      ),
-    );
+    GeofenceService.showServiceUnavailableDialog(context);
   }
 
   @override
@@ -1129,6 +1074,12 @@ class _EditAddressPageState extends State<EditAddressPage> {
       }
 
       if (position != null) {
+        if (!GeofenceService.isWithinServiceArea(position.latitude, position.longitude)) {
+          if (mounted) {
+            GeofenceService.showServiceUnavailableDialog(context);
+          }
+          return;
+        }
         _latitude = position.latitude;
         _longitude = position.longitude;
 
@@ -1195,6 +1146,14 @@ class _EditAddressPageState extends State<EditAddressPage> {
           behavior: SnackBarBehavior.floating,
         ),
       );
+      return;
+    }
+
+    if (_setAsActive &&
+        _latitude != null &&
+        _longitude != null &&
+        !GeofenceService.isWithinServiceArea(_latitude, _longitude)) {
+      GeofenceService.showServiceUnavailableDialog(context);
       return;
     }
 

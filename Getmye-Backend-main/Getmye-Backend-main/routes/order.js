@@ -92,9 +92,12 @@ router.post('/create', async (req, res) => {
         });
       }
     } else {
-      // If coordinates are missing or zero, default to Kumbakonam town center so customer order never fails
-      finalLat = KUMBAKONAM_GEOFENCE.center.latitude;
-      finalLng = KUMBAKONAM_GEOFENCE.center.longitude;
+      console.log(`⛔ Geofence Blocked: Missing or invalid customer coordinates (${customer_latitude}, ${customer_longitude}).`);
+      return res.status(400).json({
+        success: false,
+        error: 'LOCATION_REQUIRED',
+        message: 'Unable to verify your delivery location. Please enable GPS or select an address within 5 km of Kumbakonam Mahamaham Tank.'
+      });
     }
 
     const orderId = await getNextSequence('order_id', 'ORD-', 4);

@@ -4,6 +4,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
+import 'services/geofence_service.dart';
 import 'widgets/customer_bottom_nav_bar.dart';
 import 'theme/app_theme.dart';
 
@@ -85,6 +86,13 @@ class _EditAddressPageState extends State<EditAddressPage> {
         return;
       }
 
+      if (!GeofenceService.isWithinServiceArea(pos.latitude, pos.longitude)) {
+        if (mounted) {
+          GeofenceService.showServiceUnavailableDialog(context);
+        }
+        return;
+      }
+
       _latitude = pos.latitude;
       _longitude = pos.longitude;
 
@@ -156,6 +164,14 @@ class _EditAddressPageState extends State<EditAddressPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter Address Line 1 / Street name')),
       );
+      return;
+    }
+
+    if (_setAsActive &&
+        _latitude != null &&
+        _longitude != null &&
+        !GeofenceService.isWithinServiceArea(_latitude, _longitude)) {
+      GeofenceService.showServiceUnavailableDialog(context);
       return;
     }
 
