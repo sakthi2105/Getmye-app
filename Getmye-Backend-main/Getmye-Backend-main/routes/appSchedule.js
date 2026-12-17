@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const AppSchedule = require('../models/AppSchedule');
+const { isTesterCustomer } = require('../utils/testerWhitelist');
 
 // Helper to get current Indian Standard Time (IST) components
 function getISTTime(now = new Date()) {
@@ -196,10 +197,23 @@ router.get('/status', async (req, res) => {
   try {
     const schedule = await getOrCreateSchedule();
     const evaluated = evaluateSchedule(schedule);
+    const reqUserId = (req.query.user_id || req.headers['x-user-id'] || '').toString().trim();
+    const reqPhone = (req.query.phone || req.query.mobile || req.headers['x-user-phone'] || '').toString().trim();
+
+    let effectiveOnline = evaluated.isOnline;
+    let isTesterBypass = false;
+    if (!effectiveOnline && (reqUserId || reqPhone)) {
+      isTesterBypass = await isTesterCustomer({ userId: reqUserId, phone: reqPhone });
+      if (isTesterBypass) {
+        effectiveOnline = true;
+      }
+    }
 
     res.json({
       success: true,
-      is_online: evaluated.isOnline,
+      is_online: effectiveOnline,
+      public_is_online: evaluated.isOnline,
+      is_tester_bypass: isTesterBypass,
       current_time_ist: evaluated.ist.timeString,
       current_date_ist: evaluated.ist.dateString,
       start_date: evaluated.startDate,
@@ -210,8 +224,8 @@ router.get('/status', async (req, res) => {
       schedule_expired: evaluated.scheduleExpired,
       is_schedule_enabled: schedule.is_schedule_enabled,
       manual_override: schedule.manual_override,
-      seconds_until_close: evaluated.secondsUntilClose,
-      seconds_until_open: evaluated.secondsUntilOpen,
+      seconds_until_close: isTesterBypass ? 86400 : evaluated.secondsUntilClose,
+      seconds_until_open: isTesterBypass ? 0 : evaluated.secondsUntilOpen,
       offline_title: schedule.offline_title,
       offline_message: schedule.offline_message,
       updated_at: schedule.updated_at

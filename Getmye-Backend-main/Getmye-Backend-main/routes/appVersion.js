@@ -22,10 +22,10 @@ async function getOrCreateVersionConfig() {
   if (!config) {
     config = new AppVersion({
       config_id: 'DEFAULT_APP_VERSION',
-      min_version: process.env.MIN_APP_VERSION || '1.0.4',
-      latest_version: process.env.LATEST_APP_VERSION || '1.0.4',
-      min_build_number: parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 6,
-      latest_build_number: parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || 6,
+      min_version: process.env.MIN_APP_VERSION || '1.0.5',
+      latest_version: process.env.LATEST_APP_VERSION || '1.0.5',
+      min_build_number: parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 7,
+      latest_build_number: parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || 7,
       force_update: process.env.FORCE_APP_UPDATE !== 'false',
       play_store_url: PLAY_STORE_URL
     });
@@ -34,8 +34,9 @@ async function getOrCreateVersionConfig() {
   return config;
 }
 
-// GET /api/app-version/status?version=1.0.2&build=4
+// GET /api/app-version/status?version=1.0.4&build=6
 router.get('/status', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   try {
     const config = await getOrCreateVersionConfig();
     const clientVersion = (req.query.version || '').toString().trim();
@@ -75,6 +76,18 @@ router.get('/status', async (req, res) => {
       play_store_url: PLAY_STORE_URL,
       fallback: true
     });
+  }
+});
+
+// GET /api/app-version/config — Fetch current version policy for Admin UI
+router.get('/config', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  try {
+    const config = await getOrCreateVersionConfig();
+    res.json({ success: true, config });
+  } catch (err) {
+    console.error('Error fetching app version config:', err);
+    res.status(500).json({ error: 'Failed to fetch app version config', details: err.message });
   }
 });
 

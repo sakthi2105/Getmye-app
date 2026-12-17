@@ -145,7 +145,7 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(
                             mapOf(
-                                "versionName" to (pInfo.versionName ?: "1.0.4"),
+                                "versionName" to (pInfo.versionName ?: "1.0.5"),
                                 "versionCode" to vCode
                             )
                         )

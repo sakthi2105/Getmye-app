@@ -49,6 +49,11 @@ const OrderSchema = new mongoose.Schema({
     default: false,
     index: true
   },
+  is_test_order: {
+    type: Boolean,
+    default: false,
+    index: true
+  },
   order_type: {
     type: String,
     enum: ['regular', 'welcome_offer', 'custom'],

@@ -1846,8 +1846,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🕒 App Operational Schedule Check (Enforce Store Online/Offline Window)
   Future<void> _checkAppScheduleStatus() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final userId = (prefs.getString('user_id') ?? '').trim();
+      final phone = (prefs.getString('mobile_number') ??
+              prefs.getString('user_mobile') ??
+              '')
+          .trim();
       final res = await http
-          .get(ApiConfig.scheduleStatus)
+          .get(ApiConfig.scheduleStatusFor(userId: userId, phone: phone))
           .timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);

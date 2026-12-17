@@ -4,6 +4,7 @@ const Order = require('../models/Order');
 const WaitingCustomer = require('../models/WaitingCustomer');
 const Notification = require('../models/Notification');
 const { getNextSequence } = require('../models/Counter');
+const { isTesterPhone, isTesterCustomer, isPublicStoreOnline } = require('../utils/testerWhitelist');
 
 // Kumbakonam Mahamaham Kulam (Tank) Center Definition
 const MAHAMAHAM_KULAM_CENTER = {
@@ -146,10 +147,14 @@ function releasePartnerReservation(partnerId, orderId = null) {
   }
 }
 
-async function getOnlinePartnerState(excludeOrderId = null) {
-  const onlineDPs = await DeliveryPerson.find({
+async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners = false } = {}) {
+  const rawOnlineDPs = await DeliveryPerson.find({
     dp_status: 'online'
   }).select('DP_id name mobile_number dp_status').lean();
+
+  const onlineDPs = onlyTesterPartners
+    ? (rawOnlineDPs || []).filter(dp => isTesterPhone(dp.mobile_number))
+    : (rawOnlineDPs || []);
 
   if (!onlineDPs || onlineDPs.length === 0) {
     return {
@@ -469,9 +474,9 @@ function rankAvailablePartnersFromState(state, customerLat, customerLng, exclude
  * Includes online partners who are free (completed/no active order) OR in pre-bill stage (haven't sent bill yet).
  * Excludes partners who are offline, already sent bill / in transit, have 2+ orders, have an unexpired pending offer, or declined/timed out this order.
  */
-async function findAvailablePartners(customerLat, customerLng, excludedPartnerIds = [], excludeOrderId = null, customRings = null) {
+async function findAvailablePartners(customerLat, customerLng, excludedPartnerIds = [], excludeOrderId = null, customRings = null, { onlyTesterPartners = false } = {}) {
   try {
-    const state = await getOnlinePartnerState(excludeOrderId);
+    const state = await getOnlinePartnerState(excludeOrderId, { onlyTesterPartners });
     return rankAvailablePartnersFromState(state, customerLat, customerLng, excludedPartnerIds, customRings);
   } catch (err) {
     console.error('Error finding available partners:', err);
@@ -506,7 +511,8 @@ async function assignPartnerInternal(orderDoc, originLat, originLng, { includeSt
     console.log(`🎁 [Welcome Offer Dispatch] Routing Order #${orderDoc.order_id} around Mahamaham Kulam (${refLat}, ${refLng}) using rings: 500m → 1km → 2km...`);
   }
 
-  let state = await getOnlinePartnerState(orderDoc.order_id);
+  const onlyTesterPartners = orderDoc.is_test_order === true;
+  let state = await getOnlinePartnerState(orderDoc.order_id, { onlyTesterPartners });
   let candidates = rankAvailablePartnersFromState(state, refLat, refLng, excluded, ringsToUse);
 
   let nextPartner = null;
@@ -520,7 +526,7 @@ async function assignPartnerInternal(orderDoc, originLat, originLng, { includeSt
   // If every candidate in the first ring was concurrently claimed while awaiting DB,
   // re-evaluate once so outer-ring / pre-bill partners are still considered.
   if (!nextPartner && candidates.length > 0) {
-    state = await getOnlinePartnerState(orderDoc.order_id);
+    state = await getOnlinePartnerState(orderDoc.order_id, { onlyTesterPartners });
     candidates = rankAvailablePartnersFromState(state, refLat, refLng, excluded, ringsToUse);
     for (const candidate of candidates) {
       if (tryReservePartnerOffer(candidate.partner_id, orderDoc.order_id)) {
@@ -610,7 +616,8 @@ async function checkAndReassignExpiredOrders() {
     if (expiredOrders.length === 0) return 0;
 
     let reassignedCount = 0;
-    let cachedFallbackStats = null;
+    let cachedPublicFallbackStats = null;
+    let cachedTesterFallbackStats = null;
     for (const order of expiredOrders) {
       let reservedPartnerId = null;
       try {
@@ -650,10 +657,19 @@ async function checkAndReassignExpiredOrders() {
         }
         if (!nextPartner) {
           // Full cycle ended or no partners available!
-          if (!cachedFallbackStats) {
-            cachedFallbackStats = await getPartnerAvailabilityStats();
+          const isTestOrd = order.is_test_order === true;
+          let stats;
+          if (isTestOrd) {
+            if (!cachedTesterFallbackStats) {
+              cachedTesterFallbackStats = await getPartnerAvailabilityStats({ onlyTesterPartners: true });
+            }
+            stats = cachedTesterFallbackStats;
+          } else {
+            if (!cachedPublicFallbackStats) {
+              cachedPublicFallbackStats = await getPartnerAvailabilityStats();
+            }
+            stats = cachedPublicFallbackStats;
           }
-          const stats = cachedFallbackStats;
           const hadAttempts = (order.declined_partners && order.declined_partners.length > 0) ||
                               (order.timed_out_partners && order.timed_out_partners.length > 0);
           const elapsedSec = (now.getTime() - new Date(order.created_at || now).getTime()) / 1000;
@@ -670,36 +686,38 @@ async function checkAndReassignExpiredOrders() {
             order.cancelled_at = now;
             order.cancelled_by = 'system_no_partner';
 
-            // Auto-register waiting customer so they get notified when partner is available
-            try {
-              await WaitingCustomer.findOneAndUpdate(
-                {
-                  $or: [
-                    ...(order.user_id ? [{ user_id: order.user_id }] : []),
-                    ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
-                  ],
-                  notified: false
-                },
-                {
-                  user_id: order.user_id || '',
-                  customer_name: order.customer_name || 'Customer',
-                  customer_phone: order.customer_phone || '',
-                  reason: cancelReasonCode,
-                  order_id: order.order_id,
-                  item_name: order.item_name || '',
-                  quantity: Number(order.quantity) || 1,
-                  budget: Number(order.budget) || 0,
-                  delivery_address: order.delivery_address || '',
-                  order_type: order.order_type || 'regular',
-                  is_welcome_offer: order.is_welcome_offer === true,
-                  requested_at: new Date(),
-                  notified: false
-                },
-                { upsert: true, new: true, setDefaultsOnInsert: true }
-              );
-              console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order.order_id}`);
-            } catch (wErr) {
-              console.warn(`Error auto-registering waiting customer for order ${order.order_id}:`, wErr.message);
+            // Auto-register waiting customer only for real (non-test) orders
+            if (!isTestOrd) {
+              try {
+                await WaitingCustomer.findOneAndUpdate(
+                  {
+                    $or: [
+                      ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                      ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                    ],
+                    notified: false
+                  },
+                  {
+                    user_id: order.user_id || '',
+                    customer_name: order.customer_name || 'Customer',
+                    customer_phone: order.customer_phone || '',
+                    reason: cancelReasonCode,
+                    order_id: order.order_id,
+                    item_name: order.item_name || '',
+                    quantity: Number(order.quantity) || 1,
+                    budget: Number(order.budget) || 0,
+                    delivery_address: order.delivery_address || '',
+                    order_type: order.order_type || 'regular',
+                    is_welcome_offer: order.is_welcome_offer === true,
+                    requested_at: new Date(),
+                    notified: false
+                  },
+                  { upsert: true, new: true, setDefaultsOnInsert: true }
+                );
+                console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order.order_id}`);
+              } catch (wErr) {
+                console.warn(`Error auto-registering waiting customer for order ${order.order_id}:`, wErr.message);
+              }
             }
           }
         }
@@ -742,9 +760,9 @@ async function checkAndReassignExpiredOrders() {
  * - Available: Free (0 active orders) OR Pre-Bill (1 order before Send Bill)
  * - Busy: Sent bill / delivering / queued / 2+ orders / unexpired pending offer
  */
-async function getPartnerAvailabilityStats() {
+async function getPartnerAvailabilityStats({ onlyTesterPartners = false } = {}) {
   try {
-    const state = await getOnlinePartnerState();
+    const state = await getOnlinePartnerState(null, { onlyTesterPartners });
     return computeStatsFromState(state);
   } catch (err) {
     console.error('Error getting partner availability stats:', err);
@@ -775,12 +793,14 @@ async function hasEligiblePartnerForWaitingCustomer(customer, triggerPartnerId =
   let excluded = [];
   let lat = KUMBAKONAM_GEOFENCE.center.latitude;
   let lng = KUMBAKONAM_GEOFENCE.center.longitude;
+  let isTestOrd = false;
   if (customer.order_id) {
     try {
       const ord = await Order.findOne({ order_id: customer.order_id })
-        .select('declined_partners timed_out_partners customer_latitude customer_longitude is_welcome_offer order_type')
+        .select('declined_partners timed_out_partners customer_latitude customer_longitude is_welcome_offer order_type is_test_order')
         .lean();
       if (ord) {
+        isTestOrd = ord.is_test_order === true;
         excluded = [...(ord.declined_partners || []), ...(ord.timed_out_partners || [])];
         if (ord.is_welcome_offer === true || ord.order_type === 'welcome_offer') {
           lat = MAHAMAHAM_KULAM_CENTER.latitude;
@@ -796,7 +816,7 @@ async function hasEligiblePartnerForWaitingCustomer(customer, triggerPartnerId =
   const effectiveExcluded = triggerPartnerId
     ? excluded.filter(id => !partnerIdsMatch(id, triggerPartnerId))
     : excluded;
-  const candidates = await findAvailablePartners(lat, lng, effectiveExcluded, customer.order_id || null);
+  const candidates = await findAvailablePartners(lat, lng, effectiveExcluded, customer.order_id || null, null, { onlyTesterPartners: isTestOrd });
   return candidates.length > 0;
 }
 
@@ -820,8 +840,11 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
     if (!waitingList || waitingList.length === 0) return 0;
 
+    // Never notify public waiting customers while store is closed to public
+    const publicStoreOpen = await isPublicStoreOnline();
+
     // Never notify customers if no online partner is genuinely free or pre-bill right now
-    const stats = await getPartnerAvailabilityStats();
+    const stats = await getPartnerAvailabilityStats({ onlyTesterPartners: !publicStoreOpen });
     if (stats.available_count <= 0) {
       return 0;
     }
@@ -832,6 +855,15 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
     for (const customer of waitingList) {
       try {
+        if (!publicStoreOpen) {
+          const isCustTester = await isTesterCustomer({
+            userId: customer.user_id,
+            phone: customer.customer_phone
+          });
+          if (!isCustTester) {
+            continue;
+          }
+        }
         const eligible = await hasEligiblePartnerForWaitingCustomer(customer, triggerPartnerId);
         if (!eligible) {
           continue;

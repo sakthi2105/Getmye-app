@@ -97,6 +97,7 @@ async function hasCustomerCompletedOrderToday(OrderModel, userId, mobile) {
   const completedOrder = await OrderModel.findOne({
     $and: [
       customerFilter,
+      { is_test_order: { $ne: true } },
       { status: { $in: ['delivered', 'completed'] } },
       {
         $or: [
@@ -182,6 +183,7 @@ async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
   const claimedOrder = await OrderModel.findOneAndUpdate(
     {
       order_id: orderId,
+      is_test_order: { $ne: true },
       status: { $in: ['delivered', 'completed'] },
       offer_stock_decremented: { $ne: true },
       $or: [

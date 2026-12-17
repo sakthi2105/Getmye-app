@@ -30,6 +30,12 @@ const {
   buildPhoneVariants
 } = require('../utils/idVariants');
 const {
+  isTesterPhone,
+  isTesterCustomer,
+  isTesterPartner,
+  isPublicStoreOnline
+} = require('../utils/testerWhitelist');
+const {
   emitPartnerNewOrder,
   emitPartnerOrderUnassigned,
   emitPartnerOrderCancelled,
@@ -58,12 +64,27 @@ router.post('/create', async (req, res) => {
       return res.status(400).json({ error: 'user_id, delivery_address, and item_name are required' });
     }
 
+    const [isPublicStoreOpen, isTester] = await Promise.all([
+      isPublicStoreOnline(),
+      isTesterCustomer({ userId: user_id, phone: customer_phone })
+    ]);
+
+    if (!isPublicStoreOpen && !isTester) {
+      return res.status(403).json({
+        success: false,
+        error: 'STORE_CLOSED',
+        message: 'Orders are currently closed. Please check back when the store opens!'
+      });
+    }
+
+    const isTestOrder = !isPublicStoreOpen && isTester;
+
     const isWelcomeOffer = is_welcome_offer === true ||
       order_type === 'welcome_offer' ||
       (item_name && /welcome\s*offer|crushing\s*offer/i.test(item_name));
 
-    // 0. Daily Offer Eligibility & Live Stock Check (resets daily at 12:00 AM IST)
-    if (isWelcomeOffer) {
+    // 0. Daily Offer Eligibility & Live Stock Check (resets daily at 12:00 AM IST; bypassed for closed-live test orders)
+    if (isWelcomeOffer && !isTestOrder) {
       const dailyStatus = await hasCustomerCompletedOrderToday(Order, user_id, customer_phone);
       if (dailyStatus.hasCompletedToday) {
         return res.status(400).json({
@@ -130,6 +151,7 @@ router.post('/create', async (req, res) => {
       customer_latitude: finalLat,
       customer_longitude: finalLng,
       is_welcome_offer: isWelcomeOffer,
+      is_test_order: isTestOrder,
       order_type: isWelcomeOffer ? 'welcome_offer' : (order_type || 'regular'),
       status: 'pending',
       items: [
@@ -194,6 +216,7 @@ router.get('/pending', async (req, res) => {
     const cancelledThreshold = new Date(Date.now() - 30 * 60 * 1000);
 
     let query;
+    let isTesterDp = false;
     if (partnerId) {
       const partnerIdVariants = buildPartnerIdVariants(partnerId);
       const partnerPhoneVariants = buildPhoneVariants(partnerId);
@@ -204,7 +227,12 @@ router.get('/pending', async (req, res) => {
           { DP_id: { $in: partnerIdVariants } },
           { mobile_number: { $in: partnerPhoneVariants } }
         ]
-      }).select('DP_id dp_status').lean();
+      }).select('DP_id dp_status mobile_number').lean();
+      isTesterDp = Boolean(
+        (partnerDoc && isTesterPhone(partnerDoc.mobile_number)) ||
+        isTesterPhone(partnerId)
+      );
+      const testOrderFilter = isTesterDp ? {} : { is_test_order: { $ne: true } };
       // Delivery partner's LiveLocation must not be explicitly offline
       const liveLoc = await LiveLocation.findOne({
         partner_id: { $in: partnerIdVariants }
@@ -268,16 +296,19 @@ router.get('/pending', async (req, res) => {
         // Ongoing accepted / queued active orders for this partner (always allow them to view and complete their ongoing orders)
         {
           partner_id: { $in: partnerMatchList },
-          status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
+          status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
+          ...testOrderFilter
         },
         {
           partner_id: { $in: partnerMatchList },
           status: 'cancelled',
-          cancelled_at: { $gte: cancelledThreshold }
+          cancelled_at: { $gte: cancelledThreshold },
+          ...testOrderFilter
         },
         {
           status: 'cancelled',
-          cancelled_at: { $gte: cancelledThreshold }
+          cancelled_at: { $gte: cancelledThreshold },
+          ...testOrderFilter
         }
       ];
 
@@ -296,7 +327,8 @@ router.get('/pending', async (req, res) => {
           created_at: { $gte: pendingThreshold },
           $or: pendingOrConditions,
           declined_partners: { $nin: partnerMatchList },
-          timed_out_partners: { $nin: partnerMatchList }
+          timed_out_partners: { $nin: partnerMatchList },
+          ...testOrderFilter
         });
       }
 
@@ -305,7 +337,8 @@ router.get('/pending', async (req, res) => {
       // If no partner_id is provided, DO NOT return pending orders
       query = {
         status: 'cancelled',
-        cancelled_at: { $gte: cancelledThreshold }
+        cancelled_at: { $gte: cancelledThreshold },
+        is_test_order: { $ne: true }
       };
     }
 
@@ -316,10 +349,14 @@ router.get('/pending', async (req, res) => {
       .lean();
 
     // Query recently cancelled orders explicitly to guarantee they are never missed
-    const cancelledOrders = await Order.find({
+    const cancelledOrdersQuery = {
       status: 'cancelled',
       cancelled_at: { $gte: cancelledThreshold }
-    })
+    };
+    if (!isTesterDp) {
+      cancelledOrdersQuery.is_test_order = { $ne: true };
+    }
+    const cancelledOrders = await Order.find(cancelledOrdersQuery)
       .select('order_id status cancel_reason cancelled_by cancelled_at partner_id')
       .sort({ cancelled_at: -1 })
       .limit(30)
@@ -505,6 +542,22 @@ router.post('/accept', async (req, res) => {
           cancel_reason: existing.cancel_reason || 'Customer cancelled the order',
           cancelled_by: existing.cancelled_by || 'customer',
           message: `Order #${order_id} was cancelled by the customer. Reason: ${existing.cancel_reason || 'Customer cancelled the order'}`
+        });
+      }
+    }
+
+    // 🛑 TEST ORDER GUARD: Only whitelisted tester delivery partners may accept test orders
+    if (existing && existing.is_test_order === true) {
+      const isTesterDp = await isTesterPartner({
+        partnerId: resolvedPartnerId,
+        partnerPhone: actualPartnerPhone
+      });
+      if (!isTesterDp) {
+        console.warn(`⚠️ Test Order ${order_id} accept blocked for non-tester partner ${resolvedPartnerId}`);
+        return res.status(403).json({
+          success: false,
+          error: 'TEST_ORDER_RESTRICTED',
+          message: 'This test order is restricted to authorized testing partners only.'
         });
       }
     }
@@ -930,7 +983,9 @@ router.post('/decline', async (req, res) => {
       if (!nextPartner) {
         let cancelReasonCode = 'no_partner_available';
         try {
-          const stats = await getPartnerAvailabilityStats();
+          const stats = await getPartnerAvailabilityStats({
+            onlyTesterPartners: order.is_test_order === true
+          });
           if (stats.zero_online) cancelReasonCode = 'zero_online';
           else if (stats.all_busy) cancelReasonCode = 'all_busy';
         } catch (_) {}
@@ -943,37 +998,39 @@ router.post('/decline', async (req, res) => {
         order.cancelled_at = new Date();
         order.cancelled_by = 'system_no_partner';
 
-        // Auto-register waiting customer so customer is notified when a partner comes online
-        try {
-          const WaitingCustomer = require('../models/WaitingCustomer');
-          await WaitingCustomer.findOneAndUpdate(
-            {
-              $or: [
-                ...(order.user_id ? [{ user_id: order.user_id }] : []),
-                ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
-              ],
-              notified: false
-            },
-            {
-              user_id: order.user_id || '',
-              customer_name: order.customer_name || 'Customer',
-              customer_phone: order.customer_phone || '',
-              reason: cancelReasonCode,
-              order_id: order.order_id,
-              item_name: order.item_name || '',
-              quantity: Number(order.quantity) || 1,
-              budget: Number(order.budget) || 0,
-              delivery_address: order.delivery_address || '',
-              order_type: order.order_type || 'regular',
-              is_welcome_offer: order.is_welcome_offer === true,
-              requested_at: new Date(),
-              notified: false
-            },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
-          );
-          console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
-        } catch (wErr) {
-          console.warn(`Error auto-registering waiting customer on decline for order ${order_id}:`, wErr.message);
+        // Auto-register waiting customer only for real (non-test) orders
+        if (!order.is_test_order) {
+          try {
+            const WaitingCustomer = require('../models/WaitingCustomer');
+            await WaitingCustomer.findOneAndUpdate(
+              {
+                $or: [
+                  ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                  ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                ],
+                notified: false
+              },
+              {
+                user_id: order.user_id || '',
+                customer_name: order.customer_name || 'Customer',
+                customer_phone: order.customer_phone || '',
+                reason: cancelReasonCode,
+                order_id: order.order_id,
+                item_name: order.item_name || '',
+                quantity: Number(order.quantity) || 1,
+                budget: Number(order.budget) || 0,
+                delivery_address: order.delivery_address || '',
+                order_type: order.order_type || 'regular',
+                is_welcome_offer: order.is_welcome_offer === true,
+                requested_at: new Date(),
+                notified: false
+              },
+              { upsert: true, new: true, setDefaultsOnInsert: true }
+            );
+            console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
+          } catch (wErr) {
+            console.warn(`Error auto-registering waiting customer on decline for order ${order_id}:`, wErr.message);
+          }
         }
       }
       await order.save();

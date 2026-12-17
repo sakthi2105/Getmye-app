@@ -37,6 +37,10 @@ yarn-error.log*
 **/.env.local
 **/.env.*.local
 
+# Archives
+**/*.zip
+*.zip
+
 # IDE
 **/.idea/
 **/.vscode/

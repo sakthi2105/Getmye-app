@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/app_update_service.dart';
+import '../splash_screen.dart';
 import '../theme/app_theme.dart';
 
 class ForceUpdateScreen extends StatefulWidget {
@@ -16,6 +17,7 @@ class ForceUpdateScreen extends StatefulWidget {
 
 class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
   bool _isOpeningStore = false;
+  bool _isRechecking = false;
 
   @override
   void initState() {
@@ -27,6 +29,33 @@ class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
   void dispose() {
     AppUpdateService.instance.isForceUpdateUiActive = false;
     super.dispose();
+  }
+
+  Future<void> _handleRecheck() async {
+    if (_isRechecking) return;
+    setState(() => _isRechecking = true);
+    try {
+      final result = await AppUpdateService.instance.checkForUpdate();
+      if (!mounted) return;
+      if (result != null && !result.updateRequired) {
+        AppUpdateService.instance.isForceUpdateUiActive = false;
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const SplashScreen()),
+          (route) => false,
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Please update to v${widget.updateResult.latestVersion} on Google Play to continue.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isRechecking = false);
+    }
   }
 
   Future<void> _handleUpdateTap() async {
@@ -116,18 +145,18 @@ class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            'Current: v${info.currentVersion}',
+                            'Current: v${info.currentVersion} (${info.currentBuild})',
                             style: const TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: AppColors.textSecondary,
                             ),
                           ),
                           const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.primary),
                           Text(
-                            'Latest: v${info.latestVersion}',
+                            'Latest: v${info.latestVersion} (${info.latestBuild})',
                             style: const TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: AppColors.primary,
                             ),
@@ -164,6 +193,24 @@ class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                           ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextButton.icon(
+                      onPressed: _isRechecking ? null : _handleRecheck,
+                      icon: _isRechecking
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 16),
+                      label: Text(
+                        _isRechecking ? 'Checking...' : 'Check Update Status',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),

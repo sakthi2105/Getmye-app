@@ -101,10 +101,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppUpdateService.instance.startPeriodicEnforcement(MyApp.navigatorKey);
   }
 
   @override
   void dispose() {
+    AppUpdateService.instance.stopPeriodicEnforcement();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
