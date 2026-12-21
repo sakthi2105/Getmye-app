@@ -7,6 +7,10 @@ const Order = require('../models/Order');
 const { getNextSequence } = require('../models/Counter');
 const { emitOrderStatusUpdated } = require('../services/socketService');
 const { decrementOfferStockForCompletedOrder } = require('../services/offerService');
+const {
+  notifyWaitingCustomersThatPartnerIsAvailable,
+  activateNextQueuedOrder
+} = require('../services/orderDispatchService');
 
 // Cashfree Gateway Environment Credentials from .env
 const CASHFREE_APP_ID = process.env.CASHFREE_APP_ID || '';
@@ -113,26 +117,15 @@ router.post('/verify-cod', async (req, res) => {
 
     if (updatedOrder && updatedOrder.partner_id) {
       try {
-        const queuedOrder = await Order.findOne({
-          partner_id: updatedOrder.partner_id,
-          status: 'queued_accepted'
-        }).sort({ created_at: 1 });
-
-        const LiveLocation = require('../models/LiveLocation');
+        const queuedOrder = await activateNextQueuedOrder(updatedOrder.partner_id, updatedOrder.order_id);
         if (queuedOrder) {
-          queuedOrder.status = 'purchasing_food';
-          queuedOrder.queued_behind_order_id = null;
-          await queuedOrder.save();
-          await LiveLocation.updateMany(
-            { partner_id: updatedOrder.partner_id },
-            { status: 'purchasing', order_id: queuedOrder.order_id }
-          );
+          emitOrderStatusUpdated(queuedOrder, { event: 'queued_activated' });
         } else {
+          const LiveLocation = require('../models/LiveLocation');
           await LiveLocation.updateMany(
             { partner_id: updatedOrder.partner_id },
             { status: 'idle', order_id: null, last_updated: new Date() }
           );
-          const { notifyWaitingCustomersThatPartnerIsAvailable } = require('../services/orderDispatchService');
           notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: updatedOrder.partner_id }).catch(e =>
             console.warn('COD verify notification trigger warn:', e.message)
           );

@@ -163,7 +163,7 @@ class AppNotificationService {
     if (_isInitialized) return;
     try {
       const AndroidInitializationSettings androidSettings =
-          AndroidInitializationSettings('@mipmap/ic_launcher');
+          AndroidInitializationSettings('@drawable/ic_notification');
       const DarwinInitializationSettings iosSettings =
           DarwinInitializationSettings(
             requestAlertPermission: true,
@@ -264,7 +264,9 @@ class AppNotificationService {
             priority: Priority.high,
             playSound: true,
             enableVibration: true,
-            icon: '@mipmap/ic_launcher',
+            icon: '@drawable/ic_notification',
+            color: const Color(0xFF142B4A),
+            largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
             styleInformation: BigTextStyleInformation(body),
           );
 
@@ -341,6 +343,7 @@ class AppNotificationService {
     required String orderId,
     required String partnerName,
     String? partnerPhone,
+    bool isQueued = false,
   }) async {
     final phoneInfo =
         (partnerPhone != null && partnerPhone.trim().isNotEmpty)
@@ -348,9 +351,14 @@ class AppNotificationService {
             : "";
     await showNotification(
       id: 2002,
-      title: '🎉 Delivery Partner Assigned!',
+      title:
+          isQueued
+              ? '🛵 Delivery Partner Assigned!'
+              : '🎉 Delivery Partner Assigned!',
       body:
-          '$partnerName$phoneInfo has accepted your order #$orderId and is heading to the store.',
+          isQueued
+              ? '$partnerName$phoneInfo has been assigned to your order #$orderId. Please wait until their first order is completed.'
+              : '$partnerName$phoneInfo has accepted your order #$orderId and is heading to the store.',
       payload: 'order:$orderId',
     );
   }
@@ -539,6 +547,9 @@ class AppNotificationService {
         visibility: NotificationVisibility.public,
         ticker: '🚨 NEW DELIVERY ORDER!',
         audioAttributesUsage: AudioAttributesUsage.alarm,
+        icon: '@drawable/ic_notification',
+        color: const Color(0xFF142B4A),
+        largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
         styleInformation: BigTextStyleInformation(bodyBuffer.toString()),
       );
 
@@ -753,12 +764,26 @@ class AppNotificationService {
     });
 
     SocketService.instance.onPartnerOrderCancelled.listen((payload) async {
-      final orderId = (payload['order_id'] ?? '').toString();
+      final orderId = (payload['order_id'] ?? '').toString().trim();
       final reason = (payload['cancel_reason'] ?? 'Order was cancelled by customer').toString();
       if (orderId.isEmpty) return;
-      if (AlarmService.isPlaying && AlarmService.currentAlarmOrderId == orderId) {
+      final bool wasRinging = AlarmService.isPlaying &&
+          (AlarmService.currentAlarmOrderId ?? '').trim().toUpperCase() == orderId.toUpperCase();
+      if (wasRinging) {
         AlarmService.stopAlarm();
         AlarmService.silenceOrder(orderId);
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final accountType = prefs.getString('account_type') ?? 'customer';
+      final partnerActiveId = (prefs.getString('partner_active_order_id') ?? prefs.getString('active_order_id') ?? '').trim();
+      final bool wasPartnerActive = accountType == 'partner' &&
+          partnerActiveId.isNotEmpty &&
+          partnerActiveId.toUpperCase() == orderId.toUpperCase();
+      if (wasPartnerActive) {
+        await prefs.setString('active_order_status', 'cancelled');
+        await prefs.remove('partner_active_order_id');
+      }
+      if (wasRinging || wasPartnerActive) {
         await showOrderCancelledNotification(orderId: orderId, reason: reason);
       }
     });

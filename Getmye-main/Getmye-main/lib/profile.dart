@@ -490,7 +490,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 if (!mounted) return;
                 dialogNav.pop();
                 nav.pushAndRemoveUntil(
-                  MaterialPageRoute(builder: (_) => const LoginPage()),
+                  MaterialPageRoute(builder: (_) => const LoginPage(initialIsSignUp: false)),
                   (route) => false,
                 );
               },

@@ -9,21 +9,21 @@ const appVersionSchema = new mongoose.Schema({
   },
   min_version: {
     type: String,
-    default: '1.0.4',
+    default: '1.0.6',
     trim: true
   },
   latest_version: {
     type: String,
-    default: '1.0.4',
+    default: '1.0.6',
     trim: true
   },
   min_build_number: {
     type: Number,
-    default: 6
+    default: 8
   },
   latest_build_number: {
     type: Number,
-    default: 6
+    default: 8
   },
   force_update: {
     type: Boolean,

@@ -118,8 +118,6 @@ class _SplashScreenState extends State<SplashScreen>
         }
       }(),
       () async {
-        // Brief yield so dotenv in _initServicesAsync finishes initializing ApiConfig.baseUrl
-        await Future.delayed(const Duration(milliseconds: 100));
         updateResult = await AppUpdateService.instance.checkForUpdate();
       }(),
       Future.delayed(const Duration(milliseconds: 1200)),
@@ -137,7 +135,7 @@ class _SplashScreenState extends State<SplashScreen>
         target = const HomePage();
       }
     } else {
-      target = const LoginPage();
+      target = const LoginPage(initialIsSignUp: true);
     }
 
     // Cross-fade seamlessly into the destination screen

@@ -14,6 +14,7 @@ import 'api_config.dart';
 import 'services/alarm_service.dart';
 import 'services/app_notification_service.dart';
 import 'services/order_chat_sheet.dart';
+import 'services/phone_call_service.dart';
 import 'services/socket_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/delivery_bottom_nav_bar.dart';
@@ -112,6 +113,7 @@ Future<void> clearDeliveryPartnerActiveOrder({String? orderId}) async {
     await prefs.remove('active_order_restaurant');
     await prefs.remove('active_order_grand_total');
     await prefs.remove('active_order_items_json');
+    await prefs.remove('active_order_is_welcome_offer');
     await prefs.remove('active_cod_otp');
     if (orderId != null && orderId.isNotEmpty) {
       await prefs.setString('order_${orderId}_status', 'cancelled');
@@ -125,6 +127,54 @@ Future<void> clearDeliveryPartnerActiveOrder({String? orderId}) async {
     AlarmService.stopAlarm();
     AppNotificationService.cancelNotification(999);
   } catch (_) {}
+}
+
+/// Shared helper to immediately clear partner active order and show cancellation dialog.
+Future<void> _showPartnerOrderCancelledDialog(
+  BuildContext context, {
+  required String orderId,
+  required String reason,
+}) async {
+  await clearDeliveryPartnerActiveOrder(orderId: orderId);
+  AppNotificationService.showOrderCancelledNotification(
+    orderId: orderId,
+    reason: reason,
+  );
+  if (!context.mounted) return;
+  showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: const Row(
+        children: [
+          Icon(Icons.cancel_rounded, color: Color(0xFFDC2626)),
+          SizedBox(width: 8),
+          Text("Order Cancelled", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+        ],
+      ),
+      content: Text(
+        "Customer has cancelled this order.\n\nReason: $reason",
+        style: const TextStyle(fontSize: 14, color: AppColors.textPrimary),
+      ),
+      actions: [
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.primaryDark,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          onPressed: () {
+            Navigator.pushAndRemoveUntil(
+              context,
+              MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
+              (route) => false,
+            );
+          },
+          child: const Text("Return to Home", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        ),
+      ],
+    ),
+  );
 }
 
 /// 1. New Orders Page for Delivery Partner
@@ -163,8 +213,10 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
     _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
       if (connected && mounted) _fetchPendingOrders();
     });
+    int newOrdersTick = 0;
     _pollingTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
-      if (SocketService.instance.isConnected) return;
+      newOrdersTick++;
+      if (SocketService.instance.isConnected && (newOrdersTick % 3 != 0)) return;
       _fetchPendingOrders();
     });
   }
@@ -325,7 +377,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           final dAddr = o['delivery_address'] ?? 'Customer Delivery Location';
           final iName = o['item_name'] ?? 'Food Item';
           final bVal = (o['budget'] as num?)?.toDouble() ?? 150.0;
-          final isAccepted = status != 'pending' &&
+          final isQueuedOrder = status == 'queued_accepted';
+          final isAccepted = !isQueuedOrder &&
+              status != 'pending' &&
               (_acceptedOrderIds.contains(oId) ||
                   (activeSavedId != null && activeSavedId.isNotEmpty && oId == activeSavedId) ||
                   localStatus == 'accepted' ||
@@ -408,12 +462,15 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               restaurantAddress: "Pickup Point (Store)",
               items: parsedBillItems,
               deliveryFee: 0.0,
-              status: isAccepted ? "Accepted" : (isDeclined ? "declined" : "New Customer Order"),
+              status: isQueuedOrder
+                  ? "Queued"
+                  : (isAccepted ? "Accepted" : (isDeclined ? "declined" : "New Customer Order")),
               customerLatitude: (o['customer_latitude'] as num?)?.toDouble(),
               customerLongitude: (o['customer_longitude'] as num?)?.toDouble(),
               currentAssignedPartnerId: o['current_assigned_partner_id']?.toString(),
               isWelcomeOffer: (o['is_welcome_offer'] == true) ||
-                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'welcome_offer'),
+                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'welcome_offer') ||
+                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'offer'),
             ),
           );
         }
@@ -421,7 +478,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
         // Keep any currently accepted, declined or cancelled order in loaded so it NEVER disappears, unless completed
         for (var cur in _orders) {
           final isDone = (prefs.getString('order_${cur.orderId}_status') == 'delivered') || (prefs.getBool('order_${cur.orderId}_completed') ?? false);
-          final isKeep = cur.status == "Accepted" || cur.status == "declined" || cur.status == "rejected" || cur.status == "cancelled";
+          final isKeep = cur.status == "Accepted" || cur.status == "Queued" || cur.status == "declined" || cur.status == "rejected" || cur.status == "cancelled";
           if (isKeep && !isDone && !loaded.any((l) => l.orderId == cur.orderId)) {
             loaded.insert(0, cur);
           }
@@ -708,8 +765,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               itemBuilder: (context, index) {
                 final order = _orders[index];
                 final isCancelled = order.status == "cancelled" || order.status == "CANCELLED";
-                final isAccepted = order.status == "Accepted" || order.status == "accepted" || order.status == "purchasing_food";
-                final isDeclined = !isAccepted && (order.status == "declined" || order.status == "rejected" || order.status == "Declined" || order.status == "Rejected");
+                final isQueued = order.status == "Queued" || order.status == "queued_accepted";
+                final isAccepted = !isQueued && (order.status == "Accepted" || order.status == "accepted" || order.status == "purchasing_food");
+                final isDeclined = !isAccepted && !isQueued && (order.status == "declined" || order.status == "rejected" || order.status == "Declined" || order.status == "Rejected");
                 final isReady = order.status == "Ready for Pickup" || isAccepted;
                 return Container(
                   margin: const EdgeInsets.only(bottom: 16),
@@ -791,11 +849,21 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
-                                isCancelled ? "CANCELLED" : (isDeclined ? "REJECTED" : (isAccepted ? "ACCEPTED" : order.status)),
+                                isCancelled
+                                    ? "CANCELLED"
+                                    : (isDeclined
+                                        ? "REJECTED"
+                                        : (isQueued
+                                            ? "QUEUED (NEXT UP)"
+                                            : (isAccepted ? "ACCEPTED" : order.status))),
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w800,
-                                  color: (isCancelled || isDeclined) ? Colors.white : (isAccepted ? const Color(0xFF15803D) : AppColors.textPrimary),
+                                  color: (isCancelled || isDeclined)
+                                      ? Colors.white
+                                      : (isQueued
+                                          ? const Color(0xFF4338CA)
+                                          : (isAccepted ? const Color(0xFF15803D) : AppColors.textPrimary)),
                                 ),
                               ),
                             ),
@@ -962,6 +1030,32 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                   ],
                                 ),
                               ),
+                            ] else if (isQueued) ...[
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEEF2FF),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: const Color(0xFFA5B4FC)),
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.layers_rounded, size: 18, color: Color(0xFF4F46E5)),
+                                    SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        "QUEUED • Starts automatically after your current delivery",
+                                        style: TextStyle(
+                                          color: Color(0xFF312E81),
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ] else if (isAccepted) ...[
                               Row(
                                 children: [
@@ -974,8 +1068,11 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                     icon: const Icon(Icons.phone_rounded, size: 18),
                                     tooltip: "Call Customer",
                                     onPressed: () async {
-                                      final uri = Uri.parse("tel:${order.customerPhone.replaceAll(' ', '')}");
-                                      if (await canLaunchUrl(uri)) launchUrl(uri);
+                                      await PhoneCallService.callNumber(
+                                        context,
+                                        order.customerPhone,
+                                        emptyMessage: "Customer contact number not available",
+                                      );
                                     },
                                   ),
                                   const SizedBox(width: 8),
@@ -1028,7 +1125,8 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                   final prSt = (ord['price_range_status'] ?? '').toString().toLowerCase();
                                                   final ordSt = (ord['status'] ?? '').toString().toLowerCase();
                                                   final isOfferFromApi = (ord['is_welcome_offer'] == true) ||
-                                                      ((ord['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer');
+                                                      ((ord['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer') ||
+                                                      ((ord['order_type'] ?? '').toString().toLowerCase() == 'offer');
                                                   if (isOfferFromApi ||
                                                       prSt == 'accepted' ||
                                                       ordSt == 'bill_sent' ||
@@ -1128,6 +1226,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                           String partnerId = prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? "";
                                           final partnerPic = prefs.getString('d_profile_picture_base64');
                                           bool acceptSuccess = false;
+                                          bool isQueuedBatchOrder = false;
                                           String? cancelReason;
                                           bool isOfferOrder = order.isWelcomeOffer;
                                           try {
@@ -1148,9 +1247,13 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 final resData = jsonDecode(acceptRes.body);
                                                 final ordObj = resData['order'];
                                                 if (ordObj is Map) {
+                                                  final ordSt = (ordObj['status'] ?? '').toString().toLowerCase().trim();
+                                                  final ordType = (ordObj['order_type'] ?? '').toString().toLowerCase().trim();
+                                                  isQueuedBatchOrder = ordSt == 'queued_accepted' || ordObj['is_batch_order'] == true;
                                                   isOfferOrder = isOfferOrder ||
                                                       (ordObj['is_welcome_offer'] == true) ||
-                                                      ((ordObj['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer');
+                                                      ordType == 'welcome_offer' ||
+                                                      ordType == 'offer';
                                                 }
                                               } catch (_) {}
                                             } else {
@@ -1203,7 +1306,37 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                             return;
                                           }
 
+                                          if (isQueuedBatchOrder) {
+                                            await prefs.setString('order_${order.orderId}_status', 'queued_accepted');
+                                            await prefs.setBool('order_${order.orderId}_is_welcome_offer', isOfferOrder);
+                                            await prefs.setString(
+                                              'order_${order.orderId}_type',
+                                              isOfferOrder ? 'welcome_offer' : 'regular',
+                                            );
+                                            if (mounted) {
+                                              setState(() {
+                                                order.status = "Queued";
+                                              });
+                                            }
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: Text("Order #${order.orderId} queued behind your active delivery!"),
+                                                  backgroundColor: const Color(0xFF4F46E5),
+                                                  behavior: SnackBarBehavior.floating,
+                                                ),
+                                              );
+                                            }
+                                            return;
+                                          }
+
                                           await prefs.setBool('active_order_partner_accepted', true);
+                                          await prefs.setBool('active_order_is_welcome_offer', isOfferOrder);
+                                          await prefs.setBool('order_${order.orderId}_is_welcome_offer', isOfferOrder);
+                                          await prefs.setString(
+                                            'order_${order.orderId}_type',
+                                            isOfferOrder ? 'welcome_offer' : 'regular',
+                                          );
                                           await prefs.setString('active_order_partner_id', partnerId);
                                           await prefs.setString('active_order_partner_name', partnerName);
                                           await prefs.setString('active_order_partner_phone', partnerPhone);
@@ -1293,6 +1426,10 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   bool _isShowingCancelledDialog = false;
   List<Map<String, String>> _hotelOptions = List<Map<String, String>>.from(_defaultHotelOptions);
   bool _isLoadingHotels = false;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _statusTickCount = 0;
 
   static const List<Map<String, String>> _defaultHotelOptions = [
     {'name': 'Hotel Saravana Bhavan', 'area': 'Kumbakonam'},
@@ -1371,7 +1508,37 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
       p.setString('active_order_status', 'purchasing_food');
     });
 
-    _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) => _checkOrderCancelled());
+    SocketService.instance.joinOrder(_order.orderId);
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (!mounted || oid != _order.orderId.trim().toUpperCase()) return;
+      final st = (payload['status'] ?? payload['order']?['status'] ?? '').toString().toLowerCase();
+      if (st == 'cancelled') {
+        final reason = (payload['cancel_reason'] ?? payload['order']?['cancel_reason'] ?? 'Customer cancelled the order').toString();
+        _showImmediateCancelledDialog(reason);
+      } else {
+        _checkOrderCancelled();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (!mounted || oid != _order.orderId.trim().toUpperCase()) return;
+      final reason = (payload['cancel_reason'] ?? payload['order']?['cancel_reason'] ?? 'Customer cancelled the order').toString();
+      _showImmediateCancelledDialog(reason);
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _checkOrderCancelled();
+      }
+    });
+
+    _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      _statusTickCount++;
+      if (SocketService.instance.isConnected && (_statusTickCount % 4 != 0)) {
+        return;
+      }
+      _checkOrderCancelled();
+    });
     _checkOrderCancelled();
     _loadHotelOptions();
     _syncChecklistToBackend();
@@ -1414,6 +1581,9 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
 
   @override
   void dispose() {
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _statusCheckTimer?.cancel();
     super.dispose();
   }
@@ -1440,6 +1610,17 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     }
   }
 
+
+  Future<void> _showImmediateCancelledDialog(String reason) async {
+    _statusCheckTimer?.cancel();
+    if (_isShowingCancelledDialog) return;
+    _isShowingCancelledDialog = true;
+    await _showPartnerOrderCancelledDialog(
+      context,
+      orderId: _order.orderId,
+      reason: reason,
+    );
+  }
 
   Future<void> _checkOrderCancelled() async {
     if (_isCheckingStatus) return;
@@ -1471,51 +1652,8 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
         // Incoming chat messages are tracked globally and deduplicated via AppNotificationService
 
         if (orderData['status'] == 'cancelled') {
-          _statusCheckTimer?.cancel();
-          if (_isShowingCancelledDialog) return;
-          _isShowingCancelledDialog = true;
-          final reason = orderData['cancel_reason'] ?? 'Customer cancelled the order';
-          await clearDeliveryPartnerActiveOrder(orderId: _order.orderId);
-          AppNotificationService.showOrderCancelledNotification(
-            orderId: _order.orderId,
-            reason: reason,
-          );
-          if (mounted) {
-            showDialog(
-              context: context,
-              barrierDismissible: false,
-              builder: (ctx) => AlertDialog(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                title: const Row(
-                  children: [
-                    Icon(Icons.cancel_rounded, color: Color(0xFFDC2626)),
-                    SizedBox(width: 8),
-                    Text("Order Cancelled", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                  ],
-                ),
-                content: Text(
-                  "Customer has cancelled this order.\n\nReason: $reason",
-                  style: const TextStyle(fontSize: 14, color: AppColors.textPrimary),
-                ),
-                actions: [
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryDark,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onPressed: () {
-                      Navigator.pushAndRemoveUntil(
-                        context,
-                        MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
-                        (route) => false,
-                      );
-                    },
-                    child: const Text("Return to Home", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ),
-            );
-          }
+          final reason = (orderData['cancel_reason'] ?? 'Customer cancelled the order').toString();
+          await _showImmediateCancelledDialog(reason);
         }
       }
     } catch (_) {
@@ -2144,8 +2282,11 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                             icon: const Icon(Icons.phone_in_talk_rounded, color: AppColors.primaryDark),
                             tooltip: "Call Customer",
                             onPressed: () async {
-                              final uri = Uri.parse("tel:${_order.customerPhone.replaceAll(' ', '')}");
-                              if (await canLaunchUrl(uri)) launchUrl(uri);
+                              await PhoneCallService.callNumber(
+                                context,
+                                _order.customerPhone,
+                                emptyMessage: "Customer contact number not available",
+                              );
                             },
                           ),
                         ],
@@ -2644,7 +2785,11 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   String? _partnerId;
   GoogleMapController? _navMapController;
   StreamSubscription<Position>? _gpsStreamSubscription;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
   Timer? _trackingTimer;
+  int _trackingTickCount = 0;
   bool _isBroadcasting = false;
   bool _isCheckingCancel = false;
   double _liveGrandTotal = 0.0;
@@ -2676,12 +2821,41 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
       }),
     ).catchError((_) => http.Response('', 500));
 
-    // Broadcast live location to backend and check for customer cancellation every 2 seconds
+    SocketService.instance.joinOrder(widget.order.orderId);
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (!mounted || oid != widget.order.orderId.trim().toUpperCase()) return;
+      final st = (payload['status'] ?? payload['order']?['status'] ?? '').toString().toLowerCase();
+      if (st == 'cancelled') {
+        final reason = (payload['cancel_reason'] ?? payload['order']?['cancel_reason'] ?? 'Customer cancelled the order').toString();
+        _showImmediateMapCancelledDialog(reason);
+      } else {
+        _checkOrderCancelled();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (!mounted || oid != widget.order.orderId.trim().toUpperCase()) return;
+      final reason = (payload['cancel_reason'] ?? payload['order']?['cancel_reason'] ?? 'Customer cancelled the order').toString();
+      _showImmediateMapCancelledDialog(reason);
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _checkOrderCancelled();
+      }
+    });
+
+    // Broadcast live location to backend (every 4s + instant on 15m move); order status/cancel via Socket.IO + fallback
     _broadcastLocation();
     _checkOrderCancelled();
     _trackingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      _broadcastLocation();
-      _checkOrderCancelled();
+      _trackingTickCount++;
+      if (_trackingTickCount % 2 == 0) {
+        _broadcastLocation();
+      }
+      if (!SocketService.instance.isConnected || (_trackingTickCount % 4 == 0)) {
+        _checkOrderCancelled();
+      }
     });
   }
 
@@ -2800,12 +2974,14 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   @override
   void dispose() {
     _gpsStreamSubscription?.cancel();
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _trackingTimer?.cancel();
     super.dispose();
   }
 
   void _broadcastLocation() {
-    _checkOrderCancelled();
     if (_isBroadcasting) return;
     _isBroadcasting = true;
     http.post(
@@ -2823,6 +2999,17 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
     ).timeout(const Duration(seconds: 3)).catchError((_) => http.Response('', 500)).whenComplete(() {
       _isBroadcasting = false;
     });
+  }
+
+  Future<void> _showImmediateMapCancelledDialog(String reason) async {
+    _trackingTimer?.cancel();
+    if (_isShowingCancelledDialog) return;
+    _isShowingCancelledDialog = true;
+    await _showPartnerOrderCancelledDialog(
+      context,
+      orderId: widget.order.orderId,
+      reason: reason,
+    );
   }
 
   Future<void> _checkOrderCancelled() async {
@@ -2908,51 +3095,8 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
         // Incoming chat messages are tracked globally and deduplicated via AppNotificationService
 
         if (orderData['status'] == 'cancelled') {
-          _trackingTimer?.cancel();
-          if (_isShowingCancelledDialog) return;
-          _isShowingCancelledDialog = true;
-          final reason = orderData['cancel_reason'] ?? 'Customer cancelled the order';
-          await clearDeliveryPartnerActiveOrder(orderId: widget.order.orderId);
-          AppNotificationService.showOrderCancelledNotification(
-            orderId: widget.order.orderId,
-            reason: reason,
-          );
-          if (mounted) {
-            showDialog(
-              context: context,
-              barrierDismissible: false,
-              builder: (ctx) => AlertDialog(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                title: const Row(
-                  children: [
-                    Icon(Icons.cancel_rounded, color: Color(0xFFDC2626)),
-                    SizedBox(width: 8),
-                    Text("Order Cancelled", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                  ],
-                ),
-                content: Text(
-                  "Customer has cancelled this order.\n\nReason: $reason",
-                  style: const TextStyle(fontSize: 14, color: AppColors.textPrimary),
-                ),
-                actions: [
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryDark,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onPressed: () {
-                      Navigator.pushAndRemoveUntil(
-                        context,
-                        MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
-                        (route) => false,
-                      );
-                    },
-                    child: const Text("Return to Home", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ),
-            );
-          }
+          final reason = (orderData['cancel_reason'] ?? 'Customer cancelled the order').toString();
+          await _showImmediateMapCancelledDialog(reason);
         }
       }
     } catch (_) {
@@ -3189,8 +3333,11 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
             icon: const Icon(Icons.phone_in_talk_rounded, color: AppColors.primaryDark),
             tooltip: "Call Customer",
             onPressed: () async {
-              final uri = Uri.parse("tel:${widget.order.customerPhone.replaceAll(' ', '')}");
-              if (await canLaunchUrl(uri)) launchUrl(uri);
+              await PhoneCallService.callNumber(
+                context,
+                widget.order.customerPhone,
+                emptyMessage: "Customer contact number not available",
+              );
             },
           ),
         ],
@@ -3523,6 +3670,10 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
   bool _isVerifying = false;
   String _effectiveOtp = "";
   Timer? _refreshTimer;
+  StreamSubscription<Map<String, dynamic>>? _socketStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketCancelledSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _refreshTickCount = 0;
   double _liveFoodPrice = 0.0;
   double _liveTipAmount = 0.0;
   double _liveTotalAmount = 0.0;
@@ -3542,11 +3693,38 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
     _liveTotalAmount = widget.totalAmount;
     _loadSavedOtp();
     _initArrivalWaitTimer();
-    _refreshTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) => _loadSavedOtp());
+    SocketService.instance.joinOrder(widget.order.orderId);
+    _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == widget.order.orderId.trim().toUpperCase()) {
+        _loadSavedOtp();
+      }
+    });
+    _socketCancelledSub = SocketService.instance.onPartnerOrderCancelled.listen((payload) {
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (mounted && oid == widget.order.orderId.trim().toUpperCase()) {
+        _loadSavedOtp();
+      }
+    });
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _loadSavedOtp();
+      }
+    });
+    _refreshTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      _refreshTickCount++;
+      if (SocketService.instance.isConnected && (_refreshTickCount % 3 != 0)) {
+        return;
+      }
+      _loadSavedOtp();
+    });
   }
 
   @override
   void dispose() {
+    _socketStatusSub?.cancel();
+    _socketCancelledSub?.cancel();
+    _socketConnSub?.cancel();
     _refreshTimer?.cancel();
     _fifteenMinuteTimer?.cancel();
     _otpController.dispose();
@@ -4531,11 +4709,11 @@ class _CustomerBillViewPageState extends State<CustomerBillViewPage> {
   }
 
   void _callCustomer() async {
-    final cleanPhone = _customerPhone.replaceAll(RegExp(r'[^0-9+]'), '');
-    final uri = Uri.parse('tel:$cleanPhone');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    }
+    await PhoneCallService.callNumber(
+      context,
+      _customerPhone,
+      emptyMessage: "Customer contact number not available",
+    );
   }
 
   Future<void> _pickImage([ImageSource source = ImageSource.camera]) async {

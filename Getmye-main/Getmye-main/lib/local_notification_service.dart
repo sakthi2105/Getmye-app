@@ -23,7 +23,7 @@ late FlutterLocalNotificationsPlugin localNotifications;
 void _initializeLocalNotifications(BuildContext context) {
   localNotifications = FlutterLocalNotificationsPlugin();
 
-  var androidInit = const AndroidInitializationSettings('@mipmap/ic_launcher');
+  var androidInit = const AndroidInitializationSettings('@drawable/ic_notification');
   var iOSInit = DarwinInitializationSettings();
   var initSettings = InitializationSettings(android: androidInit, iOS: iOSInit);
 
@@ -51,6 +51,9 @@ Future<void> _showNotification(String title, String body, String itemName, Strin
     'channel_name',
     importance: Importance.high,
     priority: Priority.high,
+    icon: '@drawable/ic_notification',
+    color: const Color(0xFF142B4A),
+    largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
     actions: [
       AndroidNotificationAction("accept", "Accept"),
       AndroidNotificationAction("deny", "Decline"),

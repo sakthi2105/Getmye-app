@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import '../api_config.dart';
+import '../splash_screen.dart';
 import '../widgets/force_update_screen.dart';
 
 class AppVersionInfo {
@@ -46,13 +49,16 @@ class AppUpdateService {
   static const String defaultPlayStoreUrl =
       'https://play.google.com/store/apps/details?id=com.getmye.app';
   static const String _marketUrl = 'market://details?id=com.getmye.app';
-  static const String fallbackVersionName = '1.0.4';
-  static const int fallbackVersionCode = 6;
-  static const String defaultMinVersion = '1.0.4';
-  static const int defaultMinBuild = 6;
+  static const String fallbackVersionName = '1.0.6';
+  static const int fallbackVersionCode = 8;
+  static const String defaultMinVersion = '1.0.6';
+  static const int defaultMinBuild = 8;
 
   bool isForceUpdateUiActive = false;
+  bool _lastServerCheckSucceeded = false;
+  bool _isCheckingUpdate = false;
   DateTime? _lastResumeCheckAt;
+  Timer? _periodicTimer;
 
   Future<AppVersionInfo> getInstalledVersion() async {
     try {
@@ -107,19 +113,27 @@ class AppUpdateService {
   Future<AppUpdateResult?> checkForUpdate() async {
     final installed = await getInstalledVersion();
     try {
+      if (!dotenv.isInitialized) {
+        try {
+          await dotenv.load(fileName: '.env');
+        } catch (_) {}
+      }
       final uri = ApiConfig.appVersionStatus(
         version: installed.versionName,
         build: installed.versionCode,
       );
       final res = await http.get(uri).timeout(const Duration(seconds: 5));
       if (res.statusCode != 200) {
+        _lastServerCheckSucceeded = false;
         return _buildDefaultFallbackResult(installed);
       }
 
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       if (data['fallback'] == true) {
+        _lastServerCheckSucceeded = false;
         return _buildDefaultFallbackResult(installed);
       }
+      _lastServerCheckSucceeded = true;
 
       final forceUpdate = data['force_update'] == true;
       final minVersion = (data['min_version'] ?? defaultMinVersion).toString().trim();
@@ -155,17 +169,22 @@ class AppUpdateService {
       );
     } catch (e) {
       debugPrint('AppUpdateService.checkForUpdate error: $e');
+      _lastServerCheckSucceeded = false;
       return _buildDefaultFallbackResult(installed);
     }
   }
 
   Future<void> openPlayStore([String? customUrl]) async {
-    final fallbackHttps = Uri.parse(
-      (customUrl != null && customUrl.trim().isNotEmpty)
-          ? customUrl.trim()
-          : defaultPlayStoreUrl,
+    final playStoreUrl = (customUrl != null && customUrl.trim().isNotEmpty)
+        ? customUrl.trim()
+        : defaultPlayStoreUrl;
+    final fallbackHttps = Uri.parse(playStoreUrl);
+    final packageId = fallbackHttps.queryParameters['id']?.trim();
+    final marketUri = Uri.parse(
+      (packageId != null && packageId.isNotEmpty)
+          ? 'market://details?id=$packageId'
+          : _marketUrl,
     );
-    final marketUri = Uri.parse(_marketUrl);
 
     try {
       if (await canLaunchUrl(marketUri)) {
@@ -177,28 +196,65 @@ class AppUpdateService {
     await launchUrl(fallbackHttps, mode: LaunchMode.externalApplication);
   }
 
+  void startPeriodicEnforcement(GlobalKey<NavigatorState> navigatorKey) {
+    _periodicTimer?.cancel();
+    _periodicTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (!isForceUpdateUiActive) {
+        enforceIfUpdateRequired(navigatorKey);
+      }
+    });
+  }
+
+  void stopPeriodicEnforcement() {
+    _periodicTimer?.cancel();
+    _periodicTimer = null;
+  }
+
+  Future<void> enforceIfUpdateRequired(GlobalKey<NavigatorState> navigatorKey) async {
+    if (_isCheckingUpdate || isForceUpdateUiActive) return;
+    _isCheckingUpdate = true;
+    try {
+      final result = await checkForUpdate();
+      if (result == null || !result.updateRequired || isForceUpdateUiActive) return;
+
+      final nav = navigatorKey.currentState;
+      if (nav == null) return;
+
+      isForceUpdateUiActive = true;
+      nav.pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => ForceUpdateScreen(updateResult: result),
+        ),
+        (route) => false,
+      );
+    } finally {
+      _isCheckingUpdate = false;
+    }
+  }
+
   Future<void> checkOnResume(GlobalKey<NavigatorState> navigatorKey) async {
-    if (isForceUpdateUiActive) return;
     final now = DateTime.now();
-    if (_lastResumeCheckAt != null &&
+    if (isForceUpdateUiActive) {
+      final result = await checkForUpdate();
+      if (_lastServerCheckSucceeded && result != null && !result.updateRequired) {
+        final nav = navigatorKey.currentState;
+        if (nav != null) {
+          isForceUpdateUiActive = false;
+          nav.pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const SplashScreen()),
+            (route) => false,
+          );
+        }
+      }
+      return;
+    }
+
+    if (_lastServerCheckSucceeded &&
+        _lastResumeCheckAt != null &&
         now.difference(_lastResumeCheckAt!).inSeconds < 15) {
       return;
     }
     _lastResumeCheckAt = now;
-
-    final result = await checkForUpdate();
-    if (result == null || !result.updateRequired) return;
-    if (isForceUpdateUiActive) return;
-
-    final nav = navigatorKey.currentState;
-    if (nav == null) return;
-
-    isForceUpdateUiActive = true;
-    nav.pushAndRemoveUntil(
-      MaterialPageRoute(
-        builder: (_) => ForceUpdateScreen(updateResult: result),
-      ),
-      (route) => false,
-    );
+    await enforceIfUpdateRequired(navigatorKey);
   }
 }

@@ -9,8 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'services/route_service.dart';
+import 'services/phone_call_service.dart';
 import 'package:flutter_application_1/dhome.dart';
 import 'package:flutter_application_1/options.dart';
 import 'package:flutter_application_1/pay.dart';
@@ -25,6 +24,7 @@ import 'services/app_notification_service.dart';
 import 'services/alarm_service.dart';
 import 'services/socket_service.dart';
 import 'widgets/customer_bottom_nav_bar.dart';
+import 'widgets/customer_live_tracking_map.dart';
 import 'widgets/price_range_dialogs.dart';
 import 'theme/app_theme.dart';
 import 'notifications_page.dart';
@@ -61,13 +61,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool isSearchingRider = false;
   bool hasRiderAccepted = false;
+  bool isQueuedBehindFirstOrder = false;
   String assignedPartnerName = "";
   String assignedPartnerPhone = "";
   String assignedPartnerId = "";
   String assignedOrderOtp = "";
   String? assignedPartnerProfileImage;
   double _riderDistanceMeters = 0.0;
-  List<LatLng> _trackingRoutePoints = [];
   List<String> _orderBillImages = [];
 
   bool _isShowingPriceRangeDialog = false;
@@ -75,7 +75,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool _isWelcomeOfferOrder(Map<String, dynamic> order) {
     final type = (order['order_type'] ?? '').toString().toLowerCase().trim();
-    return order['is_welcome_offer'] == true || type == 'welcome_offer';
+    return order['is_welcome_offer'] == true ||
+        type == 'welcome_offer' ||
+        type == 'offer';
   }
 
   void _checkAndShowCustomerPriceRangeDialog({
@@ -111,10 +113,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             priceRange: priceRange,
             onAccepted: () {
               _isShowingPriceRangeDialog = false;
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const PaymentPage()),
-              );
+              _openPaymentPage();
             },
             onFindAnotherPartner: () async {
               _isShowingPriceRangeDialog = false;
@@ -232,7 +231,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isFetchingChat = false;
   bool _isFetchingRiderLoc = false;
   List<Map<String, dynamic>> _inOrderChatMessages = [];
-  GoogleMapController? _trackingMapController;
   LatLng _customerLocation = const LatLng(
     GeofenceService.mahamahamTankLat,
     GeofenceService.mahamahamTankLng,
@@ -308,6 +306,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool _isLocationDialogShowing = false;
   bool _isCheckingLocation = false;
+  bool _isSubmittingOrder = false;
+  bool _isPaymentPageOpen = false;
   bool _showOrderForm = false;
   bool _hasClaimedFirstOffer = false;
   bool _isOfferStatusResolved = false;
@@ -848,8 +848,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _riderLocation = LatLng(lat, lng);
           _riderDistanceMeters = dist;
         });
-        _fitTrackingMapBounds();
-        _fetchTrackingRoadRoute();
       }
     });
     _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
@@ -1147,6 +1145,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (serverHasActiveOrder && activeOrderObj != null) {
       final curOrderId = (activeOrderObj['order_id'] ?? '').toString();
       final status = (activeOrderObj['status'] ?? '').toString().toLowerCase();
+      final bool isQueuedStatus = (status == 'queued_accepted');
       final bool isAccepted = (status != 'pending');
       final pId = (activeOrderObj['partner_id'] ?? '').toString();
       final rawPName = (activeOrderObj['partner_name'] ?? '').toString();
@@ -1207,6 +1206,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         setState(() {
           showDeliveryDetails = true;
           hasRiderAccepted = isAccepted;
+          isQueuedBehindFirstOrder = isQueuedStatus;
           isSearchingRider = !isAccepted;
           showCancelButtonContainer = !isAccepted;
           assignedPartnerName = isAccepted ? pName : '';
@@ -1231,12 +1231,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             orderId: curOrderId,
             partnerName: pName,
             partnerPhone: pPhone,
+            isQueued: isQueuedStatus,
           );
         }
 
         _startRiderLocationPolling();
         _startOrderChatPolling();
-        _fetchTrackingRoadRoute();
 
         if (!_isWelcomeOfferOrder(activeOrderObj)) {
           final String pr =
@@ -1266,7 +1266,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       AlarmService.requestBatteryOptimizationExemption();
       _startOrderPolling(curOrderId);
-    } else {
+    } else if (!_isSubmittingOrder && !isSearchingRider && !showDeliveryDetails) {
       // Server confirmed NO active order (or clean startup) - clear all local stale state!
       AlarmService.stopCustomerOrderListeningService();
       await prefs.setBool('has_active_order', false);
@@ -1284,6 +1284,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         setState(() {
           showDeliveryDetails = false;
           hasRiderAccepted = false;
+          isQueuedBehindFirstOrder = false;
           isSearchingRider = false;
           assignedPartnerName = "";
           assignedPartnerPhone = "";
@@ -1864,8 +1865,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🕒 App Operational Schedule Check (Enforce Store Online/Offline Window)
   Future<void> _checkAppScheduleStatus() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final userId = (prefs.getString('user_id') ?? '').trim();
+      final phone = (prefs.getString('mobile_number') ??
+              prefs.getString('user_mobile') ??
+              '')
+          .trim();
       final res = await http
-          .get(ApiConfig.scheduleStatus)
+          .get(ApiConfig.scheduleStatusFor(userId: userId, phone: phone))
           .timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -2155,9 +2162,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               curPos.longitude + 0.003,
             );
           });
-          _trackingMapController?.animateCamera(
-            CameraUpdate.newLatLngZoom(_customerLocation, 15.0),
-          );
           if (!silent &&
               !_isLocationInKumbakonam(curPos.latitude, curPos.longitude)) {
             _showGeofenceRestrictionDialog();
@@ -2423,49 +2427,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openPaymentPage() async {
+    if (!mounted) return;
+    _isPaymentPageOpen = true;
+    try {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const PaymentPage()),
+      );
+    } finally {
+      _isPaymentPageOpen = false;
+      if (mounted) {
+        if (_activePolledOrderId != null && _activePolledOrderId!.isNotEmpty) {
+          _pollOrderStatusOnce(_activePolledOrderId!);
+        }
+        _fetchRiderLocation();
+      }
+    }
+  }
+
   void _startRiderLocationPolling() {
     _riderTrackingTimer?.cancel();
     _fetchRiderLocation();
+    int tick = 0;
     _riderTrackingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (SocketService.instance.isConnected) return;
+      if (_isPaymentPageOpen) return;
+      tick++;
+      if (SocketService.instance.isConnected && (tick % 2 != 0)) return;
       _fetchRiderLocation();
     });
-  }
-
-  Future<void> _fetchTrackingRoadRoute() async {
-    try {
-      final points = await RouteService.getRoadRoute(
-        _riderLocation,
-        _customerLocation,
-      );
-      if (mounted && points.isNotEmpty) {
-        setState(() {
-          _trackingRoutePoints = points;
-        });
-      }
-    } catch (_) {}
-  }
-
-  void _fitTrackingMapBounds() {
-    if (_trackingMapController == null) return;
-    try {
-      final southwest = LatLng(
-        min(_riderLocation.latitude, _customerLocation.latitude),
-        min(_riderLocation.longitude, _customerLocation.longitude),
-      );
-      final northeast = LatLng(
-        max(_riderLocation.latitude, _customerLocation.latitude),
-        max(_riderLocation.longitude, _customerLocation.longitude),
-      );
-      final bounds = LatLngBounds(southwest: southwest, northeast: northeast);
-      _trackingMapController?.animateCamera(
-        CameraUpdate.newLatLngBounds(bounds, 36),
-      );
-    } catch (_) {
-      _trackingMapController?.animateCamera(
-        CameraUpdate.newLatLng(_riderLocation),
-      );
-    }
   }
 
   Future<void> _fetchRiderLocation() async {
@@ -2502,8 +2492,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _riderLocation = LatLng(lat, lng);
                 _riderDistanceMeters = dist;
               });
-              _fitTrackingMapBounds();
-              _fetchTrackingRoadRoute();
             }
           }
         }
@@ -2515,32 +2503,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _callDeliveryPartner([String? phone]) async {
-    final targetPhone = phone ?? assignedPartnerPhone;
-    if (targetPhone.trim().isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Delivery partner contact number not available yet"),
-            backgroundColor: Color(0xFFDC2626),
-          ),
-        );
-      }
-      return;
-    }
-    final cleanPhone = targetPhone.replaceAll(RegExp(r'[^0-9+]'), '');
-    final uri = Uri.parse('tel:$cleanPhone');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text("Could not launch phone dialer for $targetPhone"),
-            backgroundColor: const Color(0xFFDC2626),
-          ),
-        );
-      }
-    }
+    await PhoneCallService.callNumber(
+      context,
+      phone ?? assignedPartnerPhone,
+      emptyMessage: "Delivery partner contact number not available yet",
+    );
   }
 
   void scrollToBottom() {
@@ -2671,10 +2638,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     Navigator.pop(ctx);
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const PaymentPage()),
-                    );
+                    _openPaymentPage();
                   },
                 ),
                 ListTile(
@@ -3455,14 +3419,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     )
                   : SafeArea(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 520),
-                            child: _buildExpandedContainer(),
-                          ),
-                        ),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          // BikeRoadSearchingAnimation uses Expanded children; give it bounded height.
+                          if (constraints.maxHeight < 540) {
+                            return SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 520),
+                                  child: SizedBox(
+                                    height: 580,
+                                    child: _buildExpandedContainer(),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 520),
+                                child: _buildExpandedContainer(),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ))
               : (!(_isOfferStatusResolved &&
@@ -3901,6 +3884,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
+    bool isConfirmingOrder = false;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -4344,52 +4328,81 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton(
-                          onPressed: () async {
-                            final custAddrRaw = displayAddress;
-                            final custAddr =
-                                custAddrRaw
-                                    .replaceAll(
-                                      RegExp(
-                                        r'\bmatthi,?\s*',
-                                        caseSensitive: false,
-                                      ),
-                                      '',
-                                    )
-                                    .replaceAll(
-                                      RegExp(
-                                        r'\bmathi,?\s*',
-                                        caseSensitive: false,
-                                      ),
-                                      '',
-                                    )
-                                    .trim();
+                          onPressed: isConfirmingOrder
+                              ? null
+                              : () async {
+                            setSheetState(() => isConfirmingOrder = true);
+                            try {
+                              final custAddrRaw = displayAddress;
+                              final custAddr =
+                                  custAddrRaw
+                                      .replaceAll(
+                                        RegExp(
+                                          r'\bmatthi,?\s*',
+                                          caseSensitive: false,
+                                        ),
+                                        '',
+                                      )
+                                      .replaceAll(
+                                        RegExp(
+                                          r'\bmathi,?\s*',
+                                          caseSensitive: false,
+                                        ),
+                                        '',
+                                      )
+                                      .trim();
 
-                            if (!await _ensureOrderLocationAllowed()) {
-                              return;
+                              if (!await _ensureOrderLocationAllowed()) {
+                                return;
+                              }
+
+                              final orderLat = _customerLocation.latitude;
+                              final orderLng = _customerLocation.longitude;
+
+                              await _executeConfirmFirstTimeOfferOrder(
+                                offerTitle: offerTitle,
+                                offerPrice: offerPrice.toDouble(),
+                                custAddr: custAddr,
+                                orderLat: orderLat,
+                                orderLng: orderLng,
+                                sheetContext: sheetContext,
+                              );
+                            } finally {
+                              if (ctx.mounted) {
+                                setSheetState(() => isConfirmingOrder = false);
+                              }
                             }
-
-                            final orderLat = _customerLocation.latitude;
-                            final orderLng = _customerLocation.longitude;
-
-                            await _executeConfirmFirstTimeOfferOrder(
-                              offerTitle: offerTitle,
-                              offerPrice: offerPrice.toDouble(),
-                              custAddr: custAddr,
-                              orderLat: orderLat,
-                              orderLng: orderLng,
-                              sheetContext: sheetContext,
-                            );
                           },
                           style: ElevatedButton.styleFrom(
                             minimumSize: const Size(double.infinity, 52),
                             backgroundColor: const Color(0xFF142B4A),
+                            disabledBackgroundColor: const Color(0xFF142B4A).withValues(alpha: 0.7),
                             foregroundColor: Colors.white,
                             elevation: 3,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
                           ),
-                          child: Row(
+                          child: isConfirmingOrder
+                              ? const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    SizedBox(width: 10),
+                                    Text(
+                                      "Placing Order...",
+                                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white),
+                                    ),
+                                  ],
+                                )
+                              : Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               const Icon(
@@ -4460,6 +4473,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ? _customerLocation.longitude
                 : 79.3820);
 
+    _isSubmittingOrder = true;
     try {
       final res = await http
           .post(
@@ -4502,7 +4516,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   'unavailable in your location',
                 ));
         if (mounted) {
-          if (Navigator.canPop(sheetContext)) Navigator.pop(sheetContext);
+          if (sheetContext.mounted && Navigator.canPop(sheetContext)) {
+            Navigator.pop(sheetContext);
+          }
           if (isGeofenceErr) {
             _showGeofenceRestrictionDialog(
               message: data['message']?.toString(),
@@ -4526,7 +4542,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint("Backend order creation error: $e");
       if (mounted) {
-        if (Navigator.canPop(sheetContext)) Navigator.pop(sheetContext);
+        if (sheetContext.mounted && Navigator.canPop(sheetContext)) {
+          Navigator.pop(sheetContext);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Cannot connect to server: $e'),
@@ -4536,6 +4554,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       }
       return;
+    } finally {
+      _isSubmittingOrder = false;
     }
 
     // Mark offer as claimed while active/pending, and remember order type explicitly
@@ -4584,10 +4604,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     AlarmService.requestBatteryOptimizationExemption();
     _startOrderPolling(newOrderId);
 
-    if (Navigator.canPop(sheetContext)) {
+    if (sheetContext.mounted && Navigator.canPop(sheetContext)) {
       Navigator.pop(sheetContext);
     }
 
+    if (!mounted) return;
     setState(() {
       _hasClaimedFirstOffer = true;
       showDeliveryDetails = true;
@@ -6201,6 +6222,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 final orderLat = _customerLocation.latitude;
                 final orderLng = _customerLocation.longitude;
 
+                _isSubmittingOrder = true;
                 // Show searching immediately with clean partner state
                 setState(() {
                   showDeliveryDetails = true;
@@ -6304,7 +6326,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   if (mounted) {
                     setState(() {
                       isSearchingRider = false;
-                      showDeliveryDetails = true;
+                      showDeliveryDetails = false;
                     });
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -6315,7 +6337,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     );
                   }
                   return;
+                } finally {
+                  _isSubmittingOrder = false;
                 }
+                _isSubmittingOrder = false;
 
                 await prefs.setString('active_order_id', newOrderId);
                 await prefs.setString('active_cod_otp', customerFixedOtp);
@@ -6370,11 +6395,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 );
                 AlarmService.requestBatteryOptimizationExemption();
                 _startOrderPolling(newOrderId);
-                if (sheetContext != null && Navigator.canPop(sheetContext)) {
+                if (sheetContext != null &&
+                    sheetContext.mounted &&
+                    Navigator.canPop(sheetContext)) {
                   Navigator.pop(sheetContext);
                 }
+                if (!mounted) return;
                 setState(() {
                   showDeliveryDetails = true;
+                  isSearchingRider = true;
+                  hasRiderAccepted = false;
                   showCancelButtonContainer = true;
                   _showOrderForm = false;
                 });
@@ -7669,6 +7699,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final orderLat = _customerLocation.latitude;
     final orderLng = _customerLocation.longitude;
 
+    _isSubmittingOrder = true;
     setState(() {
       showDeliveryDetails = true;
       isSearchingRider = true;
@@ -7769,7 +7800,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           isSearchingRider = false;
-          showDeliveryDetails = true;
+          showDeliveryDetails = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -7780,6 +7811,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       }
       return;
+    } finally {
+      _isSubmittingOrder = false;
     }
 
     await prefs.setString('active_order_id', newOrderId);
@@ -7824,8 +7857,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     AlarmService.requestBatteryOptimizationExemption();
     _startOrderPolling(newOrderId);
 
+    if (!mounted) return;
     setState(() {
       showDeliveryDetails = true;
+      isSearchingRider = true;
+      hasRiderAccepted = false;
       showCancelButtonContainer = true;
       _showOrderForm = false;
     });
@@ -7976,12 +8012,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     SocketService.instance.joinOrder(orderId);
     _clearWaitingPartnerState();
     _searchRiderTimer?.cancel();
+    int searchPollTick = 0;
     _searchRiderTimer = Timer.periodic(const Duration(milliseconds: 2500), (
       timer,
     ) async {
-      // Once rider accepted and Socket.IO is live, rely on instant order:status_updated events
-      if (SocketService.instance.isConnected && hasRiderAccepted) {
-        return;
+      if (_isPaymentPageOpen) return;
+      searchPollTick++;
+      // Rely on instant Socket.IO order:status_updated events when connected;
+      // keep a 10s safety fallback while searching before rider accept.
+      if (SocketService.instance.isConnected) {
+        if (hasRiderAccepted || (searchPollTick % 4 != 0)) {
+          return;
+        }
       }
       await _pollOrderStatusOnce(orderId, timer: timer);
     });
@@ -8042,6 +8084,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               setState(() {
                 isSearchingRider = false;
                 hasRiderAccepted = false;
+                isQueuedBehindFirstOrder = false;
                 showDeliveryDetails = false;
                 showCancelButtonContainer = false;
               });
@@ -8137,6 +8180,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _hasClaimedFirstOffer = true;
                 isSearchingRider = false;
                 hasRiderAccepted = false;
+                isQueuedBehindFirstOrder = false;
                 showDeliveryDetails = false;
                 showCancelButtonContainer = false;
               });
@@ -8167,8 +8211,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             return;
           }
 
+          final bool isQueuedStatus = (st == 'queued_accepted');
           final isAccepted =
-              (st == 'accepted' ||
+              (isQueuedStatus ||
+                  st == 'accepted' ||
                   st == 'purchasing_food' ||
                   st == 'bill_sent' ||
                   st == 'picked_up' ||
@@ -8303,6 +8349,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 orderId: curOId,
                 partnerName: pName,
                 partnerPhone: pPhone,
+                isQueued: isQueuedStatus,
               );
             }
 
@@ -8359,6 +8406,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   wasSearching ||
                   !showDeliveryDetails ||
                   !hasRiderAccepted ||
+                  isQueuedBehindFirstOrder != isQueuedStatus ||
                   assignedPartnerName != pName ||
                   assignedPartnerPhone != pPhone ||
                   (pId.isNotEmpty && assignedPartnerId != pId) ||
@@ -8373,6 +8421,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   showDeliveryDetails = true;
                   isSearchingRider = false;
                   hasRiderAccepted = true;
+                  isQueuedBehindFirstOrder = isQueuedStatus;
                   showCancelButtonContainer = false;
                   assignedPartnerName = pName;
                   assignedPartnerPhone = pPhone;
@@ -8391,7 +8440,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 }
                 _startRiderLocationPolling();
                 _startOrderChatPolling();
-                _fetchTrackingRoadRoute();
               }
 
               if (!_isWelcomeOfferOrder(order)) {
@@ -8441,7 +8489,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 assignedPartner != null && assignedPartner.isNotEmpty;
 
             // 🛑 If order is actively offered to an assigned delivery partner, DO NOT cancel for allBusy or zeroOnline!
-            // The assigned delivery partner has their acceptance window (25s) to accept the order!
+            // Each assigned delivery partner gets 1 minute (60s) acceptance window.
             if (!hasAssignedPartner) {
               if (zeroOnline) {
                 // If zero delivery partners are online, give 4 seconds for radar search animation then show popup!
@@ -8488,7 +8536,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               _allBusyHitCount = 0;
             }
 
-            if (elapsedSec >= 60) {
+            // Allow up to 180s (3 mins) total search across 1-min partner assignment windows;
+            // backend auto-cancels sooner if all online partners decline/time out.
+            final DateTime? expiresAt = order['assignment_expires_at'] != null
+                ? DateTime.tryParse(order['assignment_expires_at'].toString())?.toLocal()
+                : null;
+            final bool hasActivePartnerWindow = hasAssignedPartner &&
+                (expiresAt == null || expiresAt.isAfter(DateTime.now()));
+            if (!hasActivePartnerWindow && elapsedSec >= 180) {
               (timer ?? _searchRiderTimer)?.cancel();
               await _handleNoDeliveryPartnerAvailable(
                 orderId: orderId,
@@ -9537,115 +9592,83 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 12),
 
-          // Live Google Maps GPS Tracking
+          if (isQueuedBehindFirstOrder) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEEF2FF),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFF6366F1),
+                  width: 1.2,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4F46E5),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.hourglass_bottom_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Delivery Partner Assigned • Completing First Order',
+                          style: TextStyle(
+                            color: Color(0xFF312E81),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${(assignedPartnerName.isNotEmpty && assignedPartnerName != 'Delivery Partner') ? assignedPartnerName : 'Your respected delivery partner'} has been assigned to your order. Please wait until their first order is completed.',
+                          style: const TextStyle(
+                            color: Color(0xFF4338CA),
+                            fontWeight: FontWeight.w600,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // Swiggy/Zomato-style Live Delivery Partner Tracking Map
           Container(
-            height: 175,
             width: double.infinity,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: AppColors.border),
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Stack(
-                children: [
-                  RepaintBoundary(
-                    child: GoogleMap(
-                      initialCameraPosition: CameraPosition(
-                        target: _customerLocation,
-                        zoom: 15.0,
-                      ),
-                      onMapCreated: (ctrl) {
-                        _trackingMapController = ctrl;
-                        _fitTrackingMapBounds();
-                      },
-                      myLocationButtonEnabled: false,
-                      zoomControlsEnabled: false,
-                      markers: {
-                        Marker(
-                          markerId: const MarkerId('rider'),
-                          position: _riderLocation,
-                          infoWindow: InfoWindow(
-                            title: '$assignedPartnerName (Rider)',
-                          ),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                            BitmapDescriptor.hueAzure,
-                          ),
-                        ),
-                        Marker(
-                          markerId: const MarkerId('destination'),
-                          position: _customerLocation,
-                          infoWindow: const InfoWindow(
-                            title: 'Delivery Address (You)',
-                          ),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                            BitmapDescriptor.hueRed,
-                          ),
-                        ),
-                      },
-                      polylines: {
-                        Polyline(
-                          polylineId: const PolylineId('route'),
-                          points:
-                              _trackingRoutePoints.isNotEmpty
-                                  ? _trackingRoutePoints
-                                  : [_riderLocation, _customerLocation],
-                          color: AppColors.primaryDark,
-                          width: 4,
-                        ),
-                      },
-                    ),
-                  ),
-                  Positioned(
-                    top: 10,
-                    left: 10,
-                    right: 10,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.92),
-                          borderRadius: BorderRadius.circular(20),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.12),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.navigation_rounded,
-                              color: AppColors.primaryDark,
-                              size: 14,
-                            ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                "Live GPS • ${_formatRiderDistance()}",
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.textPrimary,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            child: CustomerLiveTrackingMap(
+              riderLocation: _riderLocation,
+              customerLocation: _customerLocation,
+              partnerName: assignedPartnerName,
+              customerAddress: _currentAddressFull,
+              statusLabel:
+                  isQueuedBehindFirstOrder
+                      ? 'Assigned • Please wait until first order completes'
+                      : 'Delivery partner is on the way',
+              height: (MediaQuery.sizeOf(context).height * 0.34).clamp(250.0, 340.0),
+              borderRadius: BorderRadius.circular(15),
             ),
           ),
           const SizedBox(height: 14),
@@ -9710,12 +9733,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             width: double.infinity,
             height: 50,
             child: ElevatedButton.icon(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const PaymentPage()),
-                );
-              },
+              onPressed: _openPaymentPage,
               icon: const Icon(
                 Icons.navigation_rounded,
                 color: Colors.white,

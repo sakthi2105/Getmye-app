@@ -20,7 +20,7 @@ final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
 
 Future<void> initNotifications() async {
   const AndroidInitializationSettings androidSettings =
-      AndroidInitializationSettings('@mipmap/ic_launcher');
+      AndroidInitializationSettings('@drawable/ic_notification');
   const InitializationSettings initSettings =
       InitializationSettings(android: androidSettings);
   await flutterLocalNotificationsPlugin.initialize(initSettings);
@@ -101,10 +101,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppUpdateService.instance.startPeriodicEnforcement(MyApp.navigatorKey);
   }
 
   @override
   void dispose() {
+    AppUpdateService.instance.stopPeriodicEnforcement();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -148,10 +150,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 class LoginPage extends StatefulWidget {
   final String initialRole; // 'customer' or 'partner'
   final bool forceShowLogin;
+  final bool initialIsSignUp;
   const LoginPage({
     super.key,
     this.initialRole = 'customer',
     this.forceShowLogin = false,
+    this.initialIsSignUp = true,
   });
 
   @override
@@ -160,7 +164,7 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final String _selectedRole = 'customer';
-  bool _isSignUp = false;
+  bool _isSignUp = true;
 
   final TextEditingController _mobileController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
@@ -175,6 +179,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
+    _isSignUp = widget.initialIsSignUp;
     _checkAutoLogin();
   }
 

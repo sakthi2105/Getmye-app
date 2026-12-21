@@ -187,6 +187,7 @@ class dOptionsPage extends StatelessWidget {
                 builder: (context) => const LoginPage(
                   initialRole: 'customer',
                   forceShowLogin: true,
+                  initialIsSignUp: false,
                 ),
               ),
               (route) => false,

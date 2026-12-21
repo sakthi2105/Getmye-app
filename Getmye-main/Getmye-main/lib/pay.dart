@@ -8,19 +8,66 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'api_config.dart';
 import 'delivery_bill_flow.dart';
 import 'services/alarm_service.dart';
 import 'services/app_notification_service.dart';
 import 'services/order_chat_sheet.dart';
-import 'services/route_service.dart';
+import 'services/phone_call_service.dart';
+import 'services/socket_service.dart';
 import 'services/upi_payment_service.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cferrorresponse/cferrorresponse.dart';
 import 'services/cashfree_sdk_service.dart';
 import 'ppp.dart';
+import 'widgets/customer_live_tracking_map.dart';
 import 'widgets/price_range_dialogs.dart';
 import 'theme/app_theme.dart';
+
+/// Resolves the existing 4-digit delivery OTP for the active order so selecting
+/// COD or Online Payment never overwrites the OTP already shown during tracking.
+Future<String> _resolveConsistentOrderOtp(
+  SharedPreferences prefs, {
+  String? currentOtp,
+  String? orderId,
+}) async {
+  final cur = (currentOtp ?? '').trim();
+  if (cur.isNotEmpty && cur != '----' && RegExp(r'^\d{4,}$').hasMatch(cur)) {
+    await prefs.setString('active_cod_otp', cur);
+    return cur;
+  }
+
+  final savedActive = (prefs.getString('active_cod_otp') ?? '').trim();
+  if (savedActive.isNotEmpty && savedActive != '----') {
+    return savedActive;
+  }
+
+  final fixedOtp = (prefs.getString('customer_fixed_order_otp') ?? '').trim();
+  if (fixedOtp.isNotEmpty) {
+    await prefs.setString('active_cod_otp', fixedOtp);
+    return fixedOtp;
+  }
+
+  final cleanOrderId = (orderId ?? prefs.getString('active_order_id') ?? '').trim();
+  if (cleanOrderId.isNotEmpty) {
+    try {
+      final res = await http
+          .get(ApiConfig.orderById(cleanOrderId))
+          .timeout(const Duration(seconds: 3));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final serverOtp = (data['order']?['cod_otp'] ?? '').toString().trim();
+        if (serverOtp.isNotEmpty && serverOtp != '----') {
+          await prefs.setString('active_cod_otp', serverOtp);
+          return serverOtp;
+        }
+      }
+    } catch (_) {}
+  }
+
+  final fallbackOtp = (1000 + Random().nextInt(9000)).toString();
+  await prefs.setString('active_cod_otp', fallbackOtp);
+  return fallbackOtp;
+}
 
 class PaymentPage extends StatefulWidget {
   final bool autoOpenCashfree;
@@ -68,7 +115,10 @@ class _PaymentPageState extends State<PaymentPage> {
   String? uploadedBillImageUrl;
   List<String> uploadedBillImages = [];
   Timer? _pollTimer;
-  GoogleMapController? _mapController;
+  StreamSubscription<Map<String, dynamic>>? _socketOrderStatusSub;
+  StreamSubscription<Map<String, dynamic>>? _socketTrackingSub;
+  StreamSubscription<bool>? _socketConnSub;
+  int _pollTickCount = 0;
 
   String? agreedPriceRange;
   bool _isShowingPriceRangeDialog = false;
@@ -152,46 +202,10 @@ class _PaymentPageState extends State<PaymentPage> {
     });
   }
 
-  // Live Tracking coordinates & Road Route
+  // Live Tracking coordinates
   LatLng _partnerLocation = const LatLng(10.9620, 79.3860);
   LatLng _customerLocation = const LatLng(10.9601, 79.3845);
-  List<LatLng> _routePoints = [];
-  bool _isLoadingRoute = false;
   bool _isPollingBackend = false;
-
-  Future<void> _fetchRoadRoute() async {
-    if (_isLoadingRoute) return;
-    _isLoadingRoute = true;
-    try {
-      final points = await RouteService.getRoadRoute(_partnerLocation, _customerLocation);
-      if (mounted && points.isNotEmpty) {
-        setState(() {
-          _routePoints = points;
-        });
-      }
-    } catch (_) {
-    } finally {
-      _isLoadingRoute = false;
-    }
-  }
-
-  void _fitMapBounds() {
-    if (_mapController == null) return;
-    try {
-      final southwest = LatLng(
-        min(_partnerLocation.latitude, _customerLocation.latitude),
-        min(_partnerLocation.longitude, _customerLocation.longitude),
-      );
-      final northeast = LatLng(
-        max(_partnerLocation.latitude, _customerLocation.latitude),
-        max(_partnerLocation.longitude, _customerLocation.longitude),
-      );
-      final bounds = LatLngBounds(southwest: southwest, northeast: northeast);
-      _mapController?.animateCamera(CameraUpdate.newLatLngBounds(bounds, 50));
-    } catch (_) {
-      _mapController?.animateCamera(CameraUpdate.newLatLng(_partnerLocation));
-    }
-  }
 
   double get totalAmount => itemTotal + deliveryEarnings + tipAmount;
 
@@ -233,6 +247,9 @@ class _PaymentPageState extends State<PaymentPage> {
 
   @override
   void dispose() {
+    _socketOrderStatusSub?.cancel();
+    _socketTrackingSub?.cancel();
+    _socketConnSub?.cancel();
     _pollTimer?.cancel();
     super.dispose();
   }
@@ -302,7 +319,6 @@ class _PaymentPageState extends State<PaymentPage> {
         uploadedBillImages = initialImgs;
         tipAmount = savedTip >= 0 ? savedTip : 0.0;
       });
-      _fetchRoadRoute();
     }
   }
 
@@ -318,6 +334,8 @@ class _PaymentPageState extends State<PaymentPage> {
       if (currentOrderId == null || currentOrderId.isEmpty || activeStatus == 'delivered' || activeStatus == 'completed') {
         return;
       }
+
+      SocketService.instance.joinOrder(currentOrderId);
 
       // 1. Fetch Order Status from backend MongoDB
       String? orderBillImg;
@@ -438,6 +456,9 @@ class _PaymentPageState extends State<PaymentPage> {
           // Order chat messages are tracked globally and deduplicated via AppNotificationService
 
           final pId = order['partner_id']?.toString() ?? partnerId ?? prefs.getString('active_order_partner_id');
+          if (pId != null && pId.isNotEmpty) {
+            SocketService.instance.joinTrackingPartner(pId);
+          }
           if (pId != null && pId.isNotEmpty && prefs.getString('active_order_partner_id') != pId) {
             prefs.setString('active_order_partner_id', pId);
           }
@@ -684,8 +705,12 @@ class _PaymentPageState extends State<PaymentPage> {
       debugPrint("Error polling bill from backend: $e");
     }
 
-    // 3. Fetch Live Tracking Location only when rider is on the road
-    if (orderStatus == 'in_transit' || orderStatus == 'picked_up' || orderStatus == 'bill_sent') {
+    // 3. Fetch Live Tracking Location once partner has accepted or is on the road
+    if (orderStatus == 'accepted' ||
+        orderStatus == 'purchasing_food' ||
+        orderStatus == 'bill_sent' ||
+        orderStatus == 'picked_up' ||
+        orderStatus == 'in_transit') {
       try {
         final effectivePid = partnerId ?? prefs.getString('active_order_partner_id') ?? 'DP001';
         final locRes = await http.get(ApiConfig.trackingByPartner(effectivePid)).timeout(const Duration(seconds: 2));
@@ -701,8 +726,6 @@ class _PaymentPageState extends State<PaymentPage> {
               setState(() {
                 _partnerLocation = newLoc;
               });
-              _fitMapBounds();
-              _fetchRoadRoute();
             }
           }
         }
@@ -1349,9 +1372,13 @@ class _PaymentPageState extends State<PaymentPage> {
                     style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF047857), letterSpacing: 0.5),
                   ),
                   const SizedBox(height: 6),
-                  Text(
-                    otp,
-                    style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: 8, color: Color(0xFF047857)),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      otp,
+                      maxLines: 1,
+                      style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: 8, color: Color(0xFF047857)),
+                    ),
                   ),
                   const SizedBox(height: 4),
                   const Text(
@@ -1505,9 +1532,12 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   Future<void> _confirmOnlinePayment(String appName, double amount) async {
-    final random = Random();
-    final onlineOtp = (1000 + random.nextInt(9000)).toString();
     final prefs = await SharedPreferences.getInstance();
+    final onlineOtp = await _resolveConsistentOrderOtp(
+      prefs,
+      currentOtp: activeOtp,
+      orderId: orderId,
+    );
     await prefs.setString('active_cod_otp', onlineOtp);
     await prefs.setString('payment_method', appName);
     await prefs.setBool('is_online_paid', true);
@@ -1585,13 +1615,17 @@ class _PaymentPageState extends State<PaymentPage> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: const Color(0xFFA7F3D0), width: 1.5),
               ),
-              child: Text(
-                onlineOtp,
-                style: const TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 8,
-                  color: Color(0xFF047857),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  onlineOtp,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 34,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 8,
+                    color: Color(0xFF047857),
+                  ),
                 ),
               ),
             ),
@@ -1613,9 +1647,12 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   Future<void> _handleCodSelection() async {
-    final random = Random();
-    final codOtp = (1000 + random.nextInt(9000)).toString();
     final prefs = await SharedPreferences.getInstance();
+    final codOtp = await _resolveConsistentOrderOtp(
+      prefs,
+      currentOtp: activeOtp,
+      orderId: orderId,
+    );
     await prefs.setString('active_cod_otp', codOtp);
     await prefs.setString('payment_method', 'Cash on Delivery (COD)');
     await prefs.setBool('is_cod_selected', true);
@@ -1664,9 +1701,13 @@ class _PaymentPageState extends State<PaymentPage> {
                 color: const Color(0xFFFEF3C7),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Text(
-                codOtp,
-                style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: 8, color: Color(0xFFB45309)),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  codOtp,
+                  maxLines: 1,
+                  style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: 8, color: Color(0xFFB45309)),
+                ),
               ),
             ),
           ],
@@ -1700,6 +1741,51 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
+  void _attachSocketListeners() {
+    SocketService.instance.syncFromPrefs();
+    if (orderId.isNotEmpty) {
+      SocketService.instance.joinOrder(orderId);
+    }
+
+    _socketOrderStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
+      if (!mounted) return;
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      if (orderId.isEmpty || oid == orderId.trim().toUpperCase()) {
+        _pollFromBackend();
+      }
+    });
+
+    _socketTrackingSub = SocketService.instance.onTrackingUpdated.listen((payload) {
+      if (!mounted) return;
+      final loc = payload['location'];
+      if (loc is! Map) return;
+      if (loc['latitude'] == null || loc['longitude'] == null) return;
+      final locPid = (loc['partner_id'] ?? payload['partner_id'] ?? '').toString().trim().toLowerCase();
+      if (partnerId != null && partnerId!.isNotEmpty && locPid.isNotEmpty) {
+        final myDigits = partnerId!.toLowerCase().replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+        final evDigits = locPid.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
+        if (locPid != partnerId!.toLowerCase() && (myDigits.isEmpty || evDigits.isEmpty || myDigits != evDigits)) {
+          return;
+        }
+      }
+      final newLoc = LatLng(
+        (loc['latitude'] as num).toDouble(),
+        (loc['longitude'] as num).toDouble(),
+      );
+      if (_partnerLocation.latitude != newLoc.latitude || _partnerLocation.longitude != newLoc.longitude) {
+        setState(() {
+          _partnerLocation = newLoc;
+        });
+      }
+    });
+
+    _socketConnSub = SocketService.instance.onConnectionChanged.listen((connected) {
+      if (connected && mounted) {
+        _pollFromBackend();
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1708,8 +1794,14 @@ class _PaymentPageState extends State<PaymentPage> {
       onError: _onCashfreeNativeError,
     );
     _loadInitialPrefs();
+    _attachSocketListeners();
     _pollFromBackend();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      _pollTickCount++;
+      // Event-driven via Socket.IO when connected; poll every 2.5s if socket drops, or 15s safety sync
+      if (SocketService.instance.isConnected && (_pollTickCount % 6 != 0)) {
+        return;
+      }
       _pollFromBackend();
     });
     // Auto open Cashfree if requested
@@ -2381,6 +2473,11 @@ class _PaymentPageState extends State<PaymentPage> {
       fg = const Color(0xFF15803D);
       statusText = "Bill Ready • Out for Delivery";
       icon = Icons.two_wheeler_rounded;
+    } else if (orderStatus == 'queued_accepted') {
+      bg = const Color(0xFFEEF2FF);
+      fg = const Color(0xFF4338CA);
+      statusText = "Partner Assigned • Completing First Order";
+      icon = Icons.layers_rounded;
     } else if (orderStatus == 'purchasing_food') {
       bg = const Color(0xFFFEF3C7);
       fg = const Color(0xFFB45309);
@@ -2641,137 +2738,24 @@ class _PaymentPageState extends State<PaymentPage> {
           ),
           const Divider(height: 1),
 
-          // Real Interactive Google Map with Delivery Person's Live GPS Coordinates
-          SizedBox(
-            height: 220,
-            width: double.infinity,
-            child: Stack(
-              children: [
-                RepaintBoundary(
-                  child: GoogleMap(
-                    initialCameraPosition: CameraPosition(
-                      target: _partnerLocation,
-                      zoom: 14.5,
-                    ),
-                    markers: {
-                      Marker(
-                        markerId: const MarkerId('rider'),
-                        position: _partnerLocation,
-                        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-                        infoWindow: InfoWindow(
-                          title: '$partnerName (Rider)',
-                          snippet: orderStatus == 'in_transit' ? 'On the way to you' : 'Live Partner Location',
-                        ),
-                      ),
-                      Marker(
-                        markerId: const MarkerId('destination'),
-                        position: _customerLocation,
-                        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
-                        infoWindow: InfoWindow(
-                          title: 'Your Delivery Location',
-                          snippet: customerAddress,
-                        ),
-                      ),
-                    },
-                    polylines: {
-                      Polyline(
-                        polylineId: const PolylineId('route'),
-                        points: _routePoints.isNotEmpty
-                            ? _routePoints
-                            : [
-                                _partnerLocation,
-                                _customerLocation,
-                              ],
-                        color: AppColors.primary,
-                        width: 5,
-                      ),
-                    },
-                    zoomControlsEnabled: false,
-                    myLocationButtonEnabled: false,
-                    onMapCreated: (ctrl) {
-                      _mapController = ctrl;
-                      _fitMapBounds();
-                    },
-                  ),
-                ),
-
-                // Floating Live ETA Badge
-                Positioned(
-                  top: 12,
-                  left: 12,
-                  right: 12,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.1),
-                            blurRadius: 8,
-                            offset: const Offset(0, 3),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.two_wheeler_rounded, color: Color(0xFF047857), size: 16),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              orderStatus == 'in_transit'
-                                  ? "Out for Delivery • Live Road Route"
-                                  : (isPartnerAccepted ? "Partner Connected • Live GPS" : "Connecting Partner..."),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-
-                // Destination Address bottom bar
-                Positioned(
-                  bottom: 8,
-                  left: 12,
-                  right: 12,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.95),
-                      borderRadius: BorderRadius.circular(10),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.08),
-                          blurRadius: 4,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.location_on_rounded, color: Color(0xFFDC2626), size: 16),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            customerAddress,
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+          // Swiggy/Zomato-style Live Delivery Partner Tracking Map
+          CustomerLiveTrackingMap(
+            riderLocation: _partnerLocation,
+            customerLocation: _customerLocation,
+            partnerName: partnerName,
+            customerAddress: customerAddress,
+            statusLabel: orderStatus == 'in_transit'
+                ? 'Out for delivery to you'
+                : (orderStatus == 'bill_sent' || orderStatus == 'picked_up'
+                    ? 'Picked up • Heading to you'
+                    : (orderStatus == 'queued_accepted'
+                        ? 'Assigned • Please wait until first order completes'
+                        : (isPartnerAccepted
+                            ? 'Partner is picking up your order'
+                            : 'Connecting delivery partner...'))),
+            height: (MediaQuery.sizeOf(context).height * 0.36).clamp(270.0, 360.0),
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
+            showBottomAddressBar: true,
           ),
         ],
       ),
@@ -2935,29 +2919,11 @@ class _PaymentPageState extends State<PaymentPage> {
             icon: const Icon(Icons.phone_rounded, size: 20),
             tooltip: 'Call Partner',
             onPressed: () async {
-              if (partnerPhone.trim().isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text("Delivery partner contact number not available yet"),
-                    backgroundColor: Color(0xFFDC2626),
-                  ),
-                );
-                return;
-              }
-              final cleanPhone = partnerPhone.replaceAll(RegExp(r'[^0-9+]'), '');
-              final uri = Uri.parse('tel:$cleanPhone');
-              if (await canLaunchUrl(uri)) {
-                await launchUrl(uri);
-              } else {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text("Could not launch dialer for $partnerPhone"),
-                      backgroundColor: const Color(0xFFDC2626),
-                    ),
-                  );
-                }
-              }
+              await PhoneCallService.callNumber(
+                context,
+                partnerPhone,
+                emptyMessage: "Delivery partner contact number not available yet",
+              );
             },
           ),
           const SizedBox(width: 8),
@@ -3221,7 +3187,9 @@ class _PaymentPageState extends State<PaymentPage> {
           _buildStepRow(
             2,
             "Partner Connected",
-            s2Done ? "$partnerName accepted your order" : "Waiting for nearby delivery partner to accept...",
+            orderStatus == 'queued_accepted'
+                ? "$partnerName assigned • Completing first delivery"
+                : (s2Done ? "$partnerName accepted your order" : "Waiting for nearby delivery partner to accept..."),
             isDone: s2Done,
             isCurrent: !s2Done,
           ),
@@ -3230,7 +3198,9 @@ class _PaymentPageState extends State<PaymentPage> {
             "Purchasing Food at Restaurant",
             s3Done
                 ? "Items purchased from store ✓"
-                : (orderStatus == 'purchasing_food' ? "Partner is currently at restaurant purchasing food" : "Partner heading to food stall"),
+                : (orderStatus == 'queued_accepted'
+                    ? "Waiting until partner finishes their first order"
+                    : (orderStatus == 'purchasing_food' ? "Partner is currently at restaurant purchasing food" : "Partner heading to food stall")),
             isDone: s3Done,
             isCurrent: !s3Done && s2Done,
           ),
@@ -3340,14 +3310,18 @@ class _PaymentPageState extends State<PaymentPage> {
             child: const Icon(Icons.hourglass_top_rounded, color: Color(0xFFB45309), size: 36),
           ),
           const SizedBox(height: 14),
-          const Text(
-            "Waiting for Delivery Partner's Purchase Bill",
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppColors.textPrimary),
+          Text(
+            orderStatus == 'queued_accepted'
+                ? "Partner Assigned • Completing First Order"
+                : "Waiting for Delivery Partner's Purchase Bill",
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppColors.textPrimary),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 6),
           Text(
-            "$partnerName is currently at the local store/restaurant purchasing your requested food ($itemName). Once the partner uploads the purchase receipt and taps 'Proceed Bill', the official bill will immediately show here for you to verify and pay!",
+            orderStatus == 'queued_accepted'
+                ? "Respected delivery partner ($partnerName) has been assigned to your order ($itemName). Please wait until their first order is completed — your order will start right after!"
+                : "$partnerName is currently at the local store/restaurant purchasing your requested food ($itemName). Once the partner uploads the purchase receipt and taps 'Proceed Bill', the official bill will immediately show here for you to verify and pay!",
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary, height: 1.4),
           ),
@@ -3751,30 +3725,79 @@ class _PaymentPageState extends State<PaymentPage> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [0.0, 10.0, 20.0, 30.0, 50.0].map((t) {
-                    final isSelected = tipAmount == t;
-                    return ChoiceChip(
-                      label: Text(t == 0.0 ? "No Tip" : "₹${t.toInt()}"),
-                      selected: isSelected,
-                      selectedColor: AppColors.primaryLight,
-                      backgroundColor: AppColors.background,
-                      labelStyle: TextStyle(
-                        color: isSelected ? AppColors.primaryDark : AppColors.textPrimary,
-                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                        fontSize: 12,
-                      ),
-                      side: BorderSide(color: isSelected ? AppColors.primary : AppColors.border),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      onSelected: (val) async {
-                        // Rider tip is optional - selecting "No Tip" or unselecting a tip sets it to 0.0
-                        final newTip = (t == 0.0 || !val) ? 0.0 : t;
-                        await _updateTipAmount(newTip);
-                      },
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    const tipOptions = [0.0, 10.0, 20.0, 30.0, 50.0];
+                    if (constraints.maxWidth >= 260) {
+                      return Row(
+                        children: List.generate(tipOptions.length, (idx) {
+                          final t = tipOptions[idx];
+                          final isSelected = tipAmount == t;
+                          return Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(right: idx == tipOptions.length - 1 ? 0 : 6),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () async {
+                                  final newTip = (t == 0.0 || isSelected) ? 0.0 : t;
+                                  await _updateTipAmount(newTip);
+                                },
+                                child: Container(
+                                  height: 36,
+                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? AppColors.primaryLight : AppColors.background,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: isSelected ? AppColors.primary : AppColors.border,
+                                      width: isSelected ? 1.3 : 1.0,
+                                    ),
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      t == 0.0 ? "No Tip" : "₹${t.toInt()}",
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        color: isSelected ? AppColors.primaryDark : AppColors.textPrimary,
+                                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      );
+                    }
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: tipOptions.map((t) {
+                        final isSelected = tipAmount == t;
+                        return ChoiceChip(
+                          label: Text(t == 0.0 ? "No Tip" : "₹${t.toInt()}"),
+                          selected: isSelected,
+                          selectedColor: AppColors.primaryLight,
+                          backgroundColor: AppColors.background,
+                          labelStyle: TextStyle(
+                            color: isSelected ? AppColors.primaryDark : AppColors.textPrimary,
+                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                            fontSize: 12,
+                          ),
+                          side: BorderSide(color: isSelected ? AppColors.primary : AppColors.border),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          onSelected: (val) async {
+                            final newTip = (t == 0.0 || !val) ? 0.0 : t;
+                            await _updateTipAmount(newTip);
+                          },
+                        );
+                      }).toList(),
                     );
-                  }).toList(),
+                  },
                 ),
               ],
             ),
@@ -3836,89 +3859,86 @@ class _PaymentPageState extends State<PaymentPage> {
                   ],
                 ),
               ),
-              if (orderId.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.primarySubtle,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: Text(
-                    orderId,
-                    style: const TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.primary,
+              if (orderId.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.primarySubtle,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Text(
+                      orderId,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.primary,
+                      ),
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 14),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
             decoration: BoxDecoration(
               color: const Color(0xFFECFDF5),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: const Color(0xFFA7F3D0), width: 1.3),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Flexible(
-                  child: Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.center,
-                    children: digits.map((digit) {
-                      return Container(
-                        width: 44,
-                        height: 48,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF6EE7B7), width: 1.4),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF047857).withValues(alpha: 0.08),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final digitCount = digits.length;
+                final gap = constraints.maxWidth < 260 ? 6.0 : 10.0;
+                final totalGapWidth = gap * (digitCount - 1);
+                final maxBoxesWidth = constraints.maxWidth - totalGapWidth;
+                final boxWidth = (maxBoxesWidth / digitCount).clamp(32.0, 52.0);
+                final boxHeight = (boxWidth * 1.1).clamp(40.0, 54.0);
+                final digitFontSize = (boxWidth * 0.48).clamp(17.0, 22.0);
+
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(digitCount, (idx) {
+                    return Container(
+                      width: boxWidth,
+                      height: boxHeight,
+                      margin: EdgeInsets.only(right: idx == digitCount - 1 ? 0 : gap),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFF6EE7B7), width: 1.4),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF047857).withValues(alpha: 0.08),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
                         child: Text(
-                          digit,
-                          style: const TextStyle(
-                            fontSize: 22,
+                          digits[idx],
+                          style: TextStyle(
+                            fontSize: digitFontSize,
                             fontWeight: FontWeight.w900,
-                            color: Color(0xFF047857),
+                            color: const Color(0xFF047857),
                           ),
                         ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-                if (hasValidOtp) ...[
-                  const SizedBox(width: 10),
-                  IconButton(
-                    tooltip: 'Copy OTP',
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: otpValue));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Order OTP copied to clipboard'),
-                          behavior: SnackBarBehavior.floating,
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.copy_rounded, color: Color(0xFF047857), size: 20),
-                  ),
-                ],
-              ],
+                      ),
+                    );
+                  }),
+                );
+              },
             ),
           ),
           const SizedBox(height: 10),
@@ -4398,9 +4418,11 @@ class _GPayPageState extends State<GPayPage> {
                 height: 50,
                 child: OutlinedButton(
                   onPressed: () async {
-                    final random = Random();
-                    final onlineOtp = (1000 + random.nextInt(9000)).toString();
                     final prefs = await SharedPreferences.getInstance();
+                    final onlineOtp = await _resolveConsistentOrderOtp(
+                      prefs,
+                      orderId: widget.orderId,
+                    );
                     await prefs.setString('active_cod_otp', onlineOtp);
                     await prefs.setString('payment_method', 'Google Pay UPI');
                     await prefs.setBool('is_online_paid', true);
@@ -4455,13 +4477,17 @@ class _GPayPageState extends State<GPayPage> {
                                 borderRadius: BorderRadius.circular(16),
                                 border: Border.all(color: const Color(0xFFA7F3D0), width: 1.5),
                               ),
-                              child: Text(
-                                onlineOtp,
-                                style: const TextStyle(
-                                  fontSize: 34,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 8,
-                                  color: Color(0xFF047857),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  onlineOtp,
+                                  maxLines: 1,
+                                  style: const TextStyle(
+                                    fontSize: 34,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 8,
+                                    color: Color(0xFF047857),
+                                  ),
                                 ),
                               ),
                             ),
@@ -4637,9 +4663,11 @@ class _PhonePePageState extends State<PhonePePage> {
                 height: 50,
                 child: OutlinedButton(
                   onPressed: () async {
-                    final random = Random();
-                    final onlineOtp = (1000 + random.nextInt(9000)).toString();
                     final prefs = await SharedPreferences.getInstance();
+                    final onlineOtp = await _resolveConsistentOrderOtp(
+                      prefs,
+                      orderId: widget.orderId,
+                    );
                     await prefs.setString('active_cod_otp', onlineOtp);
                     await prefs.setString('payment_method', 'PhonePe UPI');
                     await prefs.setBool('is_online_paid', true);
@@ -4694,13 +4722,17 @@ class _PhonePePageState extends State<PhonePePage> {
                                 borderRadius: BorderRadius.circular(16),
                                 border: Border.all(color: const Color(0xFFA7F3D0), width: 1.5),
                               ),
-                              child: Text(
-                                onlineOtp,
-                                style: const TextStyle(
-                                  fontSize: 34,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 8,
-                                  color: Color(0xFF047857),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  onlineOtp,
+                                  maxLines: 1,
+                                  style: const TextStyle(
+                                    fontSize: 34,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 8,
+                                    color: Color(0xFF047857),
+                                  ),
                                 ),
                               ),
                             ),

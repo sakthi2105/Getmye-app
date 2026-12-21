@@ -18,24 +18,61 @@ function compareSemver(v1 = '0.0.0', v2 = '0.0.0') {
 }
 
 async function getOrCreateVersionConfig() {
+  const configuredMinVer = (process.env.MIN_APP_VERSION || '1.0.6').trim();
+  const configuredLatestVer = (process.env.LATEST_APP_VERSION || configuredMinVer).trim();
+  const configuredMinBuild = parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 8;
+  const configuredLatestBuild = parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || configuredMinBuild;
+  const configuredForce = process.env.FORCE_APP_UPDATE !== 'false';
+
   let config = await AppVersion.findOne({ config_id: 'DEFAULT_APP_VERSION' });
   if (!config) {
     config = new AppVersion({
       config_id: 'DEFAULT_APP_VERSION',
-      min_version: process.env.MIN_APP_VERSION || '1.0.4',
-      latest_version: process.env.LATEST_APP_VERSION || '1.0.4',
-      min_build_number: parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 6,
-      latest_build_number: parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || 6,
-      force_update: process.env.FORCE_APP_UPDATE !== 'false',
+      min_version: configuredMinVer,
+      latest_version: configuredLatestVer,
+      min_build_number: configuredMinBuild,
+      latest_build_number: configuredLatestBuild,
+      force_update: configuredForce,
       play_store_url: PLAY_STORE_URL
     });
     await config.save();
+  } else {
+    // Automatically upgrade stored policy if env/code baseline is bumped for a new release
+    let dirty = false;
+    if ((config.min_build_number || 0) < configuredMinBuild) {
+      config.min_build_number = configuredMinBuild;
+      dirty = true;
+    }
+    if ((config.latest_build_number || 0) < configuredLatestBuild) {
+      config.latest_build_number = configuredLatestBuild;
+      dirty = true;
+    }
+    if (compareSemver(config.min_version || '0.0.0', configuredMinVer) < 0) {
+      config.min_version = configuredMinVer;
+      dirty = true;
+    }
+    if (compareSemver(config.latest_version || '0.0.0', configuredLatestVer) < 0) {
+      config.latest_version = configuredLatestVer;
+      dirty = true;
+    }
+    if (!config.play_store_url || config.play_store_url.trim() !== PLAY_STORE_URL) {
+      config.play_store_url = PLAY_STORE_URL;
+      dirty = true;
+    }
+    if (dirty && configuredForce) {
+      config.force_update = true;
+    }
+    if (dirty) {
+      config.updated_at = new Date();
+      await config.save();
+    }
   }
   return config;
 }
 
-// GET /api/app-version/status?version=1.0.2&build=4
+// GET /api/app-version/status?version=1.0.4&build=6
 router.get('/status', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   try {
     const config = await getOrCreateVersionConfig();
     const clientVersion = (req.query.version || '').toString().trim();
@@ -75,6 +112,18 @@ router.get('/status', async (req, res) => {
       play_store_url: PLAY_STORE_URL,
       fallback: true
     });
+  }
+});
+
+// GET /api/app-version/config — Fetch current version policy for Admin UI
+router.get('/config', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  try {
+    const config = await getOrCreateVersionConfig();
+    res.json({ success: true, config });
+  } catch (err) {
+    console.error('Error fetching app version config:', err);
+    res.status(500).json({ error: 'Failed to fetch app version config', details: err.message });
   }
 });
 

@@ -11,7 +11,6 @@ class AdminApiConfig {
   // Preset Server URLs
   static const String defaultLocalhostUrl = 'http://127.0.0.1:5000';
   static const String defaultLanUrl = 'http://192.168.29.164:5000';
-  static const String defaultLiveRenderUrl = 'https://getmye-app.onrender.com';
   static const String defaultLiveCustomDomain = 'https://api.getmye.com';
 
   // Default mode starts as LOCAL so local testing works out of the box
@@ -49,7 +48,7 @@ class AdminApiConfig {
         _baseUrl = defaultLanUrl;
         break;
       case AdminMode.live:
-        _baseUrl = customUrl ?? defaultLiveRenderUrl;
+        _baseUrl = customUrl ?? defaultLiveCustomDomain;
         break;
       case AdminMode.custom:
         if (customUrl != null) setBaseUrl(customUrl);
@@ -147,4 +146,8 @@ class AdminApiConfig {
   static Uri get scheduleStatus => Uri.parse('$_baseUrl/api/app-schedule/status');
   static Uri get scheduleConfig => Uri.parse('$_baseUrl/api/app-schedule/config');
   static Uri get scheduleUpdate => Uri.parse('$_baseUrl/api/app-schedule/update');
+
+  // App Version & Forced Update Endpoints
+  static Uri get appVersionConfig => Uri.parse('$_baseUrl/api/app-version/config');
+  static Uri get appVersionUpdate => Uri.parse('$_baseUrl/api/app-version/update');
 }

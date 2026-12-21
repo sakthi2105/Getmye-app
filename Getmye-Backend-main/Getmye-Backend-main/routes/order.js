@@ -19,10 +19,23 @@ const {
   partnerIdsMatch,
   isPartnerInList,
   assignNextClosestPartner,
-  checkAndReassignExpiredOrders,
+  assignPartnerForNewOrder,
+  releasePartnerReservation,
   getPartnerAvailabilityStats,
-  notifyWaitingCustomersThatPartnerIsAvailable
+  notifyWaitingCustomersThatPartnerIsAvailable,
+  activateNextQueuedOrder
 } = require('../services/orderDispatchService');
+const {
+  buildOrderIdVariants,
+  buildPartnerIdVariants,
+  buildPhoneVariants
+} = require('../utils/idVariants');
+const {
+  isTesterPhone,
+  isTesterCustomer,
+  isTesterPartner,
+  isPublicStoreOnline
+} = require('../utils/testerWhitelist');
 const {
   emitPartnerNewOrder,
   emitPartnerOrderUnassigned,
@@ -52,12 +65,27 @@ router.post('/create', async (req, res) => {
       return res.status(400).json({ error: 'user_id, delivery_address, and item_name are required' });
     }
 
+    const [isPublicStoreOpen, isTester] = await Promise.all([
+      isPublicStoreOnline(),
+      isTesterCustomer({ userId: user_id, phone: customer_phone })
+    ]);
+
+    if (!isPublicStoreOpen && !isTester) {
+      return res.status(403).json({
+        success: false,
+        error: 'STORE_CLOSED',
+        message: 'Orders are currently closed. Please check back when the store opens!'
+      });
+    }
+
+    const isTestOrder = !isPublicStoreOpen && isTester;
+
     const isWelcomeOffer = is_welcome_offer === true ||
       order_type === 'welcome_offer' ||
       (item_name && /welcome\s*offer|crushing\s*offer/i.test(item_name));
 
-    // 0. Daily Offer Eligibility & Live Stock Check (resets daily at 12:00 AM IST)
-    if (isWelcomeOffer) {
+    // 0. Daily Offer Eligibility & Live Stock Check (resets daily at 12:00 AM IST; bypassed for closed-live test orders)
+    if (isWelcomeOffer && !isTestOrder) {
       const dailyStatus = await hasCustomerCompletedOrderToday(Order, user_id, customer_phone);
       if (dailyStatus.hasCompletedToday) {
         return res.status(400).json({
@@ -124,6 +152,7 @@ router.post('/create', async (req, res) => {
       customer_latitude: finalLat,
       customer_longitude: finalLng,
       is_welcome_offer: isWelcomeOffer,
+      is_test_order: isTestOrder,
       order_type: isWelcomeOffer ? 'welcome_offer' : (order_type || 'regular'),
       status: 'pending',
       items: [
@@ -148,15 +177,25 @@ router.post('/create', async (req, res) => {
     // For Regular Orders: Algorithm searches relative to customer delivery coordinates
     const originLat = isWelcomeOffer ? MAHAMAHAM_KULAM_CENTER.latitude : newOrder.customer_latitude;
     const originLng = isWelcomeOffer ? MAHAMAHAM_KULAM_CENTER.longitude : newOrder.customer_longitude;
-    const assignedPartner = await assignNextClosestPartner(newOrder, originLat, originLng);
 
-    await newOrder.save();
+    let assignedPartner = null;
+    let stats = null;
+    try {
+      const dispatchResult = await assignPartnerForNewOrder(newOrder, originLat, originLng);
+      assignedPartner = dispatchResult.assignedPartner;
+      stats = dispatchResult.partnerStats;
+      await newOrder.save();
+    } finally {
+      if (assignedPartner && assignedPartner.partner_id) {
+        releasePartnerReservation(assignedPartner.partner_id, newOrder.order_id);
+      }
+    }
+
     if (assignedPartner && assignedPartner.partner_id) {
       emitPartnerNewOrder(assignedPartner.partner_id, newOrder);
     } else {
       emitOrderStatusUpdated(newOrder, { event: 'created' });
     }
-    const stats = await getPartnerAvailabilityStats();
     res.status(201).json({
       success: true,
       message: 'Order created successfully and routed to closest partner',
@@ -173,37 +212,31 @@ router.post('/create', async (req, res) => {
 // GET /api/order/pending - Delivery partners view available pending orders & active orders
 router.get('/pending', async (req, res) => {
   try {
-    // 1. Process any expired 2-minute offers on the fly so orders transition immediately
-    try {
-      await checkAndReassignExpiredOrders();
-    } catch (tickerErr) {
-      console.error('Error ticking expired orders in /pending:', tickerErr);
-    }
-
     const partnerId = req.query.partner_id ? req.query.partner_id.toString().trim() : null;
     const pendingThreshold = new Date(Date.now() - 24 * 60 * 60 * 1000); // 24 hours for pending orders in loop
     const cancelledThreshold = new Date(Date.now() - 30 * 60 * 1000);
 
     let query;
+    let isTesterDp = false;
     if (partnerId) {
-      const numPart = partnerId.replace(/[^0-9]/g, '');
-      const numClean = numPart.replace(/^0+/, '');
-      const pRegex = new RegExp(`^(dp_?0*)?${numClean || numPart}$`, 'i');
+      const partnerIdVariants = buildPartnerIdVariants(partnerId);
+      const partnerPhoneVariants = buildPhoneVariants(partnerId);
 
       // 🛑 STRICT REQUIREMENT: Delivery partner must be registered and ONLINE
       const partnerDoc = await DeliveryPerson.findOne({
         $or: [
-          { DP_id: partnerId },
-          { DP_id: pRegex },
-          { mobile_number: partnerId }
+          { DP_id: { $in: partnerIdVariants } },
+          { mobile_number: { $in: partnerPhoneVariants } }
         ]
-      }).select('DP_id dp_status').lean();
+      }).select('DP_id dp_status mobile_number').lean();
+      isTesterDp = Boolean(
+        (partnerDoc && isTesterPhone(partnerDoc.mobile_number)) ||
+        isTesterPhone(partnerId)
+      );
+      const testOrderFilter = isTesterDp ? {} : { is_test_order: { $ne: true } };
       // Delivery partner's LiveLocation must not be explicitly offline
       const liveLoc = await LiveLocation.findOne({
-        $or: [
-          { partner_id: partnerId },
-          { partner_id: pRegex }
-        ]
+        partner_id: { $in: partnerIdVariants }
       }).lean();
 
       // Delivery partner is strictly online only if DeliveryPerson.dp_status === 'online' AND LiveLocation is not offline
@@ -214,18 +247,14 @@ router.get('/pending', async (req, res) => {
       );
       const isLocationEligible = !liveLoc || liveLoc.is_online !== false;
 
-      // Collect all partner ID formats for this partner
-      const partnerMatchList = [partnerId, pRegex];
+      // Collect all exact partner ID formats for this partner (index-friendly $in list)
+      const partnerMatchSet = new Set(partnerIdVariants);
       if (partnerDoc && partnerDoc.DP_id) {
-        partnerMatchList.push(partnerDoc.DP_id);
-        partnerMatchList.push(new RegExp(`^${partnerDoc.DP_id}$`, 'i'));
+        for (const v of buildPartnerIdVariants(partnerDoc.DP_id)) {
+          partnerMatchSet.add(v);
+        }
       }
-      if (numClean) {
-        partnerMatchList.push(numClean);
-        partnerMatchList.push(`dp_${numClean}`);
-        partnerMatchList.push(`DP${numClean.padStart(3, '0')}`);
-        partnerMatchList.push(`dp_${numClean.padStart(3, '0')}`);
-      }
+      const partnerMatchList = Array.from(partnerMatchSet);
 
       // Check if this delivery partner currently has active deliveries
       const recentActiveThreshold = new Date(Date.now() - 12 * 60 * 60 * 1000);
@@ -268,16 +297,19 @@ router.get('/pending', async (req, res) => {
         // Ongoing accepted / queued active orders for this partner (always allow them to view and complete their ongoing orders)
         {
           partner_id: { $in: partnerMatchList },
-          status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
+          status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
+          ...testOrderFilter
         },
         {
           partner_id: { $in: partnerMatchList },
           status: 'cancelled',
-          cancelled_at: { $gte: cancelledThreshold }
+          cancelled_at: { $gte: cancelledThreshold },
+          ...testOrderFilter
         },
         {
           status: 'cancelled',
-          cancelled_at: { $gte: cancelledThreshold }
+          cancelled_at: { $gte: cancelledThreshold },
+          ...testOrderFilter
         }
       ];
 
@@ -296,7 +328,8 @@ router.get('/pending', async (req, res) => {
           created_at: { $gte: pendingThreshold },
           $or: pendingOrConditions,
           declined_partners: { $nin: partnerMatchList },
-          timed_out_partners: { $nin: partnerMatchList }
+          timed_out_partners: { $nin: partnerMatchList },
+          ...testOrderFilter
         });
       }
 
@@ -305,7 +338,8 @@ router.get('/pending', async (req, res) => {
       // If no partner_id is provided, DO NOT return pending orders
       query = {
         status: 'cancelled',
-        cancelled_at: { $gte: cancelledThreshold }
+        cancelled_at: { $gte: cancelledThreshold },
+        is_test_order: { $ne: true }
       };
     }
 
@@ -316,10 +350,14 @@ router.get('/pending', async (req, res) => {
       .lean();
 
     // Query recently cancelled orders explicitly to guarantee they are never missed
-    const cancelledOrders = await Order.find({
+    const cancelledOrdersQuery = {
       status: 'cancelled',
       cancelled_at: { $gte: cancelledThreshold }
-    })
+    };
+    if (!isTesterDp) {
+      cancelledOrdersQuery.is_test_order = { $ne: true };
+    }
+    const cancelledOrders = await Order.find(cancelledOrdersQuery)
       .select('order_id status cancel_reason cancelled_by cancelled_at partner_id')
       .sort({ cancelled_at: -1 })
       .limit(30)
@@ -345,14 +383,9 @@ async function enrichOrderWithPartner(orderObj, req) {
 
   let dp = null;
   if (orderObj.partner_id) {
-    const numPart = orderObj.partner_id.toString().replace(/^dp_?/i, '');
     try {
       dp = await DeliveryPerson.findOne({
-        $or: [
-          { DP_id: orderObj.partner_id },
-          { DP_id: new RegExp(`^${orderObj.partner_id}$`, 'i') },
-          { DP_id: new RegExp(`^dp_?0*${numPart}$`, 'i') }
-        ]
+        DP_id: { $in: buildPartnerIdVariants(orderObj.partner_id) }
       }).select('DP_id name mobile_number profile_picture').lean();
     } catch (_) { }
   }
@@ -363,13 +396,8 @@ async function enrichOrderWithPartner(orderObj, req) {
       const LiveLocation = require('../models/LiveLocation');
       const live = await LiveLocation.findOne({ order_id: orderObj.order_id, status: 'delivering' }).lean();
       if (live && live.partner_id) {
-        const numPart = live.partner_id.toString().replace(/^dp_?/i, '');
         dp = await DeliveryPerson.findOne({
-          $or: [
-            { DP_id: live.partner_id },
-            { DP_id: new RegExp(`^${live.partner_id}$`, 'i') },
-            { DP_id: new RegExp(`^dp_?0*${numPart}$`, 'i') }
-          ]
+          DP_id: { $in: buildPartnerIdVariants(live.partner_id) }
         }).select('DP_id name mobile_number profile_picture').lean();
       }
     } catch (_) { }
@@ -417,11 +445,11 @@ router.get('/active/:user_id', async (req, res) => {
         status: { $in: ['pending', 'accepted', 'queued_accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'delivered', 'completed'] }
       };
     } else {
+      const phoneVariants = buildPhoneVariants(rawUserId);
       query = {
         $or: [
           { user_id: rawUserId },
-          { customer_phone: rawUserId },
-          { customer_phone: new RegExp(rawUserId.replace(/\D/g, '') + '$') }
+          { customer_phone: { $in: phoneVariants.length > 0 ? phoneVariants : [rawUserId] } }
         ],
         status: { $in: ['pending', 'accepted', 'queued_accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
       };
@@ -457,16 +485,17 @@ router.post('/accept', async (req, res) => {
     let partnerS3Photo = null;
     if (partner_id || actualPartnerPhone) {
       try {
-        const numPart = partner_id.replace(/^dp_?/i, '');
-        const dpIdRegex = new RegExp(`^dp_?0*${numPart}$`, 'i');
-        const dp = await DeliveryPerson.findOne({
-          $or: [
-            { DP_id: partner_id },
-            { DP_id: new RegExp(`^${partner_id}$`, 'i') },
-            { DP_id: dpIdRegex },
-            { mobile_number: actualPartnerPhone || partner_id }
-          ]
-        }).select('DP_id name mobile_number profile_picture').lean();
+        const dpLookupOr = [];
+        if (partner_id) {
+          dpLookupOr.push({ DP_id: { $in: buildPartnerIdVariants(partner_id) } });
+        }
+        const mobileLookup = actualPartnerPhone || partner_id;
+        if (mobileLookup) {
+          dpLookupOr.push({ mobile_number: { $in: buildPhoneVariants(mobileLookup) } });
+        }
+        const dp = await DeliveryPerson.findOne({ $or: dpLookupOr })
+          .select('DP_id name mobile_number profile_picture')
+          .lean();
 
         if (dp) {
           resolvedPartnerId = dp.DP_id;
@@ -491,10 +520,7 @@ router.post('/accept', async (req, res) => {
 
     // Check if order was cancelled before accepting
     const existing = await Order.findOne({
-      $or: [
-        { order_id },
-        { order_id: new RegExp(`^${order_id}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(order_id) }
     });
     if (existing && existing.status === 'cancelled') {
       const isSystemTimeout = existing.cancelled_by === 'system_no_rider' ||
@@ -521,6 +547,22 @@ router.post('/accept', async (req, res) => {
       }
     }
 
+    // 🛑 TEST ORDER GUARD: Only whitelisted tester delivery partners may accept test orders
+    if (existing && existing.is_test_order === true) {
+      const isTesterDp = await isTesterPartner({
+        partnerId: resolvedPartnerId,
+        partnerPhone: actualPartnerPhone
+      });
+      if (!isTesterDp) {
+        console.warn(`⚠️ Test Order ${order_id} accept blocked for non-tester partner ${resolvedPartnerId}`);
+        return res.status(403).json({
+          success: false,
+          error: 'TEST_ORDER_RESTRICTED',
+          message: 'This test order is restricted to authorized testing partners only.'
+        });
+      }
+    }
+
     // 🛑 STRICT DISPATCH GUARD: Ensure only the currently assigned partner can accept
     if (existing && existing.status === 'pending' && existing.current_assigned_partner_id) {
       if (!partnerIdsMatch(existing.current_assigned_partner_id, resolvedPartnerId)) {
@@ -535,7 +577,7 @@ router.post('/accept', async (req, res) => {
 
     // Check if this partner already has an active ongoing delivery (order other than this one)
     const existingActive = await Order.findOne({
-      partner_id: resolvedPartnerId,
+      partner_id: { $in: buildPartnerIdVariants(resolvedPartnerId) },
       order_id: { $ne: order_id },
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
     }).sort({ created_at: -1 });
@@ -588,14 +630,16 @@ router.post('/accept', async (req, res) => {
       await order.save();
     }
 
-    // Update partner's LiveLocation in MongoDB so status is 'delivering'
-    try {
-      const LiveLocation = require('../models/LiveLocation');
-      await LiveLocation.updateMany(
-        { partner_id: resolvedPartnerId },
-        { status: 'delivering', order_id: order.order_id }
-      );
-    } catch (_) { }
+    // Update partner's LiveLocation in MongoDB for primary active order (don't overwrite if queued behind Order #1)
+    if (!isBatchQueued) {
+      try {
+        const LiveLocation = require('../models/LiveLocation');
+        await LiveLocation.updateMany(
+          { partner_id: { $in: buildPartnerIdVariants(resolvedPartnerId) } },
+          { status: 'delivering', order_id: order.order_id }
+        );
+      } catch (_) { }
+    }
 
     // Save notification in DB for customer
     try {
@@ -607,8 +651,10 @@ router.post('/accept', async (req, res) => {
         recipient_id: order.user_id || 'customer',
         recipient_type: 'customer',
         order_id: order.order_id,
-        title: '🎉 Delivery Partner Assigned!',
-        message: `${actualPartnerName} has accepted your order #${order.order_id} and is heading to the store.`
+        title: isBatchQueued ? '🛵 Delivery Partner Assigned (Queued)!' : '🎉 Delivery Partner Assigned!',
+        message: isBatchQueued
+          ? `${actualPartnerName} has been assigned to your order #${order.order_id}. Please wait until their first order is completed.`
+          : `${actualPartnerName} has accepted your order #${order.order_id} and is heading to the store.`
       });
     } catch (notifErr) {
       console.error('Error saving accepted notification in DB:', notifErr.message);
@@ -633,13 +679,7 @@ router.post('/price-range/send', async (req, res) => {
 
     const rawId = order_id.toString().trim();
     const order = await Order.findOneAndUpdate(
-      {
-        $or: [
-          { order_id: rawId },
-          { order_id: rawId.toUpperCase() },
-          { order_id: new RegExp(`^${rawId}$`, 'i') }
-        ]
-      },
+      { order_id: { $in: buildOrderIdVariants(rawId) } },
       {
         price_range: price_range.toString().trim(),
         price_range_status: 'pending',
@@ -674,11 +714,7 @@ router.post('/price-range/respond', async (req, res) => {
     const actionStr = action.toString().toLowerCase().trim();
 
     const order = await Order.findOne({
-      $or: [
-        { order_id: rawId },
-        { order_id: rawId.toUpperCase() },
-        { order_id: new RegExp(`^${rawId}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(rawId) }
     });
 
     if (!order) {
@@ -717,12 +753,19 @@ router.post('/price-range/respond', async (req, res) => {
       order.accepted_at = null;
       order.status = 'pending';
 
-      const nextPartner = await assignNextClosestPartner(
-        order,
-        order.customer_latitude,
-        order.customer_longitude
-      );
-      await order.save();
+      let nextPartner = null;
+      try {
+        nextPartner = await assignNextClosestPartner(
+          order,
+          order.customer_latitude,
+          order.customer_longitude
+        );
+        await order.save();
+      } finally {
+        if (nextPartner && nextPartner.partner_id) {
+          releasePartnerReservation(nextPartner.partner_id, order.order_id);
+        }
+      }
 
       if (currentPartnerId && (!nextPartner || !partnerIdsMatch(currentPartnerId, nextPartner.partner_id))) {
         emitPartnerOrderUnassigned(currentPartnerId, { order_id: order.order_id, reason: 'price_range_declined' });
@@ -845,11 +888,7 @@ router.post('/checklist/update', async (req, res) => {
     }
     const rawId = order_id.toString().trim();
     const order = await Order.findOne({
-      $or: [
-        { order_id: rawId },
-        { order_id: rawId.toUpperCase() },
-        { order_id: new RegExp(`^${rawId}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(rawId) }
     });
     if (!order) {
       return res.status(404).json({ error: 'Order not found' });
@@ -917,11 +956,11 @@ router.post('/decline', async (req, res) => {
       }
     }
     try {
-      const numPart = pId.replace(/[^0-9]/g, '');
-      const numClean = numPart.replace(/^0+/, '');
-      const pRegex = new RegExp(`^(dp_?0*)?${numClean || numPart}$`, 'i');
       const dpDoc = await DeliveryPerson.findOne({
-        $or: [{ DP_id: pId }, { DP_id: pRegex }, { mobile_number: pId }]
+        $or: [
+          { DP_id: { $in: buildPartnerIdVariants(pId) } },
+          { mobile_number: { $in: buildPhoneVariants(pId) } }
+        ]
       }).select('DP_id').lean();
       if (dpDoc && dpDoc.DP_id && !isPartnerInList(dpDoc.DP_id, order.declined_partners)) {
         order.declined_partners.push(dpDoc.DP_id);
@@ -943,57 +982,68 @@ router.post('/decline', async (req, res) => {
     }
 
     // Immediately route and reassign to the next closest available partner to CUSTOMER LOCATION
-    const nextPartner = await assignNextClosestPartner(order, order.customer_latitude, order.customer_longitude);
-    if (!nextPartner) {
-      let cancelReasonCode = 'no_partner_available';
-      try {
-        const stats = await getPartnerAvailabilityStats();
-        if (stats.zero_online) cancelReasonCode = 'zero_online';
-        else if (stats.all_busy) cancelReasonCode = 'all_busy';
-      } catch (_) {}
+    let nextPartner = null;
+    try {
+      nextPartner = await assignNextClosestPartner(order, order.customer_latitude, order.customer_longitude);
+      if (!nextPartner) {
+        let cancelReasonCode = 'no_partner_available';
+        try {
+          const stats = await getPartnerAvailabilityStats({
+            onlyTesterPartners: order.is_test_order === true
+          });
+          if (stats.zero_online) cancelReasonCode = 'zero_online';
+          else if (stats.all_busy) cancelReasonCode = 'all_busy';
+        } catch (_) {}
 
-      console.log(`🛑 [Order Dispatch] Order ${order_id}: All available partners declined (${cancelReasonCode}). Auto-cancelling...`);
-      order.status = 'cancelled';
-      order.cancel_reason = cancelReasonCode;
-      order.current_assigned_partner_id = null;
-      order.assignment_expires_at = null;
-      order.cancelled_at = new Date();
-      order.cancelled_by = 'system_no_partner';
+        console.log(`🛑 [Order Dispatch] Order ${order_id}: All available partners declined (${cancelReasonCode}). Auto-cancelling...`);
+        order.status = 'cancelled';
+        order.cancel_reason = cancelReasonCode;
+        order.current_assigned_partner_id = null;
+        order.assignment_expires_at = null;
+        order.cancelled_at = new Date();
+        order.cancelled_by = 'system_no_partner';
 
-      // Auto-register waiting customer so customer is notified when a partner comes online
-      try {
-        const WaitingCustomer = require('../models/WaitingCustomer');
-        await WaitingCustomer.findOneAndUpdate(
-          {
-            $or: [
-              ...(order.user_id ? [{ user_id: order.user_id }] : []),
-              ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
-            ],
-            notified: false
-          },
-          {
-            user_id: order.user_id || '',
-            customer_name: order.customer_name || 'Customer',
-            customer_phone: order.customer_phone || '',
-            reason: cancelReasonCode,
-            order_id: order.order_id,
-            item_name: order.item_name || '',
-            quantity: Number(order.quantity) || 1,
-            budget: Number(order.budget) || 0,
-            delivery_address: order.delivery_address || '',
-            order_type: order.order_type || 'regular',
-            is_welcome_offer: order.is_welcome_offer === true,
-            requested_at: new Date(),
-            notified: false
-          },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
-        );
-        console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
-      } catch (wErr) {
-        console.warn(`Error auto-registering waiting customer on decline for order ${order_id}:`, wErr.message);
+        // Auto-register waiting customer only for real (non-test) orders
+        if (!order.is_test_order) {
+          try {
+            const WaitingCustomer = require('../models/WaitingCustomer');
+            await WaitingCustomer.findOneAndUpdate(
+              {
+                $or: [
+                  ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                  ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                ],
+                notified: false
+              },
+              {
+                user_id: order.user_id || '',
+                customer_name: order.customer_name || 'Customer',
+                customer_phone: order.customer_phone || '',
+                reason: cancelReasonCode,
+                order_id: order.order_id,
+                item_name: order.item_name || '',
+                quantity: Number(order.quantity) || 1,
+                budget: Number(order.budget) || 0,
+                delivery_address: order.delivery_address || '',
+                order_type: order.order_type || 'regular',
+                is_welcome_offer: order.is_welcome_offer === true,
+                requested_at: new Date(),
+                notified: false
+              },
+              { upsert: true, new: true, setDefaultsOnInsert: true }
+            );
+            console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
+          } catch (wErr) {
+            console.warn(`Error auto-registering waiting customer on decline for order ${order_id}:`, wErr.message);
+          }
+        }
+      }
+      await order.save();
+    } finally {
+      if (nextPartner && nextPartner.partner_id) {
+        releasePartnerReservation(nextPartner.partner_id, order.order_id);
       }
     }
-    await order.save();
 
     emitPartnerOrderUnassigned(pId, { order_id: order.order_id, reason: 'declined' });
     if (nextPartner && nextPartner.partner_id) {
@@ -1015,65 +1065,6 @@ router.post('/decline', async (req, res) => {
     res.status(500).json({ error: 'Failed to decline order' });
   }
 });
-
-// Helper to automatically activate a queued 2nd order when a delivery partner completes their 1st order
-async function activateNextQueuedOrder(partnerId, completedOrderId) {
-  if (!partnerId) return null;
-  try {
-    const queuedOrder = await Order.findOne({
-      partner_id: partnerId,
-      status: 'queued_accepted'
-    }).sort({ created_at: 1 });
-
-    if (queuedOrder) {
-      console.log(`🚀 [Batch Order Activation] Partner ${partnerId} completed #${completedOrderId}. Activating queued Order #${queuedOrder.order_id}!`);
-      queuedOrder.status = 'purchasing_food';
-      queuedOrder.queued_behind_order_id = null;
-      await queuedOrder.save();
-
-      // Update LiveLocation to point to this now-active order
-      try {
-        const LiveLocation = require('../models/LiveLocation');
-        await LiveLocation.updateMany(
-          { partner_id: partnerId },
-          { status: 'purchasing', order_id: queuedOrder.order_id }
-        );
-      } catch (_) { }
-
-      // Notification for Customer 2: live tracking is now active
-      try {
-        const Notification = require('../models/Notification');
-        const notifIdCust = await getNextSequence('notification_id', 'NOTIF-', 4);
-        await Notification.create({
-          notification_id: notifIdCust,
-          recipient_id: queuedOrder.user_id,
-          recipient_type: 'customer',
-          order_id: queuedOrder.order_id,
-          title: '🛵 Partner is Processing Your Order!',
-          message: `Your delivery partner has completed their prior delivery and is now proceeding with your order! Live tracking is now active.`
-        });
-
-        // Notification for Delivery Partner: prompt to proceed with 2nd order
-        const notifIdPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
-        await Notification.create({
-          notification_id: notifIdPartner,
-          recipient_id: partnerId,
-          recipient_type: 'partner',
-          order_id: queuedOrder.order_id,
-          title: `📦 Order #${queuedOrder.order_id} is Now Active!`,
-          message: `First delivery completed! Order #${queuedOrder.order_id} is now active. Please purchase items and send the bill.`
-        });
-      } catch (notifErr) {
-        console.error('Error sending queued order notification:', notifErr.message);
-      }
-
-      return queuedOrder;
-    }
-  } catch (err) {
-    console.error('Error in activateNextQueuedOrder:', err);
-  }
-  return null;
-}
 
 // POST /api/order/update-status - Update order lifecycle status
 router.post('/update-status', async (req, res) => {
@@ -1314,10 +1305,7 @@ router.post('/arrived-at-location', async (req, res) => {
 
     const orderIdStr = order_id.toString().trim();
     let order = await Order.findOne({
-      $or: [
-        { order_id: orderIdStr },
-        { order_id: new RegExp(`^${orderIdStr}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(orderIdStr) }
     });
 
     if (!order) return res.status(404).json({ error: 'Order not found' });
@@ -1364,10 +1352,7 @@ router.post('/cancel', async (req, res) => {
 
     const orderIdStr = order_id.toString().trim();
     const existing = await Order.findOne({
-      $or: [
-        { order_id: orderIdStr },
-        { order_id: new RegExp(`^${orderIdStr}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(orderIdStr) }
     });
 
     if (!existing) return res.status(404).json({ error: 'Order not found' });
@@ -1470,8 +1455,15 @@ router.post('/cancel', async (req, res) => {
       console.error('Error saving cancel notification in DB:', notifErr.message);
     }
 
-    const partnerTargetToEmit = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
-    emitPartnerOrderCancelled(partnerTargetToEmit, existing);
+    const primaryPartner = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
+    emitPartnerOrderCancelled(primaryPartner, existing);
+    if (
+      cancelled_by !== 'system_no_partner' &&
+      existing.current_assigned_partner_id &&
+      existing.current_assigned_partner_id !== primaryPartner
+    ) {
+      emitPartnerOrderCancelled(existing.current_assigned_partner_id, existing);
+    }
 
     res.json({
       success: true,
@@ -1499,10 +1491,7 @@ router.get('/partner/:partner_id', async (req, res) => {
       query = { status: { $in: ['delivered', 'cancelled', 'in_transit', 'picked_up', 'bill_sent', 'purchasing_food', 'accepted', 'queued_accepted'] } };
     } else {
       query = {
-        $or: [
-          { partner_id: partnerId },
-          { partner_id: new RegExp(`^${partnerId}$`, 'i') }
-        ]
+        partner_id: { $in: buildPartnerIdVariants(partnerId) }
       };
     }
 
@@ -1537,20 +1526,12 @@ const handleGetOrder = async (req, res) => {
   try {
     const rawId = (req.params.order_id || '').toString().trim();
     const order = await Order.findOne({
-      $or: [
-        { order_id: rawId },
-        { order_id: rawId.toUpperCase() },
-        { order_id: new RegExp(`^${rawId}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(rawId) }
     })
       .lean();
     if (!order) return res.status(404).json({ error: 'Order not found' });
     const enrichedOrder = await enrichOrderWithPartner(order, req);
-    let partnerStats = null;
-    try {
-      partnerStats = await getPartnerAvailabilityStats();
-    } catch (_) { }
-    res.json({ success: true, order: enrichedOrder, partner_stats: partnerStats });
+    res.json({ success: true, order: enrichedOrder, partner_stats: null });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch order' });
   }
@@ -1567,11 +1548,7 @@ const handlePostOrderMessage = async (req, res) => {
     }
     const rawId = (req.params.order_id || '').toString().trim();
     const order = await Order.findOne({
-      $or: [
-        { order_id: rawId },
-        { order_id: rawId.toUpperCase() },
-        { order_id: new RegExp(`^${rawId}$`, 'i') }
-      ]
+      order_id: { $in: buildOrderIdVariants(rawId) }
     });
     if (!order) {
       return res.status(404).json({ error: 'Order not found' });
@@ -1601,12 +1578,8 @@ const handleGetOrderMessages = async (req, res) => {
   try {
     const rawId = (req.params.order_id || '').toString().trim();
     const order = await Order.findOne({
-      $or: [
-        { order_id: rawId },
-        { order_id: rawId.toUpperCase() },
-        { order_id: new RegExp(`^${rawId}$`, 'i') }
-      ]
-    });
+      order_id: { $in: buildOrderIdVariants(rawId) }
+    }).select('messages').lean();
     if (!order) {
       return res.status(404).json({ error: 'Order not found' });
     }

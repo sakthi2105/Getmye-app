@@ -91,8 +91,16 @@ class RouteDetails {
 }
 
 class RouteService {
-  // Cache to avoid spamming the routing server repeatedly for the same start/end
+  // Bounded LRU cache to avoid spamming the routing server or leaking memory
+  static const int _maxCacheEntries = 40;
   static final Map<String, RouteDetails> _routeCache = {};
+
+  static void _saveToCache(String key, RouteDetails details) {
+    if (_routeCache.length >= _maxCacheEntries) {
+      _routeCache.remove(_routeCache.keys.first);
+    }
+    _routeCache[key] = details;
+  }
 
   /// Fetches simple road route points (backwards compatible with existing code)
   static Future<List<LatLng>> getRoadRoute(LatLng start, LatLng end) async {
@@ -125,8 +133,10 @@ class RouteService {
 
     final cacheKey =
         '${start.latitude.toStringAsFixed(4)},${start.longitude.toStringAsFixed(4)}->${end.latitude.toStringAsFixed(4)},${end.longitude.toStringAsFixed(4)}';
-    if (_routeCache.containsKey(cacheKey)) {
-      return _routeCache[cacheKey]!;
+    final cached = _routeCache.remove(cacheKey);
+    if (cached != null) {
+      _routeCache[cacheKey] = cached;
+      return cached;
     }
 
     try {
@@ -190,7 +200,7 @@ class RouteService {
               totalDurationSeconds: totalDur,
               steps: parsedSteps,
             );
-            _routeCache[cacheKey] = details;
+            _saveToCache(cacheKey, details);
             return details;
           }
         }

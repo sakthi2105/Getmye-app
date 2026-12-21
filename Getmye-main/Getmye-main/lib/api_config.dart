@@ -44,7 +44,7 @@ class ApiConfig {
         }
       }
     } catch (_) {}
-    return 'https://getmye-app.onrender.com';
+    return 'https://api.getmye.com';
   }
 
   // Order Endpoints
@@ -155,6 +155,18 @@ class ApiConfig {
 
   // App Operational Schedule Endpoint (Store Online / Offline Window)
   static Uri get scheduleStatus => Uri.parse('$baseUrl/api/app-schedule/status');
+  static Uri scheduleStatusFor({String? userId, String? phone}) {
+    final query = <String, String>{};
+    if (userId != null && userId.trim().isNotEmpty) {
+      query['user_id'] = userId.trim();
+    }
+    if (phone != null && phone.trim().isNotEmpty) {
+      query['phone'] = phone.trim();
+    }
+    return Uri.parse('$baseUrl/api/app-schedule/status').replace(
+      queryParameters: query.isNotEmpty ? query : null,
+    );
+  }
 
   // App Version & Forced Update Check Endpoint
   static Uri appVersionStatus({String? version, int? build}) {

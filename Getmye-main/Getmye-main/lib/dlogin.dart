@@ -1007,6 +1007,7 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                               builder: (_) => const LoginPage(
                                 initialRole: 'customer',
                                 forceShowLogin: true,
+                                initialIsSignUp: false,
                               ),
                             ),
                             (route) => false,
