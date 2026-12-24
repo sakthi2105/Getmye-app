@@ -305,10 +305,11 @@ class _PaymentPageState extends State<PaymentPage> {
         orderQuantity = int.tryParse(prefs.getString('active_order_quantity') ?? '') ?? 1;
         partnerName = pName;
         final savedPartnerPic = prefs.getString('active_order_partner_pic') ??
-            prefs.getString('active_order_partner_image') ??
-            prefs.getString('d_profile_picture_base64');
-        final savedPartnerId = prefs.getString('active_order_partner_id') ?? prefs.getString('d_id') ?? '';
-        if (savedPartnerPic != null) partnerProfilePicture = savedPartnerPic;
+            prefs.getString('active_order_partner_image');
+        final savedPartnerId = prefs.getString('active_order_partner_id') ?? '';
+        partnerProfilePicture = (savedPartnerPic != null && savedPartnerPic.trim().isNotEmpty)
+            ? savedPartnerPic.trim()
+            : null;
         if (savedPartnerId.isNotEmpty) partnerId = savedPartnerId;
         partnerPhone = pPhone;
         customerAddress = cAddress;
@@ -464,13 +465,16 @@ class _PaymentPageState extends State<PaymentPage> {
           }
           final rawPic = (order['partner_profile_picture'] != null && order['partner_profile_picture'].toString().trim().isNotEmpty)
               ? order['partner_profile_picture'].toString().trim()
-              : (order['partner_photo_url']?.toString());
-          final pPic = (rawPic != null && rawPic.isNotEmpty)
-              ? rawPic
-              : (partnerProfilePicture ?? prefs.getString('active_order_partner_pic') ?? prefs.getString('active_order_partner_image') ?? (pId != null && pId.isNotEmpty ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId' : null));
-          if (pPic != null && pPic.isNotEmpty && prefs.getString('active_order_partner_pic') != pPic) {
-            prefs.setString('active_order_partner_pic', pPic);
-            prefs.setString('active_order_partner_image', pPic);
+              : (order['partner_photo_url']?.toString().trim());
+          final pPic = (rawPic != null && rawPic.isNotEmpty) ? rawPic : null;
+          if (pPic != null) {
+            if (prefs.getString('active_order_partner_pic') != pPic) {
+              prefs.setString('active_order_partner_pic', pPic);
+              prefs.setString('active_order_partner_image', pPic);
+            }
+          } else {
+            prefs.remove('active_order_partner_pic');
+            prefs.remove('active_order_partner_image');
           }
           if (pName.isNotEmpty && pName != 'Delivery Partner' && prefs.getString('active_order_partner_name') != pName) {
             prefs.setString('active_order_partner_name', pName);
@@ -526,7 +530,7 @@ class _PaymentPageState extends State<PaymentPage> {
               partnerName != pName ||
               partnerPhone != pPhone ||
               (pId != null && pId.isNotEmpty && partnerId != pId) ||
-              (pPic != null && pPic.isNotEmpty && partnerProfilePicture != pPic) ||
+              partnerProfilePicture != pPic ||
               customerAddress != dAddr ||
               itemName != iName ||
               (bOtp != null && bOtp.isNotEmpty && activeOtp != bOtp) ||
@@ -606,9 +610,7 @@ class _PaymentPageState extends State<PaymentPage> {
               if (pId != null && pId.isNotEmpty) {
                 partnerId = pId;
               }
-              if (pPic != null && pPic.isNotEmpty) {
-                partnerProfilePicture = pPic;
-              }
+              partnerProfilePicture = pPic;
               if (parsedOrderImgs.isNotEmpty) {
                 uploadedBillImages = parsedOrderImgs;
                 uploadedBillImageUrl = parsedOrderImgs.first;
@@ -813,7 +815,7 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   void _showPaymentOptions() {
-    final payAmount = totalAmount > 0 ? totalAmount : 195.0;
+    final payAmount = totalAmount > 0 ? totalAmount : 0.0;
 
     showModalBottomSheet(
       context: context,
@@ -1055,6 +1057,16 @@ class _PaymentPageState extends State<PaymentPage> {
     if (_isCashfreeProcessing) return; // Prevent multiple simultaneous clicks
     if (isOnlinePaid) {
       _showOnlinePaymentSuccessDialog(amount, activeOtp ?? '----');
+      return;
+    }
+    if (amount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Total payable is ₹0. Online payment is not needed — please select Cash on Delivery (COD) to get your delivery OTP."),
+          backgroundColor: AppColors.primary,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
       return;
     }
 
@@ -2764,9 +2776,6 @@ class _PaymentPageState extends State<PaymentPage> {
 
   Widget _buildPartnerAvatarImage() {
     String? img = partnerProfilePicture?.trim();
-    if ((img == null || img.isEmpty) && partnerId != null && partnerId!.isNotEmpty) {
-      img = '${ApiConfig.baseUrl}/api/deliveryperson/photo/$partnerId';
-    }
     if (img != null && img.isNotEmpty) {
       if (img.startsWith('/')) {
         img = '${ApiConfig.baseUrl}$img';
@@ -2802,22 +2811,10 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   Widget _buildFallbackPartnerAvatar() {
-    final initial = partnerName.trim().isNotEmpty
-        ? partnerName.trim().substring(0, 1).toUpperCase()
-        : '';
     return Container(
       color: AppColors.primaryLight,
       alignment: Alignment.center,
-      child: initial.isNotEmpty
-          ? Text(
-              initial,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: AppColors.primaryDark,
-              ),
-            )
-          : const Icon(Icons.person, color: Color(0xFF047857), size: 30),
+      child: const Icon(Icons.person_rounded, color: AppColors.primaryDark, size: 30),
     );
   }
 
@@ -4286,7 +4283,7 @@ class _PaymentPageState extends State<PaymentPage> {
 class GPayPage extends StatefulWidget {
   final double amount;
   final String orderId;
-  const GPayPage({super.key, this.amount = 195.0, this.orderId = "ORD-8492"});
+  const GPayPage({super.key, this.amount = 0.0, this.orderId = "ORD-8492"});
 
   @override
   State<GPayPage> createState() => _GPayPageState();
@@ -4531,7 +4528,7 @@ class _GPayPageState extends State<GPayPage> {
 class PhonePePage extends StatefulWidget {
   final double amount;
   final String orderId;
-  const PhonePePage({super.key, this.amount = 195.0, this.orderId = "ORD-8492"});
+  const PhonePePage({super.key, this.amount = 0.0, this.orderId = "ORD-8492"});
 
   @override
   State<PhonePePage> createState() => _PhonePePageState();

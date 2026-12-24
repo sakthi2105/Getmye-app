@@ -1198,12 +1198,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ? rawPName
               : 'Delivery Partner';
       final pPhone = (activeOrderObj['partner_phone'] ?? '').toString();
-      final pPic =
-          activeOrderObj['partner_photo_url'] ??
-          activeOrderObj['partner_profile_picture'] ??
-          (pId.isNotEmpty
-              ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId'
-              : null);
+      final rawPPic =
+          (activeOrderObj['partner_photo_url']?.toString().trim().isNotEmpty == true)
+              ? activeOrderObj['partner_photo_url'].toString().trim()
+              : activeOrderObj['partner_profile_picture']?.toString().trim();
+      final String? pPic =
+          (rawPPic != null && rawPPic.isNotEmpty) ? rawPPic : null;
       final pOtp = (activeOrderObj['cod_otp'] ?? '').toString();
 
       await prefs.setBool('has_active_order', true);
@@ -1215,8 +1215,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (pPhone.isNotEmpty)
         await prefs.setString('active_order_partner_phone', pPhone);
       if (pId.isNotEmpty) await prefs.setString('active_order_partner_id', pId);
-      if (pPic != null && pPic.isNotEmpty)
+      if (pPic != null && pPic.isNotEmpty) {
         await prefs.setString('active_order_partner_image', pPic);
+        await prefs.setString('active_order_partner_pic', pPic);
+      } else {
+        await prefs.remove('active_order_partner_image');
+        await prefs.remove('active_order_partner_pic');
+      }
       if (pOtp.isNotEmpty) await prefs.setString('active_cod_otp', pOtp);
 
       List<String> bImages = [];
@@ -1256,8 +1261,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           assignedPartnerName = isAccepted ? pName : '';
           assignedPartnerPhone = isAccepted ? pPhone : '';
           assignedPartnerId = isAccepted ? pId : '';
-          if (pPic != null && pPic.isNotEmpty)
-            assignedPartnerProfileImage = pPic;
+          assignedPartnerProfileImage = isAccepted ? pPic : null;
           if (pOtp.isNotEmpty) assignedOrderOtp = pOtp;
           _orderBillImages = bImages;
         });
@@ -8555,17 +8559,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         order['partner_phone'].toString().trim().isNotEmpty)
                     ? order['partner_phone'].toString().trim()
                     : '';
-            final pPic =
+            final rawPPic =
                 (order['partner_profile_picture'] != null &&
                         order['partner_profile_picture']
                             .toString()
                             .trim()
                             .isNotEmpty)
                     ? order['partner_profile_picture'].toString().trim()
-                    : (order['partner_photo_url'] ??
-                        (pId.isNotEmpty
-                            ? '${ApiConfig.baseUrl}/api/deliveryperson/photo/$pId'
-                            : null));
+                    : (order['partner_photo_url']?.toString().trim());
+            final String? pPic =
+                (rawPPic != null && rawPPic.isNotEmpty) ? rawPPic : null;
             final pOtp = (order['cod_otp'] ?? '').toString();
 
             final p = await SharedPreferences.getInstance();
@@ -8581,10 +8584,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 p.getString('active_order_partner_id') != pId) {
               await p.setString('active_order_partner_id', pId);
             }
-            if (pPic != null &&
-                pPic.isNotEmpty &&
-                p.getString('active_order_partner_image') != pPic) {
-              await p.setString('active_order_partner_image', pPic);
+            if (pPic != null && pPic.isNotEmpty) {
+              if (p.getString('active_order_partner_image') != pPic) {
+                await p.setString('active_order_partner_image', pPic);
+                await p.setString('active_order_partner_pic', pPic);
+              }
+            } else {
+              await p.remove('active_order_partner_image');
+              await p.remove('active_order_partner_pic');
             }
             if (pOtp.isNotEmpty && p.getString('active_cod_otp') != pOtp) {
               await p.setString('active_cod_otp', pOtp);
@@ -8733,9 +8740,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   assignedPartnerName != pName ||
                   assignedPartnerPhone != pPhone ||
                   (pId.isNotEmpty && assignedPartnerId != pId) ||
-                  (pPic != null &&
-                      pPic.isNotEmpty &&
-                      assignedPartnerProfileImage != pPic) ||
+                  assignedPartnerProfileImage != pPic ||
                   (pOtp.isNotEmpty && assignedOrderOtp != pOtp) ||
                   billImgsChanged;
 
@@ -8749,8 +8754,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   assignedPartnerName = pName;
                   assignedPartnerPhone = pPhone;
                   if (pId.isNotEmpty) assignedPartnerId = pId;
-                  if (pPic != null && pPic.isNotEmpty)
-                    assignedPartnerProfileImage = pPic;
+                  assignedPartnerProfileImage = pPic;
                   if (pOtp.isNotEmpty) assignedOrderOtp = pOtp;
                   if (effectiveBillImgs.isNotEmpty) {
                     _orderBillImages = effectiveBillImgs;
@@ -9720,9 +9724,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _buildAssignedPartnerAvatar() {
     String? img = assignedPartnerProfileImage?.trim();
-    if ((img == null || img.isEmpty) && assignedPartnerId.isNotEmpty) {
-      img = '${ApiConfig.baseUrl}/api/deliveryperson/photo/$assignedPartnerId';
-    }
     if (img != null && img.isNotEmpty) {
       if (img.startsWith('/')) {
         img = '${ApiConfig.baseUrl}$img';
@@ -9768,28 +9769,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildFallbackPartnerAvatar() {
-    final initial =
-        assignedPartnerName.trim().isNotEmpty
-            ? assignedPartnerName.trim().substring(0, 1).toUpperCase()
-            : '';
     return Container(
       color: AppColors.primaryLight,
       alignment: Alignment.center,
-      child:
-          initial.isNotEmpty
-              ? Text(
-                initial,
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryDark,
-                ),
-              )
-              : const Icon(
-                Icons.person_rounded,
-                color: AppColors.primaryDark,
-                size: 28,
-              ),
+      child: const Icon(
+        Icons.person_rounded,
+        color: AppColors.primaryDark,
+        size: 28,
+      ),
     );
   }
 

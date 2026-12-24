@@ -173,11 +173,16 @@ async function markOrderAsPaid(order_id, transaction_reference, amount, paymentM
   let payment = await Payment.findOne({ order_id }).sort({ created_at: -1 });
   if (!payment) {
     const paymentId = await getNextSequence('payment_id', 'PAY-', 4);
+    const parsedPaymentAmount = Number(amount);
+    const hasExplicitAmount = amount !== undefined && amount !== null && amount !== '' && !isNaN(parsedPaymentAmount) && parsedPaymentAmount >= 0;
+    const resolvedPaymentAmount = hasExplicitAmount
+      ? parsedPaymentAmount
+      : (Number(order?.grand_total ?? order?.total_amount ?? 0) || 0);
     payment = new Payment({
       payment_id: paymentId,
       order_id,
       user_id: order?.user_id || 'USER001',
-      amount: Number(amount) || order?.grand_total || order?.total_amount || 195,
+      amount: resolvedPaymentAmount,
       payment_method: paymentMethod,
       payment_status: 'success',
       transaction_reference: transaction_reference || `CF-${Date.now()}`,
@@ -393,8 +398,13 @@ router.post('/cashfree/create-order', async (req, res) => {
 
     // 2. Validate amount
     let orderAmount = Number(amount);
-    if (!orderAmount || isNaN(orderAmount) || orderAmount <= 0) {
-      orderAmount = existingOrder?.grand_total || existingOrder?.budget || 195.0;
+    if (amount === undefined || amount === null || amount === '' || isNaN(orderAmount)) {
+      orderAmount = Number(existingOrder?.grand_total);
+    }
+    if (isNaN(orderAmount) || orderAmount <= 0) {
+      return res.status(400).json({
+        error: 'Invalid payment amount. Total payable must be greater than ₹0.'
+      });
     }
     const formattedAmount = Number(orderAmount.toFixed(2));
 
@@ -624,9 +634,15 @@ router.post('/cashfree/webhook', async (req, res) => {
 router.post('/cashfree/create-link', async (req, res) => {
   try {
     const { link_id, amount, order_id, customer_phone, customer_name, return_url } = req.body;
+    const linkAmount = Number(amount);
+    if (amount === undefined || amount === null || amount === '' || isNaN(linkAmount) || linkAmount <= 0) {
+      return res.status(400).json({
+        error: 'Invalid payment amount. Total payable must be greater than ₹0.'
+      });
+    }
     const payload = {
       link_id: link_id || `cf_${Date.now()}`,
-      link_amount: Number(amount) || 195,
+      link_amount: Number(linkAmount.toFixed(2)),
       link_currency: 'INR',
       link_purpose: `Food Order #${order_id || 'GetMye'}`,
       customer_details: {

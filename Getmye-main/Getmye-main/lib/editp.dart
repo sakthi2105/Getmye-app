@@ -66,6 +66,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (mounted) {
+          final backendPic = (data['profile_picture_url'] ?? data['profile_picture'])?.toString().trim();
+          final hasBackendPic = backendPic != null && backendPic.isNotEmpty;
           setState(() {
             if (data['name'] != null && data['name'].toString().isNotEmpty) {
               _nameController.text = data['name'];
@@ -73,10 +75,20 @@ class _EditProfilePageState extends State<EditProfilePage> {
             if (data['email'] != null && data['email'].toString().isNotEmpty) {
               _emailController.text = data['email'];
             }
-            if (data['profile_picture'] != null && data['profile_picture'].toString().isNotEmpty) {
-              _profileBase64 = data['profile_picture'];
+            if (hasBackendPic) {
+              _profileBase64 = backendPic;
+            } else {
+              _profileBase64 = null;
+              _image = null;
             }
           });
+          final prefs = await SharedPreferences.getInstance();
+          if (hasBackendPic) {
+            await prefs.setString('profile_picture_url', backendPic);
+          } else {
+            await prefs.remove('profile_picture_url');
+            await prefs.remove('profile_image_path');
+          }
         }
       }
     } catch (e) {
@@ -265,22 +277,30 @@ class _EditProfilePageState extends State<EditProfilePage> {
             shape: BoxShape.circle,
             border: Border.all(color: AppColors.primary, width: 2),
           ),
-          child: CircleAvatar(
-            radius: 50,
-            backgroundColor: AppColors.primaryLight,
-            backgroundImage: provider,
-            child: provider == null
-                ? Text(
-                    _nameController.text.trim().isNotEmpty
-                        ? _nameController.text.trim()[0].toUpperCase()
-                        : 'U',
-                    style: const TextStyle(
-                      fontSize: 36,
-                      fontWeight: FontWeight.bold,
+          child: ClipOval(
+            child: Container(
+              width: 100,
+              height: 100,
+              color: AppColors.primaryLight,
+              alignment: Alignment.center,
+              child: provider != null
+                  ? Image(
+                      image: provider,
+                      width: 100,
+                      height: 100,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const Icon(
+                        Icons.person_rounded,
+                        size: 52,
+                        color: AppColors.primaryDark,
+                      ),
+                    )
+                  : const Icon(
+                      Icons.person_rounded,
+                      size: 52,
                       color: AppColors.primaryDark,
                     ),
-                  )
-                : null,
+            ),
           ),
         ),
         Positioned(

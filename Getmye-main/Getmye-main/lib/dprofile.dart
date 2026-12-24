@@ -73,17 +73,37 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           final pUrl = (data['photo_url'] ?? data['profile_picture_url'] ?? data['profile_picture'])?.toString().trim();
-          if (pUrl != null && pUrl.isNotEmpty && mounted) {
+          if (pUrl != null && pUrl.isNotEmpty) {
             if (pUrl.startsWith('http://') || pUrl.startsWith('https://')) {
               await prefs.setString('d_photo_url', pUrl);
               await prefs.setString('partner_photo_url', pUrl);
               await prefs.setString('active_order_partner_pic', pUrl);
+              await prefs.remove('d_profile_picture_base64');
             } else {
               await prefs.setString('d_profile_picture_base64', pUrl);
+              await prefs.remove('d_photo_url');
+              await prefs.remove('partner_photo_url');
             }
-            setState(() {
-              _profileBase64 = pUrl;
-            });
+            if (mounted) {
+              setState(() {
+                _profileBase64 = pUrl;
+              });
+            }
+          } else {
+            // Backend has null/empty profile picture — clear any stale cached image
+            await prefs.remove('d_profile_image');
+            await prefs.remove('d_photo_url');
+            await prefs.remove('partner_photo_url');
+            await prefs.remove('d_profile_picture_base64');
+            await prefs.remove('active_order_partner_pic');
+            await prefs.remove('active_order_partner_image');
+            await prefs.remove('active_order_partner_pic_url');
+            if (mounted) {
+              setState(() {
+                _profileImagePath = null;
+                _profileBase64 = null;
+              });
+            }
           }
         }
       } catch (_) {}
@@ -404,14 +424,22 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                 await prefs.setBool('is_logged_in', false);
                 await prefs.remove('account_type');
                 await prefs.remove('d_id');
+                await prefs.remove('partner_id');
                 await prefs.remove('active_order_partner_id');
                 await prefs.remove('d_name');
+                await prefs.remove('partner_name');
                 await prefs.remove('d_phone');
+                await prefs.remove('partner_phone');
                 await prefs.remove('d_email');
                 await prefs.remove('d_address');
                 await prefs.setBool('d_is_online', false);
                 await prefs.remove('d_profile_image');
                 await prefs.remove('d_profile_picture_base64');
+                await prefs.remove('d_photo_url');
+                await prefs.remove('partner_photo_url');
+                await prefs.remove('active_order_partner_pic');
+                await prefs.remove('active_order_partner_image');
+                await prefs.remove('active_order_partner_pic_url');
                 await prefs.remove('active_order_id');
                 await prefs.remove('active_order_customer_name');
                 await prefs.remove('active_order_partner_name');
@@ -431,7 +459,7 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
     );
   }
 
-  ImageProvider _buildProfileAvatarProvider() {
+  ImageProvider? _buildProfileAvatarProvider() {
     if (_profileImagePath != null && File(_profileImagePath!).existsSync()) {
       return FileImage(File(_profileImagePath!));
     }
@@ -446,7 +474,21 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
         if (bytes.isNotEmpty) return MemoryImage(bytes);
       } catch (_) {}
     }
-    return const AssetImage('assets/delivery_boy_toon.png');
+    return null;
+  }
+
+  Widget _buildEmptyProfileAvatar() {
+    return Container(
+      width: 100,
+      height: 100,
+      color: AppColors.primaryLight,
+      alignment: Alignment.center,
+      child: const Icon(
+        Icons.person_rounded,
+        size: 52,
+        color: AppColors.primaryDark,
+      ),
+    );
   }
 
   @override
@@ -495,10 +537,25 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                         shape: BoxShape.circle,
                         border: Border.all(color: AppColors.primary, width: 2),
                       ),
-                      child: CircleAvatar(
-                        radius: 50,
-                        backgroundColor: AppColors.primaryLight,
-                        backgroundImage: _buildProfileAvatarProvider(),
+                      child: Builder(
+                        builder: (_) {
+                          final avatarProvider = _buildProfileAvatarProvider();
+                          return ClipOval(
+                            child: SizedBox(
+                              width: 100,
+                              height: 100,
+                              child: avatarProvider != null
+                                  ? Image(
+                                      image: avatarProvider,
+                                      width: 100,
+                                      height: 100,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => _buildEmptyProfileAvatar(),
+                                    )
+                                  : _buildEmptyProfileAvatar(),
+                            ),
+                          );
+                        },
                       ),
                     ),
                     Container(

@@ -141,6 +141,9 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
         await prefs.remove('d_profile_picture_base64');
         await prefs.remove('d_photo_url');
         await prefs.remove('partner_photo_url');
+        await prefs.remove('active_order_partner_pic');
+        await prefs.remove('active_order_partner_image');
+        await prefs.remove('active_order_partner_pic_url');
 
         final dpId = (data['dp_id'] ?? data['DP_id'] ?? 'dp_001').toString();
         final partnerPhone = (data['mobile_number'] != null && data['mobile_number'].toString().isNotEmpty)
@@ -168,13 +171,14 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
         await prefs.setString('account_type', 'partner');
         await prefs.setBool('is_logged_in', true);
 
-        if (data['profile_picture'] != null && data['profile_picture'].toString().isNotEmpty) {
-          await prefs.setString('d_profile_picture_base64', data['profile_picture'].toString());
-          await prefs.setString('active_order_partner_pic', data['profile_picture'].toString());
-          await prefs.setString('active_order_partner_image', data['profile_picture'].toString());
+        final rawProfilePic = (data['profile_picture'] ?? '').toString().trim();
+        if (rawProfilePic.isNotEmpty) {
+          await prefs.setString('d_profile_picture_base64', rawProfilePic);
+          await prefs.setString('active_order_partner_pic', rawProfilePic);
+          await prefs.setString('active_order_partner_image', rawProfilePic);
         }
 
-        final photoUrl = (data['photo_url'] ?? '').toString();
+        final photoUrl = (data['photo_url'] ?? '').toString().trim();
         if (photoUrl.isNotEmpty) {
           await prefs.setString('d_photo_url', photoUrl);
           await prefs.setString('partner_photo_url', photoUrl);

@@ -419,13 +419,16 @@ router.post('/login', async (req, res) => {
       user.password = password.toString().trim();
       await user.save();
     }
+    const resolvedPic = resolveStoredImageValue(user.profile_picture, { rawBase64Fallback: true });
     res.json({
       success: true,
       message: 'Login successful',
       user_id: user.user_id,
       mobile_number: user.mobile_number,
       name: user.name || '',
-      email: user.email || ''
+      email: user.email || '',
+      profile_picture: resolvedPic || null,
+      profile_picture_url: resolveStoredImageValue(user.profile_picture) || null
     });
   } catch (err) {
     console.error('Customer login error:', err);

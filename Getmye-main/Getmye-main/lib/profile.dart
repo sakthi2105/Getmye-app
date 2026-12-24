@@ -63,6 +63,8 @@ class _ProfilePageState extends State<ProfilePage> {
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (mounted) {
+          final backendPic = (data['profile_picture_url'] ?? data['profile_picture'])?.toString().trim();
+          final hasBackendPic = backendPic != null && backendPic.isNotEmpty;
           setState(() {
             if (data['name'] != null && data['name'].toString().isNotEmpty) {
               name = data['name'];
@@ -70,14 +72,20 @@ class _ProfilePageState extends State<ProfilePage> {
             if (data['mobile_number'] != null && data['mobile_number'].toString().isNotEmpty) {
               mobileNumber = data['mobile_number'];
             }
-            if (data['profile_picture'] != null && data['profile_picture'].toString().isNotEmpty) {
-              profilePictureUrl = data['profile_picture'];
+            if (hasBackendPic) {
+              profilePictureUrl = backendPic;
+            } else {
+              profilePictureUrl = null;
+              _profileImagePath = null;
             }
           });
 
           await prefs.setString('user_name', name);
-          if (profilePictureUrl != null) {
-            await prefs.setString('profile_picture_url', profilePictureUrl!);
+          if (hasBackendPic) {
+            await prefs.setString('profile_picture_url', backendPic);
+          } else {
+            await prefs.remove('profile_picture_url');
+            await prefs.remove('profile_image_path');
           }
         }
       }
@@ -279,20 +287,30 @@ class _ProfilePageState extends State<ProfilePage> {
                                   shape: BoxShape.circle,
                                   border: Border.all(color: AppColors.primary, width: 2),
                                 ),
-                                child: CircleAvatar(
-                                  radius: 34,
-                                  backgroundColor: AppColors.primaryLight,
-                                  backgroundImage: avatarProvider,
-                                  child: avatarProvider == null
-                                      ? Text(
-                                          name.isNotEmpty ? name[0].toUpperCase() : 'U',
-                                          style: const TextStyle(
-                                            fontSize: 26,
-                                            fontWeight: FontWeight.bold,
+                                child: ClipOval(
+                                  child: Container(
+                                    width: 68,
+                                    height: 68,
+                                    color: AppColors.primaryLight,
+                                    alignment: Alignment.center,
+                                    child: avatarProvider != null
+                                        ? Image(
+                                            image: avatarProvider,
+                                            width: 68,
+                                            height: 68,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) => const Icon(
+                                              Icons.person_rounded,
+                                              size: 36,
+                                              color: AppColors.primaryDark,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.person_rounded,
+                                            size: 36,
                                             color: AppColors.primaryDark,
                                           ),
-                                        )
-                                      : null,
+                                  ),
                                 ),
                               ),
                             ),
@@ -481,6 +499,8 @@ class _ProfilePageState extends State<ProfilePage> {
                 await prefs.remove('user_name');
                 await prefs.remove('user_email');
                 await prefs.remove('mobile_number');
+                await prefs.remove('profile_picture_url');
+                await prefs.remove('profile_image_path');
                 await prefs.remove('active_order_id');
                 await prefs.remove('has_active_order');
                 await prefs.remove('active_order_partner_name');

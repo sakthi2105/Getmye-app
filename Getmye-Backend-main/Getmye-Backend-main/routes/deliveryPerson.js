@@ -246,10 +246,14 @@ router.post('/login', async (req, res) => {
 
     const host = req.get('host');
     const protocol = req.protocol;
-    const s3Photo = typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')
-      ? partner.profile_picture
+    const rawPic = partner.profile_picture;
+    const s3Photo = typeof rawPic === 'string' && rawPic.trim().startsWith('http')
+      ? rawPic.trim()
       : null;
-    const photoUrl = s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`;
+    const hasPhoto = Boolean(s3Photo || (rawPic && (Buffer.isBuffer(rawPic) ? rawPic.length > 0 : (typeof rawPic === 'string' ? rawPic.trim().length > 0 : (rawPic.buffer ? rawPic.buffer.length > 0 : true)))));
+    const photoUrl = hasPhoto
+      ? (s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`)
+      : null;
 
     res.json({
       success: true,
@@ -390,7 +394,7 @@ router.get('/photo/:identifier', async (req, res) => {
 
     const partnerIdVariants = buildPartnerIdVariants(id);
     const partnerPhoneVariants = buildPhoneVariants(id);
-    let partner = await DeliveryPerson.findOne({
+    const partner = await DeliveryPerson.findOne({
       $or: [
         { DP_id: { $in: partnerIdVariants } },
         { mobile_number: { $in: partnerPhoneVariants } },
@@ -398,16 +402,19 @@ router.get('/photo/:identifier', async (req, res) => {
       ]
     }).select('profile_picture DP_id mobile_number').lean();
 
-    if (!partner || !partner.profile_picture) {
-      partner = await DeliveryPerson.findOne({ profile_picture: { $ne: null } }).select('profile_picture DP_id mobile_number').lean();
-    }
-
+    // Never fall back to another delivery person's photo
     if (!partner || !partner.profile_picture) {
       return res.status(404).send('Photo not found');
     }
 
-    if (typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')) {
-      return res.redirect(302, partner.profile_picture);
+    if (typeof partner.profile_picture === 'string') {
+      const trimmedPic = partner.profile_picture.trim();
+      if (!trimmedPic) {
+        return res.status(404).send('Photo not found');
+      }
+      if (trimmedPic.startsWith('http')) {
+        return res.redirect(302, trimmedPic);
+      }
     }
 
     let buffer = null;
@@ -460,10 +467,14 @@ router.get('/:identifier', async (req, res) => {
 
     const host = req.get('host');
     const protocol = req.protocol;
-    const s3Photo = typeof partner.profile_picture === 'string' && partner.profile_picture.startsWith('http')
-      ? partner.profile_picture
+    const rawPic = partner.profile_picture;
+    const s3Photo = typeof rawPic === 'string' && rawPic.trim().startsWith('http')
+      ? rawPic.trim()
       : null;
-    const photoUrl = s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`;
+    const hasPhoto = Boolean(s3Photo || (rawPic && (Buffer.isBuffer(rawPic) ? rawPic.length > 0 : (typeof rawPic === 'string' ? rawPic.trim().length > 0 : (rawPic.buffer ? rawPic.buffer.length > 0 : true)))));
+    const photoUrl = hasPhoto
+      ? (s3Photo || `${protocol}://${host}/api/deliveryperson/photo/${partner.DP_id}`)
+      : null;
 
     res.json({
       success: true,

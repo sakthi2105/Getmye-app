@@ -1983,29 +1983,50 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       final res = await http.get(ApiConfig.partnerById(identifier));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        final b64 = data['profile_picture']?.toString();
+        final b64 = data['profile_picture']?.toString().trim();
         final newName = data['name']?.toString();
         final newPhone = data['mobile_number']?.toString();
-        final pUrl = data['photo_url']?.toString() ??
-            data['profile_picture_url']?.toString() ??
-            (b64 != null && b64.startsWith('http') ? b64 : null);
+        final rawPhotoUrl = (data['photo_url'] ?? data['profile_picture_url'])?.toString().trim();
+        final pUrl = (rawPhotoUrl != null && rawPhotoUrl.isNotEmpty)
+            ? rawPhotoUrl
+            : (b64 != null && b64.startsWith('http') ? b64 : null);
         final bool isLegacyBase64 = b64 != null && b64.isNotEmpty && !b64.startsWith('http');
+        final bool hasNoBackendPhoto = !isLegacyBase64 && (pUrl == null || pUrl.isEmpty);
         final bool picChanged = isLegacyBase64 && b64 != profileImageBase64;
         final bool nameChanged = newName != null && newName.isNotEmpty && newName != partnerName;
         final bool urlChanged = pUrl != null && pUrl.isNotEmpty && pUrl != profileImageUrl;
+        final bool shouldClearPic = hasNoBackendPhoto &&
+            (profileImageBase64 != null || profileImageUrl != null || profileImagePath != null);
 
-        if (picChanged || nameChanged || urlChanged) {
+        if (picChanged || nameChanged || urlChanged || shouldClearPic) {
           final prefs = await SharedPreferences.getInstance();
-          if (picChanged) {
-            await prefs.setString('d_profile_picture_base64', b64);
-            await prefs.setString('active_order_partner_pic', b64);
-            await prefs.setString('active_order_partner_image', b64);
-          }
-          if (urlChanged) {
-            await prefs.setString('d_photo_url', pUrl);
-            await prefs.setString('partner_photo_url', pUrl);
-            await prefs.setString('active_order_partner_pic', pUrl);
+          if (shouldClearPic) {
+            await prefs.remove('d_profile_image');
             await prefs.remove('d_profile_picture_base64');
+            await prefs.remove('d_photo_url');
+            await prefs.remove('partner_photo_url');
+            await prefs.remove('active_order_partner_pic');
+            await prefs.remove('active_order_partner_image');
+            await prefs.remove('active_order_partner_pic_url');
+            _cachedAvatarProvider = null;
+            _lastProfilePath = null;
+            _lastProfileUrl = null;
+            _lastDecodedBase64 = null;
+            _cachedProfileBytes = null;
+          } else {
+            if (picChanged) {
+              await prefs.setString('d_profile_picture_base64', b64);
+              await prefs.setString('active_order_partner_pic', b64);
+              await prefs.setString('active_order_partner_image', b64);
+              await prefs.remove('d_photo_url');
+              await prefs.remove('partner_photo_url');
+            }
+            if (urlChanged) {
+              await prefs.setString('d_photo_url', pUrl);
+              await prefs.setString('partner_photo_url', pUrl);
+              await prefs.setString('active_order_partner_pic', pUrl);
+              await prefs.remove('d_profile_picture_base64');
+            }
           }
           if (nameChanged) {
             await prefs.setString('d_name', newName);
@@ -2019,8 +2040,20 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           }
           if (mounted) {
             setState(() {
-              if (picChanged) profileImageBase64 = b64;
-              if (urlChanged) profileImageUrl = pUrl;
+              if (shouldClearPic) {
+                profileImagePath = null;
+                profileImageBase64 = null;
+                profileImageUrl = null;
+              } else {
+                if (picChanged) {
+                  profileImageBase64 = b64;
+                  profileImageUrl = null;
+                }
+                if (urlChanged) {
+                  profileImageUrl = pUrl;
+                  profileImageBase64 = null;
+                }
+              }
               if (nameChanged) partnerName = newName;
             });
           }
@@ -2090,7 +2123,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     } catch (_) {}
   }
 
-  ImageProvider _getProfileAvatarProvider() {
+  ImageProvider? _getProfileAvatarProvider() {
     if (profileImagePath != null && profileImagePath!.isNotEmpty) {
       if (_lastProfilePath == profileImagePath && _cachedAvatarProvider != null) {
         return _cachedAvatarProvider!;
@@ -2134,7 +2167,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       return _cachedAvatarProvider!;
     }
 
-    return const AssetImage('assets/delivery_boy_toon.png');
+    return null;
   }
 
   Widget _buildProfileAvatar() {
@@ -2167,14 +2200,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(36),
-          child: Image(
-            image: avatarProvider,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, __, ___) => const Center(
-              child: Icon(Icons.two_wheeler_rounded, size: 36, color: Colors.white),
-            ),
-          ),
+          child: avatarProvider != null
+              ? Image(
+                  image: avatarProvider,
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, __, ___) => const Center(
+                    child: Icon(Icons.person_rounded, size: 38, color: Colors.white),
+                  ),
+                )
+              : const Center(
+                  child: Icon(Icons.person_rounded, size: 38, color: Colors.white),
+                ),
         ),
       ),
     );

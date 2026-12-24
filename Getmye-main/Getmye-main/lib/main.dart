@@ -301,6 +301,13 @@ class _LoginPageState extends State<LoginPage> {
         await prefs.setString('mobile_number', data['mobile_number'] ?? input);
         await prefs.setString('user_name', data['name'] ?? '');
         await prefs.setString('user_email', data['email'] ?? '');
+        final loginPic = (data['profile_picture_url'] ?? data['profile_picture'] ?? '').toString().trim();
+        if (loginPic.isNotEmpty) {
+          await prefs.setString('profile_picture_url', loginPic);
+        } else {
+          await prefs.remove('profile_picture_url');
+          await prefs.remove('profile_image_path');
+        }
         await prefs.setString('account_type', 'customer');
         await prefs.setBool('is_logged_in', true);
 
