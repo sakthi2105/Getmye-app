@@ -342,29 +342,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               await prefs.setString('today_completed_deliveries', jsonEncode(localList));
             }
 
-            final int cQty = int.tryParse(o['quantity']?.toString() ?? '') ?? 1;
-            final double cBudget = (o['budget'] as num?)?.toDouble() ?? 150.0;
-            final double cUnitPrice = cQty > 0 ? (cBudget / cQty) : cBudget;
-
-            // Keep in loaded orders list with status cancelled
-            loaded.add(
-              DeliveryOrder(
-                orderId: oId,
-                customerName: o['customer_name'] ?? 'Customer',
-                customerPhone: o['customer_phone'] ?? '+91 98765 43210',
-                deliveryAddress: o['delivery_address'] ?? 'Customer Delivery Location',
-                restaurantName: "Local Restaurant",
-                restaurantAddress: "Pickup Point (Store)",
-                items: [
-                  BillItem(name: o['item_name'] ?? 'Food Item', quantity: cQty, price: cUnitPrice, isCollected: false),
-                ],
-                deliveryFee: 0.0,
-                status: "cancelled",
-                cancelReason: cReason,
-                customerLatitude: (o['customer_latitude'] as num?)?.toDouble(),
-                customerLongitude: (o['customer_longitude'] as num?)?.toDouble(),
-              ),
-            );
+            // Do NOT show cancelled orders in the delivery partner accept/active orders list
             continue;
           }
 
@@ -475,10 +453,12 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           );
         }
 
-        // Keep any currently accepted, declined or cancelled order in loaded so it NEVER disappears, unless completed
+        // Keep any currently accepted or declined order in loaded so it stays visible, unless completed or cancelled
         for (var cur in _orders) {
-          final isDone = (prefs.getString('order_${cur.orderId}_status') == 'delivered') || (prefs.getBool('order_${cur.orderId}_completed') ?? false);
-          final isKeep = cur.status == "Accepted" || cur.status == "Queued" || cur.status == "declined" || cur.status == "rejected" || cur.status == "cancelled";
+          final isDone = (prefs.getString('order_${cur.orderId}_status') == 'delivered') ||
+              (prefs.getString('order_${cur.orderId}_status') == 'cancelled') ||
+              (prefs.getBool('order_${cur.orderId}_completed') ?? false);
+          final isKeep = cur.status == "Accepted" || cur.status == "Queued" || cur.status == "declined" || cur.status == "rejected";
           if (isKeep && !isDone && !loaded.any((l) => l.orderId == cur.orderId)) {
             loaded.insert(0, cur);
           }

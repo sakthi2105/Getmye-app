@@ -17,6 +17,7 @@ class KycVerificationPage extends StatefulWidget {
 class _KycVerificationPageState extends State<KycVerificationPage> {
   List<dynamic> deliveryPersons = [];
   bool isLoading = true;
+  bool showAllPartners = false;
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
 
@@ -35,12 +36,19 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
   Future<void> fetchDeliveryPersons() async {
     setState(() => isLoading = true);
     try {
-      final response = await http.get(AdminApiConfig.pendingKYC);
+      final uri = showAllPartners ? AdminApiConfig.deliveryPersonsAll : AdminApiConfig.pendingKYC;
+      final response = await http.get(uri);
       if (response.statusCode == 200) {
         final decoded = json.decode(response.body);
+        List<dynamic> list = [];
+        if (decoded is List) {
+          list = decoded;
+        } else if (decoded is Map<String, dynamic> && decoded['delivery_persons'] is List) {
+          list = decoded['delivery_persons'] as List;
+        }
         if (mounted) {
           setState(() {
-            deliveryPersons = decoded is List ? decoded : [];
+            deliveryPersons = list;
             isLoading = false;
           });
         }
@@ -49,6 +57,152 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
       }
     } catch (_) {
       if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> _confirmAndDeletePartner(String dpId, String name) async {
+    final displayName = name.trim().isEmpty ? dpId : name;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.delete_forever_rounded, color: AdminColors.danger),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Delete Partner "$displayName"?')),
+          ],
+        ),
+        content: Text(
+          'This will permanently delete delivery partner #$dpId, their KYC records, live location, and notifications from the database. This action cannot be undone.',
+          style: const TextStyle(fontSize: 13, color: AdminColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AdminColors.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      final res = await http.delete(AdminApiConfig.deliveryPersonDelete(dpId));
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Delivery partner #$dpId deleted from database'),
+            backgroundColor: AdminColors.success,
+          ),
+        );
+        await fetchDeliveryPersons();
+      } else {
+        String errMsg = 'HTTP ${res.statusCode}';
+        try {
+          final decoded = json.decode(res.body);
+          if (decoded is Map && decoded['error'] != null) {
+            errMsg = decoded['error'].toString();
+          }
+        } catch (_) {}
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete partner: $errMsg'),
+            backgroundColor: AdminColors.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Delete failed: $e'),
+          backgroundColor: AdminColors.danger,
+        ),
+      );
+    }
+  }
+
+  Future<void> _updatePartnerKycStatus(String dpId, String name, bool isApprove) async {
+    final displayName = name.trim().isEmpty ? dpId : name;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(isApprove ? 'Approve "$displayName"?' : 'Reject "$displayName"?'),
+        content: Text(
+          isApprove
+              ? 'Approve delivery partner #$dpId so they can go online and accept orders?'
+              : 'Reject delivery partner #$dpId registration?',
+          style: const TextStyle(fontSize: 13, color: AdminColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: isApprove ? AdminColors.success : AdminColors.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(isApprove ? 'Approve' : 'Reject'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      final res = await http.post(
+        AdminApiConfig.updateKYCStatus,
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'dpId': dpId,
+          'status': isApprove ? 'approved' : 'rejected',
+        }),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isApprove
+                  ? 'Delivery partner #$dpId approved successfully'
+                  : 'Delivery partner #$dpId rejected',
+            ),
+            backgroundColor: isApprove ? AdminColors.success : AdminColors.danger,
+          ),
+        );
+        await fetchDeliveryPersons();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update status: HTTP ${res.statusCode}'),
+            backgroundColor: AdminColors.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error updating status: $e'),
+          backgroundColor: AdminColors.danger,
+        ),
+      );
     }
   }
 
@@ -115,7 +269,35 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
                 children: [
                   // KPI Metric Overview Row
                   _buildMetricsRow(),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 14),
+
+                  // View Toggle: Pending KYC vs All Delivery Partners
+                  Row(
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Pending KYC'),
+                        selected: !showAllPartners,
+                        selectedColor: AdminColors.primaryLight,
+                        onSelected: (selected) {
+                          if (!selected) return;
+                          setState(() => showAllPartners = false);
+                          fetchDeliveryPersons();
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: const Text('All Delivery Partners'),
+                        selected: showAllPartners,
+                        selectedColor: AdminColors.primaryLight,
+                        onSelected: (selected) {
+                          if (!selected) return;
+                          setState(() => showAllPartners = true);
+                          fetchDeliveryPersons();
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
 
                   // Search Bar
                   Container(
@@ -294,6 +476,28 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
     final pan = person['pancard_number'] ?? 'Not provided';
     final dpId = person['DP_id']?.toString() ?? '';
 
+    final kycStatus = (person['know_your_partner_status'] ?? 'pending').toString().toLowerCase();
+    final Color kycBg;
+    final Color kycFg;
+    final IconData kycIcon;
+    final String kycLabel;
+    if (kycStatus == 'completed' || kycStatus == 'approved') {
+      kycBg = AdminColors.primaryLight;
+      kycFg = AdminColors.success;
+      kycIcon = Icons.verified_rounded;
+      kycLabel = 'Verified';
+    } else if (kycStatus == 'rejected') {
+      kycBg = AdminColors.dangerLight;
+      kycFg = AdminColors.danger;
+      kycIcon = Icons.cancel_rounded;
+      kycLabel = 'Rejected';
+    } else {
+      kycBg = AdminColors.warningLight;
+      kycFg = const Color(0xFFB45309);
+      kycIcon = Icons.schedule_rounded;
+      kycLabel = 'Pending KYC';
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -382,20 +586,20 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: AdminColors.warningLight,
+                  color: kycBg,
                   borderRadius: BorderRadius.circular(20),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.schedule_rounded, size: 12, color: Color(0xFFB45309)),
-                    SizedBox(width: 4),
+                    Icon(kycIcon, size: 12, color: kycFg),
+                    const SizedBox(width: 4),
                     Text(
-                      'Pending KYC',
+                      kycLabel,
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFFB45309),
+                        color: kycFg,
                       ),
                     ),
                   ],
@@ -420,10 +624,45 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
           ),
           const SizedBox(height: 14),
 
-          // Actions Row: Open Checklist & Video Call
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          // Actions Row: Delete, Reject, Approve, Video Call, Open Checklist
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 10,
+            runSpacing: 8,
             children: [
+              OutlinedButton.icon(
+                onPressed: dpId.isEmpty ? null : () => _confirmAndDeletePartner(dpId, name),
+                icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                label: const Text('Delete'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AdminColors.danger,
+                  side: const BorderSide(color: Color(0xFFFECACA)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+              ),
+              if (kycStatus == 'pending') ...[
+                OutlinedButton.icon(
+                  onPressed: dpId.isEmpty ? null : () => _updatePartnerKycStatus(dpId, name, false),
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('Reject'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AdminColors.danger,
+                    side: const BorderSide(color: Color(0xFFFECACA)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  onPressed: dpId.isEmpty ? null : () => _updatePartnerKycStatus(dpId, name, true),
+                  icon: const Icon(Icons.check_rounded, size: 16),
+                  label: const Text('Approve'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AdminColors.success,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ],
               OutlinedButton.icon(
                 onPressed: () {
                   Navigator.push(
@@ -439,7 +678,6 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 ),
               ),
-              const SizedBox(width: 10),
               ElevatedButton.icon(
                 onPressed: () => _openChecklistReview(person),
                 icon: const Icon(Icons.checklist_rounded, size: 16),

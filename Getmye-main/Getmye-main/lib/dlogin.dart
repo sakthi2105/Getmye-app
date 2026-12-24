@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'homed.dart';
+import 'dperson.dart';
 import 'theme/app_theme.dart';
 import 'ppp.dart';
 import 'services/alarm_service.dart';
@@ -156,6 +157,57 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
             ? data['name'].toString()
             : 'Delivery Partner';
 
+        // Always verify admin approval status before allowing partner login
+        String kycStatus = (data['know_your_partner_status'] ?? '').toString().toLowerCase().trim();
+        if (kycStatus.isEmpty) {
+          try {
+            final statusRes = await http
+                .get(ApiConfig.partnerById(dpId))
+                .timeout(const Duration(seconds: 6));
+            if (statusRes.statusCode == 200) {
+              final statusData = jsonDecode(statusRes.body);
+              kycStatus = (statusData['know_your_partner_status'] ?? '').toString().toLowerCase().trim();
+            }
+          } catch (_) {}
+        }
+        if (kycStatus.isEmpty) {
+          try {
+            final kycRes = await http
+                .get(ApiConfig.partnerKycDetails(dpId))
+                .timeout(const Duration(seconds: 6));
+            if (kycRes.statusCode == 200) {
+              final decoded = jsonDecode(kycRes.body);
+              if (decoded is List && decoded.isNotEmpty && decoded[0] is Map) {
+                kycStatus = (decoded[0]['know_your_partner_status'] ?? '').toString().toLowerCase().trim();
+              } else if (decoded is Map) {
+                kycStatus = (decoded['know_your_partner_status'] ?? '').toString().toLowerCase().trim();
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (kycStatus != 'completed' && kycStatus != 'approved') {
+          await prefs.setString('d_id', dpId);
+          await prefs.setString('d_name', pName);
+          await prefs.setString('d_phone', partnerPhone);
+          await prefs.setBool('d_is_online', false);
+          await prefs.setBool('is_logged_in', false);
+          await prefs.setString('account_type', 'partner');
+          if (!mounted) return;
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => PartnerApprovalWaitingPage(
+                dpId: dpId,
+                partnerName: pName,
+                mobileNumber: partnerPhone,
+              ),
+            ),
+            (route) => false,
+          );
+          return;
+        }
+
         await prefs.setString('d_id', dpId);
         await prefs.setString('partner_id', dpId);
         await prefs.setString('active_order_partner_id', dpId);
@@ -197,6 +249,22 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
         Navigator.pushAndRemoveUntil(
           context,
           MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
+          (route) => false,
+        );
+      } else if (res.statusCode == 403 && data['approval_pending'] == true) {
+        if (!mounted) return;
+        final dpId = (data['dp_id'] ?? '').toString();
+        final pName = (data['name'] ?? '').toString();
+        final pMobile = (data['mobile_number'] ?? '').toString();
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PartnerApprovalWaitingPage(
+              dpId: dpId,
+              partnerName: pName,
+              mobileNumber: pMobile,
+            ),
+          ),
           (route) => false,
         );
       } else {

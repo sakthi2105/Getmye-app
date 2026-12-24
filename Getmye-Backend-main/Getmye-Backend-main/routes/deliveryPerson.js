@@ -227,6 +227,21 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
 
+    const kycStatus = (partner.know_your_partner_status || 'pending').toString().toLowerCase().trim();
+    if (kycStatus !== 'completed' && kycStatus !== 'approved') {
+      return res.status(403).json({
+        success: false,
+        approval_pending: true,
+        know_your_partner_status: kycStatus,
+        dp_id: partner.DP_id,
+        name: partner.name || 'Delivery Partner',
+        mobile_number: partner.mobile_number || '',
+        error: kycStatus === 'rejected'
+          ? 'Your delivery partner registration was rejected by admin.'
+          : 'Your registration is waiting for admin approval.'
+      });
+    }
+
     if (!savedPassword) {
       partner.password = rawPassword;
     }
@@ -263,6 +278,7 @@ router.post('/login', async (req, res) => {
       mobile_number: partner.mobile_number,
       email: partner.email || '',
       address: partner.address || '',
+      know_your_partner_status: kycStatus,
       photo_url: photoUrl,
       profile_picture: s3Photo
     });
@@ -448,6 +464,83 @@ router.get('/photo/:identifier', async (req, res) => {
   }
 });
 
+// ✅ GET /api/deliveryperson/admin/all — List all delivery partners (pending, approved, rejected) for Admin
+router.get('/admin/all', async (req, res) => {
+  try {
+    const [dpList, regList] = await Promise.all([
+      DeliveryPerson.find({})
+        .select('DP_id name mobile_number email address aadhar_number pancard_number know_your_partner_status dp_status dp_registered_time kyp_approved_time')
+        .sort({ dp_registered_time: -1 })
+        .lean(),
+      RegisteredDeliveryPerson.find({})
+        .select('DP_id name mobile_number email address aadhar_number pancard_number know_your_partner_status dp_status dp_registered_time kyp_approved_time')
+        .sort({ dp_registered_time: -1 })
+        .lean()
+    ]);
+
+    const byId = new Map();
+    for (const p of [...dpList, ...regList]) {
+      if (p && p.DP_id && !byId.has(p.DP_id)) {
+        byId.set(p.DP_id, p);
+      }
+    }
+    const deliveryPersons = Array.from(byId.values());
+    res.json({ success: true, count: deliveryPersons.length, delivery_persons: deliveryPersons });
+  } catch (err) {
+    console.error('❌ Error fetching admin delivery persons:', err);
+    res.status(500).json({ error: 'Failed to fetch delivery persons: ' + err.message });
+  }
+});
+
+// ✅ DELETE /api/deliveryperson/admin/:dp_id — Permanently delete delivery partner and their details from DB
+router.delete('/admin/:dp_id', async (req, res) => {
+  try {
+    const rawDpId = (req.params.dp_id || '').toString().trim();
+    if (!rawDpId) {
+      return res.status(400).json({ error: 'dp_id is required' });
+    }
+
+    const dpVariants = buildPartnerIdVariants(rawDpId);
+    const existingDp = await DeliveryPerson.findOne({ DP_id: { $in: dpVariants } }).lean()
+      || await RegisteredDeliveryPerson.findOne({ DP_id: { $in: dpVariants } }).lean();
+
+    if (!existingDp) {
+      return res.status(404).json({ error: 'Delivery person not found' });
+    }
+
+    const LiveLocation = require('../models/LiveLocation');
+    const Notification = require('../models/Notification');
+    const Order = require('../models/Order');
+
+    const deleteTasks = [
+      DeliveryPerson.deleteMany({ DP_id: { $in: dpVariants } }),
+      RegisteredDeliveryPerson.deleteMany({ DP_id: { $in: dpVariants } }),
+      LiveLocation.deleteMany({ partner_id: { $in: dpVariants } }),
+      Notification.deleteMany({ recipient_id: { $in: dpVariants }, recipient_type: 'partner' }),
+      Order.updateMany(
+        { status: 'pending', current_assigned_partner_id: { $in: dpVariants } },
+        { $set: { current_assigned_partner_id: null, assignment_expires_at: null } }
+      )
+    ];
+
+    if (RegisteredDeliveryPersonSnake) {
+      deleteTasks.push(RegisteredDeliveryPersonSnake.deleteMany({ DP_id: { $in: dpVariants } }));
+    }
+
+    await Promise.all(deleteTasks);
+
+    console.log(`🗑️ Admin deleted delivery person ${existingDp.DP_id} (${existingDp.mobile_number}) and related details`);
+    res.json({
+      success: true,
+      message: 'Delivery person deleted successfully',
+      dp_id: existingDp.DP_id
+    });
+  } catch (err) {
+    console.error('❌ Error deleting delivery person from admin:', err);
+    res.status(500).json({ error: 'Failed to delete delivery person: ' + err.message });
+  }
+});
+
 // ✅ GET /api/deliveryperson/:identifier — Fetch partner profile & photo
 router.get('/:identifier', async (req, res) => {
   try {
@@ -483,6 +576,7 @@ router.get('/:identifier', async (req, res) => {
       mobile_number: partner.mobile_number,
       email: partner.email || '',
       address: partner.address || '',
+      know_your_partner_status: partner.know_your_partner_status || 'pending',
       profile_picture: s3Photo,
       profile_picture_url: photoUrl,
       photo_url: photoUrl

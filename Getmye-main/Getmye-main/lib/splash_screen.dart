@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'api_config.dart';
 import 'theme/app_theme.dart';
 import 'ppp.dart';
 import 'homed.dart';
+import 'dperson.dart';
 import 'main.dart';
 import 'services/app_update_service.dart';
 import 'widgets/force_update_screen.dart';
@@ -130,7 +134,55 @@ class _SplashScreenState extends State<SplashScreen>
       target = ForceUpdateScreen(updateResult: updateResult!);
     } else if (isLoggedIn) {
       if (accountType == 'partner') {
-        target = const DeliveryHomePage();
+        Widget partnerTarget = const DeliveryHomePage();
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final dpId = (prefs.getString('d_id') ?? '').trim();
+          if (dpId.isNotEmpty) {
+            String kycStatus = '';
+            final res = await http
+                .get(ApiConfig.partnerById(dpId))
+                .timeout(const Duration(seconds: 5));
+            if (res.statusCode == 200) {
+              final data = jsonDecode(res.body);
+              kycStatus = (data['know_your_partner_status'] ?? '')
+                  .toString()
+                  .toLowerCase()
+                  .trim();
+            }
+            if (kycStatus.isEmpty) {
+              final kycRes = await http
+                  .get(ApiConfig.partnerKycDetails(dpId))
+                  .timeout(const Duration(seconds: 5));
+              if (kycRes.statusCode == 200) {
+                final decoded = jsonDecode(kycRes.body);
+                if (decoded is List && decoded.isNotEmpty && decoded[0] is Map) {
+                  kycStatus = (decoded[0]['know_your_partner_status'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+                } else if (decoded is Map) {
+                  kycStatus = (decoded['know_your_partner_status'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+                }
+              }
+            }
+            if (kycStatus.isNotEmpty &&
+                kycStatus != 'completed' &&
+                kycStatus != 'approved') {
+              await prefs.setBool('is_logged_in', false);
+              await prefs.setBool('d_is_online', false);
+              partnerTarget = PartnerApprovalWaitingPage(
+                dpId: dpId,
+                partnerName: (prefs.getString('d_name') ?? '').trim(),
+                mobileNumber: (prefs.getString('d_phone') ?? '').trim(),
+              );
+            }
+          }
+        } catch (_) {}
+        target = partnerTarget;
       } else {
         target = const HomePage();
       }

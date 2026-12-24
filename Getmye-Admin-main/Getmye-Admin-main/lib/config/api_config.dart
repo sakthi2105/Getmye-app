@@ -141,6 +141,13 @@ class AdminApiConfig {
   static Uri get activeFleet => Uri.parse('$_baseUrl/api/order/admin/active-fleet');
   static Uri get ordersPending => Uri.parse('$_baseUrl/api/order/pending');
   static Uri orderById(String orderId) => Uri.parse('$_baseUrl/api/order/$orderId');
+  static Uri orderDelete(String orderId) => Uri.parse('$_baseUrl/api/order/admin/${Uri.encodeComponent(orderId)}');
+
+  // Customers & Delivery Partners Admin Management Endpoints
+  static Uri get customersAll => Uri.parse('$_baseUrl/api/profile/admin/all');
+  static Uri customerDelete(String userId) => Uri.parse('$_baseUrl/api/profile/admin/${Uri.encodeComponent(userId)}');
+  static Uri get deliveryPersonsAll => Uri.parse('$_baseUrl/api/deliveryperson/admin/all');
+  static Uri deliveryPersonDelete(String dpId) => Uri.parse('$_baseUrl/api/deliveryperson/admin/${Uri.encodeComponent(dpId)}');
 
   // App Operational Schedule Endpoints (Store Online / Offline Window)
   static Uri get scheduleStatus => Uri.parse('$_baseUrl/api/app-schedule/status');

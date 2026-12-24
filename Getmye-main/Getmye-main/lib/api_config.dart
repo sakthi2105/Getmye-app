@@ -130,6 +130,7 @@ class ApiConfig {
   static Uri get registeredDeliveryPersons => Uri.parse('$baseUrl/api/deliveryperson/registered/all');
   static Uri get partnerStatus => Uri.parse('$baseUrl/api/deliveryperson/status');
   static Uri partnerById(String id) => Uri.parse('$baseUrl/api/deliveryperson/$id');
+  static Uri partnerKycDetails(String dpId) => Uri.parse('$baseUrl/api/getPendingKYC/$dpId');
   static Uri get partnerUpdate => Uri.parse('$baseUrl/api/deliveryperson/update');
   static String partnerPhotoUrl(String id) => '$baseUrl/api/deliveryperson/photo/$id';
   static Uri orderPendingWithParams({String? partnerId, double? latitude, double? longitude}) {

@@ -21,7 +21,7 @@ router.get('/pendingkyc', async (req, res) => {
     const list = await DeliveryPerson.find({
       know_your_partner_status: 'pending'
     })
-      .select('DP_id name mobile_number email aadhar_number pancard_number dp_registered_time')
+      .select('DP_id name mobile_number email address aadhar_number pancard_number bank_name branch_name bank_account_number ifsc_code micr_code dp_registered_time')
       .sort({ dp_registered_time: -1 })
       .lean();
 
@@ -29,7 +29,7 @@ router.get('/pendingkyc', async (req, res) => {
       const regList = await RegisteredDeliveryPerson.find({
         know_your_partner_status: 'pending'
       })
-        .select('DP_id name mobile_number email aadhar_number pancard_number dp_registered_time')
+        .select('DP_id name mobile_number email address aadhar_number pancard_number bank_name branch_name bank_account_number ifsc_code micr_code dp_registered_time')
         .sort({ dp_registered_time: -1 })
         .lean();
       for (const r of regList) {

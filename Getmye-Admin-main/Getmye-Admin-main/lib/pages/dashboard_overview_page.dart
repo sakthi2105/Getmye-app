@@ -293,6 +293,31 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildActionCard(
+                          title: 'Customers Directory',
+                          subtitle: 'View & manage registered customer accounts',
+                          icon: Icons.people_rounded,
+                          color: const Color(0xFF059669),
+                          onTap: () => widget.onNavigateToTab(5),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _buildActionCard(
+                          title: 'All Delivery Partners',
+                          subtitle: 'Review KYC & manage delivery partners',
+                          icon: Icons.delivery_dining_rounded,
+                          color: const Color(0xFF2563EB),
+                          onTap: () => widget.onNavigateToTab(1),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 24),
 
                   // Current Active Offer Banner Snapshot

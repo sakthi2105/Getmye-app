@@ -300,6 +300,77 @@ router.post('/verify-otp', async (req, res) => {
   }
 });
 
+// ✅ GET /api/profile/admin/all - List all customers for Admin portal
+router.get('/admin/all', async (req, res) => {
+  try {
+    const Order = require('../models/Order');
+    const users = await Profile.find({})
+      .select('user_id name email mobile_number profile_picture created_at updated_at')
+      .sort({ created_at: -1 })
+      .lean();
+
+    const orderCounts = await Order.aggregate([
+      { $match: { user_id: { $ne: null } } },
+      { $group: { _id: '$user_id', count: { $sum: 1 } } }
+    ]);
+    const countMap = new Map(orderCounts.map(o => [String(o._id), o.count]));
+
+    const customers = users.map(u => ({
+      user_id: u.user_id,
+      name: u.name || '',
+      email: u.email || '',
+      mobile_number: u.mobile_number || '',
+      profile_picture_url: resolveStoredImageValue(u.profile_picture) || null,
+      orders_count: countMap.get(String(u.user_id)) || 0,
+      created_at: u.created_at || null,
+      updated_at: u.updated_at || null
+    }));
+
+    res.json({ success: true, count: customers.length, customers });
+  } catch (err) {
+    console.error('❌ Error fetching admin customers list:', err);
+    res.status(500).json({ error: 'Failed to fetch customers: ' + err.message });
+  }
+});
+
+// ✅ DELETE /api/profile/admin/:user_id - Permanently delete customer and their details from DB
+router.delete('/admin/:user_id', async (req, res) => {
+  try {
+    const rawId = (req.params.user_id || '').toString().trim();
+    if (!rawId) {
+      return res.status(400).json({ error: 'user_id is required' });
+    }
+
+    const user = await Profile.findOne({
+      $or: [{ user_id: rawId }, { mobile_number: rawId }]
+    });
+    if (!user) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+
+    const Address = require('../models/Address');
+    const Notification = require('../models/Notification');
+    const WaitingCustomer = require('../models/WaitingCustomer');
+
+    await Promise.all([
+      Profile.deleteOne({ _id: user._id }),
+      Address.deleteMany({ user_id: user.user_id }),
+      Notification.deleteMany({ recipient_id: user.user_id, recipient_type: 'customer' }),
+      WaitingCustomer.deleteMany({ user_id: user.user_id })
+    ]);
+
+    console.log(`🗑️ Admin deleted customer ${user.user_id} (${user.mobile_number}) and related details`);
+    res.json({
+      success: true,
+      message: 'Customer deleted successfully',
+      user_id: user.user_id
+    });
+  } catch (err) {
+    console.error('❌ Error deleting customer from admin:', err);
+    res.status(500).json({ error: 'Failed to delete customer: ' + err.message });
+  }
+});
+
 // ✅ GET /api/profile/:mobile_number
 router.get('/:mobile_number', async (req, res) => {
   const { mobile_number } = req.params;

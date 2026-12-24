@@ -91,6 +91,78 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     }
   }
 
+  Future<void> _confirmAndDeleteOrder(String orderId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.cancel_outlined, color: AdminColors.danger),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Cancel Order #$orderId?')),
+          ],
+        ),
+        content: const Text(
+          'This will mark the order as "Cancelled by admin" in the database and immediately exit the order for both the customer and delivery partner.',
+          style: TextStyle(fontSize: 13, color: AdminColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Back'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AdminColors.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Cancel Order'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      final res = await http.delete(AdminApiConfig.orderDelete(orderId));
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Order #$orderId marked as Cancelled by admin'),
+            backgroundColor: AdminColors.success,
+          ),
+        );
+        await fetchOrders();
+      } else {
+        String errMsg = 'HTTP ${res.statusCode}';
+        try {
+          final decoded = json.decode(res.body);
+          if (decoded is Map && decoded['error'] != null) {
+            errMsg = decoded['error'].toString();
+          }
+        } catch (_) {}
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to cancel order: $errMsg'),
+            backgroundColor: AdminColors.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Action failed: $e'),
+          backgroundColor: AdminColors.danger,
+        ),
+      );
+    }
+  }
+
   List<dynamic> get filteredOrders {
     if (searchQuery.trim().isEmpty) return orders;
     final q = searchQuery.toLowerCase().trim();
@@ -640,17 +712,32 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                   ],
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
-                child: Text(
-                  status.toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: statusColor,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
+                    child: Text(
+                      status.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: statusColor,
+                      ),
+                    ),
                   ),
-                ),
+                  if (status != 'cancelled' && status != 'delivered' && status != 'completed') ...[
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: 'Cancel Order (Admin)',
+                      onPressed: orderId.isEmpty ? null : () => _confirmAndDeleteOrder(orderId),
+                      icon: const Icon(Icons.delete_outline_rounded, color: AdminColors.danger, size: 20),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),

@@ -299,17 +299,6 @@ router.get('/pending', async (req, res) => {
           partner_id: { $in: partnerMatchList },
           status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
           ...testOrderFilter
-        },
-        {
-          partner_id: { $in: partnerMatchList },
-          status: 'cancelled',
-          cancelled_at: { $gte: cancelledThreshold },
-          ...testOrderFilter
-        },
-        {
-          status: 'cancelled',
-          cancelled_at: { $gte: cancelledThreshold },
-          ...testOrderFilter
         }
       ];
 
@@ -335,12 +324,8 @@ router.get('/pending', async (req, res) => {
 
       query = { $or: orConditions };
     } else {
-      // If no partner_id is provided, DO NOT return pending orders
-      query = {
-        status: 'cancelled',
-        cancelled_at: { $gte: cancelledThreshold },
-        is_test_order: { $ne: true }
-      };
+      // If no partner_id is provided, DO NOT return pending or cancelled orders in `orders`
+      query = { _id: null };
     }
 
     const orders = await Order.find(query)
@@ -1400,21 +1385,20 @@ router.post('/cancel', async (req, res) => {
       }
     }
 
+    const assignedPartnerBeforeClear = existing.current_assigned_partner_id;
     existing.status = 'cancelled';
     existing.cancel_reason = cancel_reason || defaultReason;
     existing.cancelled_by = cancelled_by || 'customer';
     existing.cancelled_at = new Date();
-    if (cancelled_by === 'system_no_partner') {
-      existing.current_assigned_partner_id = null;
-      existing.assignment_expires_at = null;
-    }
+    existing.current_assigned_partner_id = null;
+    existing.assignment_expires_at = null;
     await existing.save();
 
     console.log(`❌ Order ${order_id} cancelled by ${cancelled_by || 'customer'}: ${cancel_reason || defaultReason}`);
 
     // Free the delivery partner or activate their next queued order
     try {
-      const partnerIdToFree = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
+      const partnerIdToFree = existing.partner_id || (cancelled_by !== 'system_no_partner' ? assignedPartnerBeforeClear : null);
       if (partnerIdToFree) {
         const activatedNext = await activateNextQueuedOrder(partnerIdToFree, existing.order_id);
         if (activatedNext) {
@@ -1448,7 +1432,7 @@ router.post('/cancel', async (req, res) => {
           message: `Delivery partner waited 15 minutes at delivery location. Order #${existing.order_id} was cancelled because customer was unavailable.`
         });
       } else {
-        const targetPartner = existing.partner_id || existing.current_assigned_partner_id;
+        const targetPartner = existing.partner_id || assignedPartnerBeforeClear;
         if (targetPartner) {
           const notifId = await getNextSequence('notification_id', 'NOTIF-', 4);
           await Notification.create({
@@ -1465,14 +1449,14 @@ router.post('/cancel', async (req, res) => {
       console.error('Error saving cancel notification in DB:', notifErr.message);
     }
 
-    const primaryPartner = existing.partner_id || (cancelled_by !== 'system_no_partner' ? existing.current_assigned_partner_id : null);
+    const primaryPartner = existing.partner_id || (cancelled_by !== 'system_no_partner' ? assignedPartnerBeforeClear : null);
     emitPartnerOrderCancelled(primaryPartner, existing);
     if (
       cancelled_by !== 'system_no_partner' &&
-      existing.current_assigned_partner_id &&
-      existing.current_assigned_partner_id !== primaryPartner
+      assignedPartnerBeforeClear &&
+      assignedPartnerBeforeClear !== primaryPartner
     ) {
-      emitPartnerOrderCancelled(existing.current_assigned_partner_id, existing);
+      emitPartnerOrderCancelled(assignedPartnerBeforeClear, existing);
     }
 
     res.json({
@@ -1959,6 +1943,107 @@ router.get('/admin/active-fleet', async (req, res) => {
   } catch (err) {
     console.error('Error fetching active fleet:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/order/admin/:order_id - Cancel order from Admin (keeps data in DB, marks cancelled by admin, exits both partner & customer)
+router.delete('/admin/:order_id', async (req, res) => {
+  try {
+    const rawOrderId = (req.params.order_id || '').toString().trim();
+    if (!rawOrderId) {
+      return res.status(400).json({ error: 'order_id is required' });
+    }
+
+    const orderVariants = buildOrderIdVariants(rawOrderId);
+    const existing = await Order.findOne({ order_id: { $in: orderVariants } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const assignedPartnerBeforeClear = existing.current_assigned_partner_id;
+    const primaryPartner = existing.partner_id || assignedPartnerBeforeClear;
+
+    if (existing.status !== 'cancelled') {
+      existing.status = 'cancelled';
+      existing.cancelled_by = 'admin';
+      existing.cancel_reason = 'Cancelled by admin';
+      existing.cancelled_at = new Date();
+      existing.current_assigned_partner_id = null;
+      existing.assignment_expires_at = null;
+      await existing.save();
+    }
+
+    // Free delivery partner or activate their next queued order
+    if (primaryPartner) {
+      try {
+        const activatedNext = await activateNextQueuedOrder(primaryPartner, existing.order_id);
+        if (activatedNext) {
+          emitOrderStatusUpdated(activatedNext, { event: 'queued_activated' });
+        } else {
+          await LiveLocation.updateMany(
+            { partner_id: { $in: buildPartnerIdVariants(primaryPartner) }, is_online: true },
+            { $set: { status: 'idle', order_id: null, last_updated: new Date() } }
+          );
+          notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: primaryPartner }).catch(() => {});
+        }
+      } catch (partnerErr) {
+        console.warn('Warning freeing partner on admin order cancel:', partnerErr.message);
+      }
+    }
+
+    // Remove any waiting-customer entry for this order
+    try {
+      await WaitingCustomer.deleteMany({ order_id: { $in: orderVariants } });
+    } catch (_) {}
+
+    // Save notifications in DB for both customer and partner
+    try {
+      const Notification = require('../models/Notification');
+      if (existing.user_id) {
+        const custNotifId = await getNextSequence('notification_id', 'NOTIF-', 4);
+        await Notification.create({
+          notification_id: custNotifId,
+          recipient_id: existing.user_id,
+          recipient_type: 'customer',
+          order_id: existing.order_id,
+          title: 'Order Cancelled by Admin',
+          message: `Order #${existing.order_id} was cancelled by admin.`
+        });
+      }
+      if (primaryPartner) {
+        const dpNotifId = await getNextSequence('notification_id', 'NOTIF-', 4);
+        await Notification.create({
+          notification_id: dpNotifId,
+          recipient_id: primaryPartner,
+          recipient_type: 'partner',
+          order_id: existing.order_id,
+          title: 'Order Cancelled by Admin',
+          message: `Order #${existing.order_id} was cancelled by admin.`
+        });
+      }
+    } catch (notifErr) {
+      console.warn('Warning saving admin cancel notification:', notifErr.message);
+    }
+
+    // Emit real-time cancellation to BOTH delivery partner and customer so both exit the order immediately
+    if (primaryPartner) {
+      emitPartnerOrderCancelled(primaryPartner, existing);
+    }
+    if (assignedPartnerBeforeClear && assignedPartnerBeforeClear !== primaryPartner) {
+      emitPartnerOrderCancelled(assignedPartnerBeforeClear, existing);
+    }
+    emitOrderStatusUpdated(existing, { event: 'cancelled' });
+
+    console.log(`🛑 Admin cancelled order ${existing.order_id} (kept in DB as cancelled by admin)`);
+    res.json({
+      success: true,
+      message: 'Order cancelled by admin',
+      order_id: existing.order_id,
+      order: existing
+    });
+  } catch (err) {
+    console.error('Error cancelling order from admin:', err);
+    res.status(500).json({ error: 'Failed to cancel order: ' + err.message });
   }
 });
 
