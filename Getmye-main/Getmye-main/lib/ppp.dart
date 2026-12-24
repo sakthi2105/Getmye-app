@@ -302,6 +302,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       TextEditingController();
   final FocusNode _foodFocusNode = FocusNode();
   final FocusNode _budgetFocusNode = FocusNode();
+  final FocusNode _preferredHotelFocusNode = FocusNode();
   final GlobalKey _orderFormCardKey = GlobalKey();
 
   bool _isLocationDialogShowing = false;
@@ -312,7 +313,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _hasClaimedFirstOffer = false;
   bool _isOfferStatusResolved = false;
   bool _isOfferBannerStockResolved = false;
+  bool _isOfferStockServerConfirmed = false;
+  static String? _dismissedSoldOutIstDate;
   String _lastCheckedIstDate = '';
+
+  bool get _shouldShowOfferSoldOutPopup {
+    final todayKey = _todayIstDateKey();
+    return !showDeliveryDetails &&
+        _isStoreScheduleResolved &&
+        _isStoreOnline &&
+        _isOfferStatusResolved &&
+        _isOfferBannerStockResolved &&
+        _isOfferStockServerConfirmed &&
+        !_hasClaimedFirstOffer &&
+        _remainingBiryaniCount <= 0 &&
+        _dismissedSoldOutIstDate != todayKey;
+  }
+
+  void _dismissOfferSoldOutPopup() {
+    final todayKey = _todayIstDateKey();
+    if (_dismissedSoldOutIstDate == todayKey) return;
+    setState(() {
+      _dismissedSoldOutIstDate = todayKey;
+    });
+    if (!_isStoreOnline && !_isClosedPopupOpen && !showDeliveryDetails) {
+      _hasAutoShownClosedPopup = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !_isStoreOnline &&
+            !_isClosedPopupOpen &&
+            !showDeliveryDetails) {
+          _showStoreClosedPopup();
+        }
+      });
+    }
+  }
 
   // Promotional Banner Carousel Controller & Timer (Regular User Home Page)
   late PageController _bannerPageController;
@@ -509,9 +544,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   data['stock_remaining'].toString(),
                 );
                 if (srvStock != null && mounted) {
+                  final safeStock = max(0, srvStock);
+                  if (safeStock > 0) {
+                    _dismissedSoldOutIstDate = null;
+                  }
                   setState(() {
-                    _remainingBiryaniCount = max(0, srvStock);
+                    _remainingBiryaniCount = safeStock;
                     _isOfferBannerStockResolved = true;
+                    _isOfferStockServerConfirmed = true;
                   });
                   await prefs.setInt(
                     'remaining_biryani_count',
@@ -699,6 +739,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🕒 App Operational Schedule States (Online/Offline Window)
   bool _isStoreOnline =
       true; // Default true so it doesn't flash closed while checking
+  bool _isStoreScheduleResolved = false;
   String _scheduleStartDate = "";
   String _serverCurrentDateIst = "";
   String _scheduleStartTime = "12:30";
@@ -788,6 +829,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) setState(() {});
     });
     _budgetFocusNode.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _preferredHotelFocusNode.addListener(() {
       if (mounted) setState(() {});
     });
     _loadSavedLocation();
@@ -1441,7 +1485,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (remaining != null && remaining != _remainingBiryaniCount) ||
               (total != null && total != _totalBiryaniCount);
 
-          if (mounted && hasAnyChange) {
+          final bool serverStockProvided = remaining != null;
+          if (serverStockProvided && remaining > 0) {
+            _dismissedSoldOutIstDate = null;
+          }
+
+          if (mounted &&
+              (hasAnyChange ||
+                  (serverStockProvided && !_isOfferStockServerConfirmed))) {
             setState(() {
               _adminBannerBase64 = base64;
               _cachedAdminBannerBytes = decodedBytes;
@@ -1450,7 +1501,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               _adminBannerBadge = badge;
               if (offerPrice != null) _selectedOfferUnitPrice = offerPrice;
               if (origPrice != null) _selectedOfferOriginalPrice = origPrice;
-              if (remaining != null) _remainingBiryaniCount = remaining;
+              if (remaining != null) {
+                _remainingBiryaniCount = max(0, remaining);
+                _isOfferStockServerConfirmed = true;
+                _isOfferBannerStockResolved = true;
+              }
               if (total != null) _totalBiryaniCount = total;
             });
           }
@@ -1586,14 +1641,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (mounted) {
             setState(() {
               _preferredHotels = parsed;
-              if (_selectedPreferredHotel != null &&
-                  !parsed.any(
-                    (h) =>
-                        (h['name'] ?? '').toString() == _selectedPreferredHotel,
-                  )) {
-                _selectedPreferredHotel = null;
-                _preferredShopController.clear();
-              }
             });
           }
         }
@@ -1884,6 +1931,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
           setState(() {
             _isStoreOnline = newOnline;
+            _isStoreScheduleResolved = true;
             _scheduleStartDate = (data['start_date'] ?? '').toString().trim();
             _serverCurrentDateIst = (data['current_date_ist'] ?? '').toString().trim();
             _scheduleStartTime = data['start_time'] ?? "12:30";
@@ -1952,9 +2000,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_lastCheckedIstDate.isNotEmpty &&
           _lastCheckedIstDate != currentIstDate) {
         _lastCheckedIstDate = currentIstDate;
+        _dismissedSoldOutIstDate = null;
         setState(() {
           _remainingBiryaniCount = _dailyOfferRefreshCount;
           _totalBiryaniCount = _dailyOfferRefreshCount;
+          _isOfferStockServerConfirmed = false;
         });
         SharedPreferences.getInstance().then((prefs) async {
           await prefs.setInt(
@@ -2547,6 +2597,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _preferredShopController.dispose();
     _foodFocusNode.dispose();
     _budgetFocusNode.dispose();
+    _preferredHotelFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -3365,6 +3416,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
+        if (_shouldShowOfferSoldOutPopup) {
+          _dismissOfferSoldOutPopup();
+          return;
+        }
         final now = DateTime.now();
         if (_lastBackPressTime == null ||
             now.difference(_lastBackPressTime!) > const Duration(seconds: 2)) {
@@ -3449,17 +3504,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     ))
               : (!(_isOfferStatusResolved &&
-                      (_isOfferBannerStockResolved ||
-                          _hasClaimedFirstOffer ||
-                          _remainingBiryaniCount <= 0))
+                      (_isOfferBannerStockResolved || _hasClaimedFirstOffer))
                   ? const Center(
                       child: CircularProgressIndicator(
                         color: AppColors.primary,
                       ),
                     )
-                  : (!_hasClaimedFirstOffer && _remainingBiryaniCount > 0
+                  : (_shouldShowOfferSoldOutPopup
                   // -----------------------------------------------------------
-                  // 1. FIRST-TIME USER OFFER PAGE (Current UI)
+                  // 0. DAILY OFFER SOLD OUT POPUP (Shown before Regular Home Page)
+                  // -----------------------------------------------------------
+                  ? _buildOfferSoldOutPopupView()
+                  : (((_isStoreScheduleResolved && !_isStoreOnline) ||
+                          (!_hasClaimedFirstOffer && _remainingBiryaniCount > 0))
+                  // -----------------------------------------------------------
+                  // 1. FIRST-TIME USER OFFER PAGE (Also shown whenever Service is OFF)
                   // -----------------------------------------------------------
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3533,8 +3592,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ),
                               ],
                             ),
-                          ))),
-          bottomNavigationBar: const CustomerBottomNavBar(currentIndex: 0),
+                          )))),
+          bottomNavigationBar: _shouldShowOfferSoldOutPopup
+              ? null
+              : const CustomerBottomNavBar(currentIndex: 0),
         ),
       ),
     );
@@ -4943,6 +5004,269 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildOfferSoldOutPopupView() {
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF0C1B30),
+            Color(0xFF142B4A),
+            Color(0xFF1B3A63),
+          ],
+        ),
+      ),
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 380),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(26),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.32),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(26),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Navy header with logo & sold-out badge
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF0C1B30),
+                            Color(0xFF142B4A),
+                            Color(0xFF1B3A63),
+                          ],
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Align(
+                            alignment: Alignment.topRight,
+                            child: InkWell(
+                              onTap: _dismissOfferSoldOutPopup,
+                              borderRadius: BorderRadius.circular(20),
+                              child: Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 18,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Container(
+                            width: 86,
+                            height: 86,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(22),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.6),
+                                width: 1.5,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.28),
+                                  blurRadius: 20,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(14),
+                              child: Image.asset(
+                                'assets/G_LOGO.PNG',
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEF4444).withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(
+                                color: const Color(0xFFF87171).withValues(alpha: 0.7),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.no_meals_rounded,
+                                  size: 15,
+                                  color: Color(0xFFFCA5A5),
+                                ),
+                                SizedBox(width: 6),
+                                Text(
+                                  "SOLD OUT TODAY",
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // Body message + Continue button
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 22, 22, 24),
+                      child: Column(
+                        children: [
+                          const Text(
+                            "Today's offer biriyani was sold.\nTry tomorrow!",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF0F172A),
+                              height: 1.35,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFF7ED),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: const Color(0xFFFED7AA),
+                              ),
+                            ),
+                            child: const Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: EdgeInsets.only(top: 2),
+                                  child: Icon(
+                                    Icons.restaurant_menu_rounded,
+                                    size: 19,
+                                    color: Color(0xFFEA580C),
+                                  ),
+                                ),
+                                SizedBox(width: 10),
+                                Expanded(
+                                  child: Text.rich(
+                                    TextSpan(
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: Color(0xFF7C2D12),
+                                        height: 1.45,
+                                      ),
+                                      children: [
+                                        TextSpan(
+                                          text: 'Still hungry? ',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF9A3412),
+                                          ),
+                                        ),
+                                        TextSpan(
+                                          text: 'Order any food from your favorite hotel at the ',
+                                        ),
+                                        TextSpan(
+                                          text: 'original hotel price',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFFEA580C),
+                                          ),
+                                        ),
+                                        TextSpan(text: ' with '),
+                                        TextSpan(
+                                          text: 'FREE delivery!',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF16A34A),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: _dismissOfferSoldOutPopup,
+                              icon: const Text(
+                                'Continue to Home',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 15,
+                                ),
+                              ),
+                              label: const Icon(
+                                Icons.arrow_forward_rounded,
+                                size: 19,
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -7546,6 +7870,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onTap: () async {
               _foodFocusNode.unfocus();
               _budgetFocusNode.unfocus();
+              _preferredHotelFocusNode.unfocus();
               await Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const AddressScreen()),
@@ -7555,17 +7880,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 12),
 
-          // 4. Preferred Hotels (Dropdown ONLY from Admin Portal, without right-side arrow)
-          _buildSelectorOnlyField(
+          // 4. Preferred Hotel (Typeable input field - optional)
+          _buildSeamlessAutocompleteField(
             icon: Icons.apartment_rounded,
-            label: 'Preferred Hotels',
-            valueText: _selectedPreferredHotel ?? 'Select hotel (optional)',
-            isPlaceholder: _selectedPreferredHotel == null,
-            onTap: () {
-              _foodFocusNode.unfocus();
-              _budgetFocusNode.unfocus();
-              _showPreferredHotelsDropdownSheet();
-            },
+            label: 'Preferred Hotel',
+            hint: 'Type hotel name (optional)',
+            controller: _preferredShopController,
+            focusNode: _preferredHotelFocusNode,
+            keyboardType: TextInputType.text,
+            dropdownOverlay: null,
           ),
           const SizedBox(height: 18),
 
