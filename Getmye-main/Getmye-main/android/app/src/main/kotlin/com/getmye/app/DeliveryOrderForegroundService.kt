@@ -612,19 +612,61 @@ class DeliveryOrderForegroundService : Service() {
                 }
 
                 if (orders != null) {
-                    val myPId = pId.lowercase().trim()
-                    val myDigits = myPId.replace(Regex("[^0-9]"), "").replace(Regex("^0+"), "")
+                    fun canonicalDigits(raw: String): String {
+                        val digits = raw.lowercase().trim().replace(Regex("[^0-9]"), "")
+                        if (digits.isEmpty()) return ""
+                        val stripped = digits.replace(Regex("^0+"), "")
+                        return if (stripped.isNotEmpty()) stripped else "0"
+                    }
+
+                    fun partnerIdsEqual(id1: String, id2: String): Boolean {
+                        val a = id1.lowercase().trim()
+                        val b = id2.lowercase().trim()
+                        if (a.isEmpty() || b.isEmpty()) return false
+                        if (a == b) return true
+                        val da = canonicalDigits(a)
+                        val db = canonicalDigits(b)
+                        return da.isNotEmpty() && db.isNotEmpty() && da == db
+                    }
+
+                    // Strictly block ANY new order alarm when partner already has 3 active orders
+                    // or an active order past pre-bill stage.
+                    val activeStatuses = setOf(
+                        "accepted", "purchasing_food", "bill_sent", "picked_up", "in_transit", "queued_accepted"
+                    )
+                    val lateStatuses = setOf("bill_sent", "picked_up", "in_transit")
+                    var activeCount = 0
+                    var hasLateStage = false
+                    for (i in 0 until orders.length()) {
+                        val o = orders.optJSONObject(i) ?: continue
+                        val status = o.optString("status", "").lowercase().trim()
+                        if (!activeStatuses.contains(status)) continue
+                        val oPartner = o.optString("partner_id", "")
+                        if (!partnerIdsEqual(oPartner, pId)) continue
+                        activeCount++
+                        if (lateStatuses.contains(status) || o.optBoolean("bill_confirmed", false)) {
+                            hasLateStage = true
+                        }
+                    }
+
+                    val canAcceptNewOrder = json.optBoolean("can_accept_new_order", true) &&
+                        activeCount < 3 &&
+                        !hasLateStage
+
+                    if (!canAcceptNewOrder) {
+                        if (isAlarmActive) {
+                            stopAlarmInternal()
+                        }
+                        return
+                    }
+
                     // Check for pending unhandled orders and ring loud alarm
                     for (i in 0 until orders.length()) {
                         val o = orders.optJSONObject(i) ?: continue
                         val oid = o.optString("order_id", "")
-                        val status = o.optString("status", "").lowercase()
-                        val assignedPartner = o.optString("current_assigned_partner_id", "").lowercase().trim()
-                        val assignedDigits = assignedPartner.replace(Regex("[^0-9]"), "").replace(Regex("^0+"), "")
-                        val isAssignedToMe = assignedPartner.isNotEmpty() && (
-                                assignedPartner == myPId ||
-                                (myDigits.isNotEmpty() && assignedDigits.isNotEmpty() && myDigits == assignedDigits)
-                        )
+                        val status = o.optString("status", "").lowercase().trim()
+                        val assignedPartner = o.optString("current_assigned_partner_id", "")
+                        val isAssignedToMe = partnerIdsEqual(assignedPartner, pId)
 
                         if (oid.isNotEmpty() && status == "pending" && isAssignedToMe && !silencedOrderIds.contains(oid)) {
                             if (!isAlarmActive) {
@@ -1001,11 +1043,34 @@ class DeliveryOrderForegroundService : Service() {
                 if (status == "cancelled" && !customerNotifiedCancelled) {
                     customerNotifiedCancelled = true
                     val reason = order.optString("cancel_reason", "Order was cancelled")
-                    showCustomerAlertNotification(
-                        3003,
-                        "🚨 Order Cancelled",
-                        "Order #$oId was cancelled: $reason"
-                    )
+                    val reasonLower = reason.lowercase()
+                    val cancelledBy = order.optString("cancelled_by", "").lowercase()
+                    val isNoPartner = cancelledBy == "system_no_partner" ||
+                        reasonLower.contains("zero_online") ||
+                        reasonLower.contains("all_busy") ||
+                        reasonLower.contains("no_partner") ||
+                        reasonLower.contains("no delivery partner") ||
+                        reasonLower.contains("partners busy") ||
+                        reasonLower.contains("partner unavailable")
+                    if (isNoPartner) {
+                        val isBusy = reasonLower.contains("busy")
+                        val friendlyTitle = if (isBusy) "All Delivery Partners Busy" else "No Delivery Partners Available"
+                        val friendlyBody = when {
+                            reasonLower.contains("zero_online") ->
+                                "No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available."
+                            isBusy ->
+                                "All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available."
+                            else ->
+                                "None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available."
+                        }
+                        showCustomerAlertNotification(3008, friendlyTitle, friendlyBody)
+                    } else {
+                        showCustomerAlertNotification(
+                            3003,
+                            "🚨 Order Cancelled",
+                            "Order #$oId was cancelled: $reason"
+                        )
+                    }
                     scheduler?.schedule({
                         stopCustomerService(applicationContext)
                     }, 4, TimeUnit.SECONDS)

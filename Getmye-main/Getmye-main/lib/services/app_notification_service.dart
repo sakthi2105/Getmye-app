@@ -357,7 +357,7 @@ class AppNotificationService {
               : '🎉 Delivery Partner Assigned!',
       body:
           isQueued
-              ? '$partnerName$phoneInfo has been assigned to your order #$orderId. Please wait until their first order is completed.'
+              ? '$partnerName$phoneInfo has been assigned to your order #$orderId. Please wait until their previous order is completed.'
               : '$partnerName$phoneInfo has accepted your order #$orderId and is heading to the store.',
       payload: 'order:$orderId',
     );
@@ -846,6 +846,42 @@ class AppNotificationService {
     } catch (_) {}
   }
 
+  static String _canonicalPartnerDigits(String id) {
+    final clean = id.trim().toLowerCase();
+    if (clean.isEmpty) return '';
+    final digits = clean.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isNotEmpty) {
+      final stripped = digits.replaceFirst(RegExp(r'^0+'), '');
+      return stripped.isNotEmpty ? stripped : '0';
+    }
+    return '';
+  }
+
+  static bool _isPartnerIdEqual(String id1, String id2) {
+    final a = id1.trim().toLowerCase();
+    final b = id2.trim().toLowerCase();
+    if (a.isEmpty || b.isEmpty) return false;
+    if (a == b) return true;
+    final da = _canonicalPartnerDigits(a);
+    final db = _canonicalPartnerDigits(b);
+    return da.isNotEmpty && db.isNotEmpty && da == db;
+  }
+
+  static const Set<String> _activeOrderStatuses = {
+    'accepted',
+    'purchasing_food',
+    'bill_sent',
+    'picked_up',
+    'in_transit',
+    'queued_accepted',
+  };
+
+  static const Set<String> _lateStageStatuses = {
+    'bill_sent',
+    'picked_up',
+    'in_transit',
+  };
+
   static Future<void> _handlePartnerIncomingOrderEvent(Map<String, dynamic> order) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -854,9 +890,25 @@ class AppNotificationService {
       final bool isOnline = prefs.getBool('d_is_online') ?? true;
       if (accountType != 'partner' || !isOnline || pId.isEmpty) return;
 
+      // Strictly block any incoming order alert when partner already has 3 orders
+      // or an active order past pre-bill stage.
+      final List<String> queuedIds = List<String>.from(
+        prefs.getStringList('partner_queued_order_ids') ?? const [],
+      );
+      final String singleQueuedId = (prefs.getString('partner_queued_order_id') ?? '').trim();
+      if (singleQueuedId.isNotEmpty && !queuedIds.contains(singleQueuedId)) {
+        queuedIds.add(singleQueuedId);
+      }
+      final int activeCount = prefs.getInt('partner_active_order_count') ?? 0;
+      final String activeStatus = (prefs.getString('active_order_status') ?? '').trim().toLowerCase();
+      if (activeCount >= 3 || _lateStageStatuses.contains(activeStatus)) {
+        AlarmService.stopAlarm();
+        return;
+      }
+
       final declinedIds = prefs.getStringList('partner_declined_order_ids') ?? [];
       final partnerActiveId = prefs.getString('partner_active_order_id');
-      if (!_isOrderEligibleForPartnerAlert(order, pId, declinedIds, partnerActiveId)) {
+      if (!_isOrderEligibleForPartnerAlert(order, pId, declinedIds, partnerActiveId, partnerQueuedIds: queuedIds)) {
         return;
       }
       _triggerIncomingAlarmAndStream(order);
@@ -867,22 +919,20 @@ class AppNotificationService {
     Map<String, dynamic> o,
     String pId,
     List<String> declinedIds,
-    String? partnerActiveId,
-  ) {
+    String? partnerActiveId, {
+    List<String>? partnerQueuedIds,
+  }) {
     final id = o['order_id']?.toString() ?? '';
     final status = (o['status']?.toString() ?? '').toLowerCase();
-    final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim().toLowerCase();
-    final myPId = pId.trim().toLowerCase();
-    final myDigits = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-    final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-    final bool isAssignedToMe = assignedPartner.isNotEmpty &&
-        (assignedPartner == myPId ||
-            (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits));
+    final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim();
+    final bool isAssignedToMe = _isPartnerIdEqual(assignedPartner, pId);
+    final bool isAlreadyQueued = partnerQueuedIds != null && partnerQueuedIds.contains(id);
 
     return isAssignedToMe &&
         !declinedIds.contains(id) &&
         !AlarmService.isOrderSilenced(id) &&
         (partnerActiveId == null || partnerActiveId.isEmpty || id != partnerActiveId) &&
+        !isAlreadyQueued &&
         status == 'pending';
   }
 
@@ -958,6 +1008,40 @@ class AppNotificationService {
             prefs.getStringList('partner_declined_order_ids') ?? [];
         final partnerActiveId = prefs.getString('partner_active_order_id');
 
+        // Count active/queued/late-stage orders belonging to this partner
+        int activeOrderCount = 0;
+        bool hasLateStageOrder = false;
+        final List<String> detectedQueuedIds = [];
+        for (final raw in orders) {
+          if (raw is! Map) continue;
+          final st = (raw['status']?.toString() ?? '').toLowerCase().trim();
+          if (!_activeOrderStatuses.contains(st)) continue;
+          final oPartner = (raw['partner_id'] ?? '').toString().trim();
+          if (!_isPartnerIdEqual(oPartner, pId)) continue;
+          activeOrderCount++;
+          if (st == 'queued_accepted') {
+            final qid = (raw['order_id'] ?? '').toString().trim();
+            if (qid.isNotEmpty && !detectedQueuedIds.contains(qid)) {
+              detectedQueuedIds.add(qid);
+            }
+          }
+          if (_lateStageStatuses.contains(st) || raw['bill_confirmed'] == true) {
+            hasLateStageOrder = true;
+          }
+        }
+        await prefs.setInt('partner_active_order_count', activeOrderCount);
+        await prefs.setStringList('partner_queued_order_ids', detectedQueuedIds);
+        if (detectedQueuedIds.isNotEmpty) {
+          await prefs.setString('partner_queued_order_id', detectedQueuedIds.first);
+        } else {
+          await prefs.remove('partner_queued_order_id');
+        }
+        final bool backendCanAccept = data['can_accept_new_order'] != false;
+        final bool canAcceptNewOrder =
+            backendCanAccept &&
+            activeOrderCount < 3 &&
+            !hasLateStageOrder;
+
         // 🚨 1. CANCELLATION DETECTOR: Stop alarm immediately if ringing order is cancelled by customer!
         final ringingId = AlarmService.currentAlarmOrderId;
         if (AlarmService.isPlaying &&
@@ -1017,6 +1101,13 @@ class AppNotificationService {
           }
         }
 
+        if (!canAcceptNewOrder) {
+          if (AlarmService.isPlaying) {
+            AlarmService.stopAlarm();
+          }
+          return;
+        }
+
         final unhandledOrders =
             orders.where((o) {
               if (o is! Map) return false;
@@ -1025,6 +1116,7 @@ class AppNotificationService {
                 pId,
                 declinedIds,
                 partnerActiveId,
+                partnerQueuedIds: detectedQueuedIds,
               );
             }).toList();
 
@@ -1272,6 +1364,39 @@ class AppNotificationService {
             }
             await AlarmService.stopCustomerOrderListeningService();
           } else if (st == 'cancelled') {
+            final reasonRaw = (order['cancel_reason'] ?? '').toString();
+            final reasonLower = reasonRaw.toLowerCase();
+            final cancelledBy = (order['cancelled_by'] ?? '').toString().toLowerCase();
+            final bool isNoPartnerCancel =
+                cancelledBy == 'system_no_partner' ||
+                reasonLower.contains('zero_online') ||
+                reasonLower.contains('all_busy') ||
+                reasonLower.contains('no_partner') ||
+                reasonLower.contains('no delivery partner') ||
+                reasonLower.contains('partners busy') ||
+                reasonLower.contains('partner unavailable');
+            if (isNoPartnerCancel) {
+              final alreadyNotifiedNoPartner =
+                  prefs.getBool('has_notified_no_partner_$activeOrderId') ?? false;
+              if (!alreadyNotifiedNoPartner) {
+                await prefs.setBool('has_notified_no_partner_$activeOrderId', true);
+                final bool isBusy = reasonLower.contains('busy');
+                final String friendlyTitle =
+                    isBusy ? 'All Delivery Partners Busy' : 'No Delivery Partners Available';
+                final String friendlyBody =
+                    reasonLower.contains('zero_online')
+                        ? 'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.'
+                        : (isBusy
+                            ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available.'
+                            : 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.');
+                await showNotification(
+                  id: 3008,
+                  title: friendlyTitle,
+                  body: friendlyBody,
+                  payload: 'no_partner:$activeOrderId',
+                );
+              }
+            }
             await AlarmService.stopCustomerOrderListeningService();
           } else {
             AlarmService.startCustomerOrderListeningService(

@@ -67,15 +67,20 @@ function isWithinKumbakonam(latitude, longitude) {
   return distance <= KUMBAKONAM_GEOFENCE.maxRadiusKm;
 }
 
-// Normalize and match partner IDs (e.g. dp_001 vs DP001 vs dp_1)
+// Normalize and match partner IDs (e.g. dp_001 vs DP001 vs dp_1, dp_0 vs DP000)
 function partnerIdsMatch(id1, id2) {
   if (!id1 || !id2) return false;
   const s1 = id1.toString().trim().toLowerCase();
   const s2 = id2.toString().trim().toLowerCase();
   if (s1 === s2) return true;
-  const num1 = s1.replace(/[^0-9]/g, '').replace(/^0+/, '');
-  const num2 = s2.replace(/[^0-9]/g, '').replace(/^0+/, '');
-  return (num1.length > 0 && num2.length > 0 && num1 === num2);
+  const d1 = s1.replace(/[^0-9]/g, '');
+  const d2 = s2.replace(/[^0-9]/g, '');
+  if (d1.length > 0 && d2.length > 0) {
+    const n1 = d1.replace(/^0+/, '') || '0';
+    const n2 = d2.replace(/^0+/, '') || '0';
+    return n1 === n2;
+  }
+  return false;
 }
 
 // Check if a partner ID exists in a list of partner IDs
@@ -85,13 +90,18 @@ function isPartnerInList(partnerId, list = []) {
 }
 
 /**
- * Helper to get a canonical clean identifier for a partner ID (lowercased without non-digits / leading zeros)
+ * Helper to get a canonical clean identifier for a partner ID (lowercased without non-digits / leading zeros).
+ * Preserves '0' for IDs like 'dp_0' / 'DP000' so they match consistently across services.
  */
 function toCanonicalId(id) {
   if (!id) return '';
   const s = id.toString().trim().toLowerCase();
-  const num = s.replace(/[^0-9]/g, '').replace(/^0+/, '');
-  return num || s;
+  const digits = s.replace(/[^0-9]/g, '');
+  if (digits.length > 0) {
+    const stripped = digits.replace(/^0+/, '');
+    return stripped.length > 0 ? stripped : '0';
+  }
+  return s;
 }
 
 /**
@@ -107,6 +117,7 @@ function toCanonicalId(id) {
  *   foreground app polling, and background DeliveryOrderForegroundService (keeps UI-closed online partners active,
  *   while automatically excluding old/registered accounts and killed/inactive partner apps).
  */
+const MAX_ACTIVE_ORDERS_PER_PARTNER = 3;
 const LIVE_HEARTBEAT_WINDOW_MS = 45 * 1000;
 const PARTNER_RESERVATION_TTL_MS = 10 * 1000;
 
@@ -169,7 +180,6 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
 
   const nowMs = Date.now();
   const heartbeatCutoff = new Date(nowMs - LIVE_HEARTBEAT_WINDOW_MS);
-  const recentThreshold = new Date(nowMs - 12 * 60 * 60 * 1000);
   const candidateIdSet = new Set();
   for (const dp of onlineDPs) {
     const rawId = (dp.DP_id || '').toString().trim();
@@ -202,8 +212,7 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
       ]
     }).select('partner_id is_online latitude longitude last_updated').lean(),
     Order.find({
-      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
-      created_at: { $gte: recentThreshold }
+      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
     }).select('partner_id status bill_confirmed').lean(),
     Order.find(pendingQuery).select('current_assigned_partner_id').lean()
   ]);
@@ -293,31 +302,50 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
   for (const dp of onlinePartners) {
     const dpIdLower = dp.DP_id.toString().trim().toLowerCase();
     const canon = toCanonicalId(dp.DP_id);
+    const mobileLower = (dp.mobile_number || '').toString().trim().toLowerCase();
+    const mobileCanon = mobileLower ? toCanonicalId(mobileLower) : '';
     const key = canon || dpIdLower;
 
-    if (pendingOfferKeys.has(dpIdLower) || (canon && pendingOfferKeys.has(canon))) {
+    if (
+      pendingOfferKeys.has(dpIdLower) ||
+      (canon && pendingOfferKeys.has(canon)) ||
+      (mobileLower && pendingOfferKeys.has(mobileLower)) ||
+      (mobileCanon && pendingOfferKeys.has(mobileCanon))
+    ) {
       busyIds.add(key);
       continue;
     }
 
-    const orders = partnerActiveOrdersMap.get(canon) || partnerActiveOrdersMap.get(dpIdLower) || [];
+    const orderMapSeen = new Set();
+    const orders = [];
+    for (const lookupKey of [canon, dpIdLower, mobileCanon, mobileLower]) {
+      if (!lookupKey) continue;
+      const found = partnerActiveOrdersMap.get(lookupKey);
+      if (!found) continue;
+      for (const ord of found) {
+        if (!orderMapSeen.has(ord)) {
+          orderMapSeen.add(ord);
+          orders.push(ord);
+        }
+      }
+    }
     if (orders.length === 0) {
       freeIds.add(key);
       continue;
     }
 
-    const hasQueued = orders.some(o => o.status === 'queued_accepted');
     const hasLateStage = orders.some(
       o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed === true
     );
+    const primaryOrders = orders.filter(o => o.status !== 'queued_accepted');
+    const primaryPreBill =
+      primaryOrders.length === 1 &&
+      ['accepted', 'purchasing_food'].includes(primaryOrders[0].status) &&
+      primaryOrders[0].bill_confirmed !== true;
 
-    if (orders.length >= 2 || hasQueued || hasLateStage) {
+    if (orders.length >= MAX_ACTIVE_ORDERS_PER_PARTNER || hasLateStage) {
       busyIds.add(key);
-    } else if (
-      orders.length === 1 &&
-      ['accepted', 'purchasing_food'].includes(orders[0].status) &&
-      orders[0].bill_confirmed !== true
-    ) {
+    } else if (primaryPreBill && orders.length < MAX_ACTIVE_ORDERS_PER_PARTNER) {
       preBillIds.add(key);
     } else {
       busyIds.add(key);
@@ -456,12 +484,12 @@ function rankAvailablePartnersFromState(state, customerLat, customerLng, exclude
     }
   }
 
-  // Priority 3: Pre-Bill Batch Candidates (Partners with 1 order who haven't sent bill yet)
+  // Priority 3: Pre-Bill Batch Candidates (Partners with 1-2 orders who haven't sent bill yet, max 3)
   for (const ringKm of DISPATCH_RINGS_KM) {
     const inRing = batchCandidates.filter(c => c.distance_km <= ringKm);
     if (inRing.length > 0) {
       inRing.sort((a, b) => a.distance_km - b.distance_km);
-      console.log(`📦 [Batch Ring Dispatch] Ring ${ringKm}km → ${inRing.length} pre-bill partner(s) eligible for 2nd order. Nearest: ${inRing[0].partner_id} (${inRing[0].distance_km}km)`);
+      console.log(`📦 [Batch Ring Dispatch] Ring ${ringKm}km → ${inRing.length} pre-bill partner(s) eligible for batch order (up to ${MAX_ACTIVE_ORDERS_PER_PARTNER}). Nearest: ${inRing[0].partner_id} (${inRing[0].distance_km}km)`);
       return inRing;
     }
   }
@@ -686,6 +714,33 @@ async function checkAndReassignExpiredOrders() {
             order.assignment_expires_at = null;
             order.cancelled_at = now;
             order.cancelled_by = 'system_no_partner';
+
+            // Save DB notification for customer so "No Delivery Partner Available" is always delivered
+            if (order.user_id) {
+              try {
+                const notifIdNoPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
+                const notifTitle = cancelReasonCode === 'all_busy'
+                  ? 'All Delivery Partners Busy'
+                  : 'No Delivery Partners Available Now';
+                const notifMsg = cancelReasonCode === 'zero_online'
+                  ? 'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.'
+                  : (cancelReasonCode === 'all_busy'
+                    ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.'
+                    : 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.');
+                await Notification.create({
+                  notification_id: notifIdNoPartner,
+                  recipient_id: order.user_id,
+                  recipient_type: 'customer',
+                  order_id: order.order_id,
+                  type: 'no_partner_available',
+                  title: notifTitle,
+                  message: notifMsg,
+                  is_read: false
+                });
+              } catch (nErr) {
+                console.warn(`Error saving no-partner notification for order ${order.order_id}:`, nErr.message);
+              }
+            }
 
             // Auto-register waiting customer only for real (non-test) orders
             if (!isTestOrd) {
@@ -997,6 +1052,18 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
   if (!partnerId) return null;
   try {
     const partnerVariants = buildPartnerIdVariants(partnerId);
+    // Safety guard for multi-order batching (up to 3): if another primary active order still exists
+    // (e.g. a queued order was cancelled while Order #1 is still active), do NOT promote another queued order yet.
+    const stillActivePrimary = await Order.findOne({
+      partner_id: { $in: partnerVariants },
+      order_id: { $ne: completedOrderId },
+      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
+    }).select('order_id').lean();
+    if (stillActivePrimary) {
+      console.log(`ℹ️ [Batch Order Activation] Partner ${partnerId} still has active primary Order #${stillActivePrimary.order_id}; keeping queued orders waiting.`);
+      return null;
+    }
+
     const queuedOrder = await Order.findOne({
       partner_id: { $in: partnerVariants },
       status: 'queued_accepted'
@@ -1034,7 +1101,7 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
             recipient_type: 'customer',
             order_id: queuedOrder.order_id,
             title: '🛵 Partner is Processing Your Order!',
-            message: 'Your delivery partner has completed their first delivery and is now proceeding with your order! Live tracking is now active.'
+            message: 'Your delivery partner has completed their previous order and is now proceeding with your order! Live tracking is now active.'
           });
         }
 
@@ -1046,8 +1113,8 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
           order_id: queuedOrder.order_id,
           title: `📦 Order #${queuedOrder.order_id} is Now Active!`,
           message: nextStatus === 'purchasing_food'
-            ? `First delivery completed! Order #${queuedOrder.order_id} is now active. Please open Order & Customer Bill.`
-            : `First delivery completed! Order #${queuedOrder.order_id} is now active. Please confirm price range with customer and proceed to bill.`
+            ? `Previous order completed! Order #${queuedOrder.order_id} is now active. Please open Order & Customer Bill.`
+            : `Previous order completed! Order #${queuedOrder.order_id} is now active. Please confirm price range with customer and proceed to bill.`
         });
       } catch (notifErr) {
         console.error('Error sending queued order notification:', notifErr.message);
@@ -1063,11 +1130,13 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
 
 module.exports = {
   KUMBAKONAM_GEOFENCE,
+  MAX_ACTIVE_ORDERS_PER_PARTNER,
   MAHAMAHAM_KULAM_CENTER,
   WELCOME_OFFER_RINGS_KM,
   calculateDistanceKm,
   isWithinKumbakonam,
   partnerIdsMatch,
+  toCanonicalId,
   isPartnerInList,
   findAvailablePartners,
   assignNextClosestPartner,

@@ -2488,7 +2488,7 @@ class _PaymentPageState extends State<PaymentPage> {
     } else if (orderStatus == 'queued_accepted') {
       bg = const Color(0xFFEEF2FF);
       fg = const Color(0xFF4338CA);
-      statusText = "Partner Assigned • Completing First Order";
+      statusText = "Partner Assigned • Completing Previous Order";
       icon = Icons.layers_rounded;
     } else if (orderStatus == 'purchasing_food') {
       bg = const Color(0xFFFEF3C7);
@@ -2761,7 +2761,7 @@ class _PaymentPageState extends State<PaymentPage> {
                 : (orderStatus == 'bill_sent' || orderStatus == 'picked_up'
                     ? 'Picked up • Heading to you'
                     : (orderStatus == 'queued_accepted'
-                        ? 'Assigned • Please wait until first order completes'
+                        ? 'Assigned • Please wait until previous order completes'
                         : (isPartnerAccepted
                             ? 'Partner is picking up your order'
                             : 'Connecting delivery partner...'))),
@@ -3185,7 +3185,7 @@ class _PaymentPageState extends State<PaymentPage> {
             2,
             "Partner Connected",
             orderStatus == 'queued_accepted'
-                ? "$partnerName assigned • Completing first delivery"
+                ? "$partnerName assigned • Completing previous order"
                 : (s2Done ? "$partnerName accepted your order" : "Waiting for nearby delivery partner to accept..."),
             isDone: s2Done,
             isCurrent: !s2Done,
@@ -3196,7 +3196,7 @@ class _PaymentPageState extends State<PaymentPage> {
             s3Done
                 ? "Items purchased from store ✓"
                 : (orderStatus == 'queued_accepted'
-                    ? "Waiting until partner finishes their first order"
+                    ? "Waiting until partner finishes their previous order"
                     : (orderStatus == 'purchasing_food' ? "Partner is currently at restaurant purchasing food" : "Partner heading to food stall")),
             isDone: s3Done,
             isCurrent: !s3Done && s2Done,
@@ -3309,7 +3309,7 @@ class _PaymentPageState extends State<PaymentPage> {
           const SizedBox(height: 14),
           Text(
             orderStatus == 'queued_accepted'
-                ? "Partner Assigned • Completing First Order"
+                ? "Partner Assigned • Completing Previous Order"
                 : "Waiting for Delivery Partner's Purchase Bill",
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppColors.textPrimary),
             textAlign: TextAlign.center,
@@ -3317,7 +3317,7 @@ class _PaymentPageState extends State<PaymentPage> {
           const SizedBox(height: 6),
           Text(
             orderStatus == 'queued_accepted'
-                ? "Respected delivery partner ($partnerName) has been assigned to your order ($itemName). Please wait until their first order is completed — your order will start right after!"
+                ? "Respected delivery partner ($partnerName) has been assigned to your order ($itemName). Please wait until their previous order is completed — your order will start right after!"
                 : "$partnerName is currently at the local store/restaurant purchasing your requested food ($itemName). Once the partner uploads the purchase receipt and taps 'Proceed Bill', the official bill will immediately show here for you to verify and pay!",
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary, height: 1.4),

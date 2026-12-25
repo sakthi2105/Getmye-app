@@ -116,6 +116,14 @@ Future<void> clearDeliveryPartnerActiveOrder({String? orderId}) async {
     await prefs.remove('active_order_is_welcome_offer');
     await prefs.remove('active_cod_otp');
     if (orderId != null && orderId.isNotEmpty) {
+      final qIds = List<String>.from(prefs.getStringList('partner_queued_order_ids') ?? const []);
+      qIds.remove(orderId);
+      await prefs.setStringList('partner_queued_order_ids', qIds);
+      if (qIds.isNotEmpty) {
+        await prefs.setString('partner_queued_order_id', qIds.first);
+      } else {
+        await prefs.remove('partner_queued_order_id');
+      }
       await prefs.setString('order_${orderId}_status', 'cancelled');
       final curDeclined = prefs.getStringList('partner_declined_order_ids') ?? [];
       if (!curDeclined.contains(orderId)) {
@@ -254,6 +262,12 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
       if (activeSavedId != null && activeSavedId.isNotEmpty) {
         _acceptedOrderIds.add(activeSavedId);
       }
+      final savedQueuedIds = prefs.getStringList('partner_queued_order_ids') ?? [];
+      _acceptedOrderIds.addAll(savedQueuedIds);
+      final queuedSavedId = prefs.getString('partner_queued_order_id');
+      if (queuedSavedId != null && queuedSavedId.isNotEmpty) {
+        _acceptedOrderIds.add(queuedSavedId);
+      }
 
       final pId = prefs.getString('active_order_partner_id') ?? prefs.getString('d_id') ?? 'DP001';
       final res = await http.get(Uri.parse("${ApiConfig.orderPending}?partner_id=$pId")).timeout(const Duration(seconds: 10));
@@ -261,6 +275,64 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
         final data = jsonDecode(res.body);
         final List ordersList = data['orders'] ?? [];
         final List<DeliveryOrder> loaded = [];
+
+        // Compute partner capacity strictly (max 3 orders; none once 3 active or past pre-bill)
+        bool isPartnerMatch(String a, String b) {
+          final sa = a.trim().toLowerCase();
+          final sb = b.trim().toLowerCase();
+          if (sa.isEmpty || sb.isEmpty) return false;
+          if (sa == sb) return true;
+          final daRaw = sa.replaceAll(RegExp(r'[^0-9]'), '');
+          final dbRaw = sb.replaceAll(RegExp(r'[^0-9]'), '');
+          if (daRaw.isNotEmpty && dbRaw.isNotEmpty) {
+            final da = daRaw.replaceFirst(RegExp(r'^0+'), '');
+            final db = dbRaw.replaceFirst(RegExp(r'^0+'), '');
+            return (da.isNotEmpty ? da : '0') == (db.isNotEmpty ? db : '0');
+          }
+          return false;
+        }
+
+        const activeStatuses = {
+          'accepted',
+          'purchasing_food',
+          'bill_sent',
+          'picked_up',
+          'in_transit',
+          'queued_accepted',
+        };
+        const lateStatuses = {'bill_sent', 'picked_up', 'in_transit'};
+        int activeOrderCount = 0;
+        bool hasLateStageOrder = false;
+        final List<String> detectedQueuedIds = [];
+        for (final raw in ordersList) {
+          if (raw is! Map) continue;
+          final st = (raw['status'] ?? '').toString().toLowerCase().trim();
+          if (!activeStatuses.contains(st)) continue;
+          if (!isPartnerMatch((raw['partner_id'] ?? '').toString(), pId)) continue;
+          activeOrderCount++;
+          if (st == 'queued_accepted') {
+            final qid = (raw['order_id'] ?? '').toString().trim();
+            if (qid.isNotEmpty && !detectedQueuedIds.contains(qid)) {
+              detectedQueuedIds.add(qid);
+            }
+          }
+          if (lateStatuses.contains(st) || raw['bill_confirmed'] == true) {
+            hasLateStageOrder = true;
+          }
+        }
+        await prefs.setInt('partner_active_order_count', activeOrderCount);
+        await prefs.setStringList('partner_queued_order_ids', detectedQueuedIds);
+        if (detectedQueuedIds.isNotEmpty) {
+          await prefs.setString('partner_queued_order_id', detectedQueuedIds.first);
+          _acceptedOrderIds.addAll(detectedQueuedIds);
+        } else {
+          await prefs.remove('partner_queued_order_id');
+        }
+        final bool backendCanAccept = data['can_accept_new_order'] != false;
+        final bool canAcceptNewOrder =
+            backendCanAccept &&
+            activeOrderCount < 3 &&
+            !hasLateStageOrder;
 
         for (var o in ordersList) {
           final oId = o['order_id'] ?? '';
@@ -347,6 +419,11 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           }
 
           if (localStatus == 'delivered' || isDeliveredLocal || status == 'delivered') {
+            continue;
+          }
+
+          // Strictly hide new pending orders when partner already has 2 orders / queued / late-stage
+          if (!canAcceptNewOrder && status.toString().toLowerCase() == 'pending') {
             continue;
           }
 
@@ -483,40 +560,32 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           });
         }
 
-        // Ring alarm continuously only for unhandled pending orders (stop immediately for accepted, declined, cancelled, silenced)
-        final myPId = pId.trim().toLowerCase();
-        final myDigits = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-        final hasPending = _orders.any((o) {
-          final assignedPartner = (o.currentAssignedPartnerId ?? '').trim().toLowerCase();
-          final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-          final bool isAssignedToMe = assignedPartner.isNotEmpty && (
-              assignedPartner == myPId ||
-              (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits)
-          );
+        // Ring alarm continuously only for unhandled pending orders when partner can still accept
+        final hasPending = canAcceptNewOrder && _orders.any((o) {
+          final assignedPartner = (o.currentAssignedPartnerId ?? '').trim();
+          final bool isAssignedToMe = isPartnerMatch(assignedPartner, pId);
 
           return isAssignedToMe &&
               !_declinedOrderIds.contains(o.orderId) &&
               !_acceptedOrderIds.contains(o.orderId) &&
               !AlarmService.isOrderSilenced(o.orderId) &&
               o.status != "Accepted" &&
+              o.status != "Queued" &&
               o.status != "declined" &&
               o.status != "rejected" &&
               o.status != "cancelled";
         });
         if (hasPending && isOnline) {
           final pendingOrder = _orders.firstWhere((o) {
-            final assignedPartner = (o.currentAssignedPartnerId ?? '').trim().toLowerCase();
-            final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-            final bool isAssignedToMe = assignedPartner.isNotEmpty && (
-                assignedPartner == myPId ||
-                (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits)
-            );
+            final assignedPartner = (o.currentAssignedPartnerId ?? '').trim();
+            final bool isAssignedToMe = isPartnerMatch(assignedPartner, pId);
 
             return isAssignedToMe &&
                 !_declinedOrderIds.contains(o.orderId) &&
                 !_acceptedOrderIds.contains(o.orderId) &&
                 !AlarmService.isOrderSilenced(o.orderId) &&
                 o.status != "Accepted" &&
+                o.status != "Queued" &&
                 o.status != "declined" &&
                 o.status != "rejected" &&
                 o.status != "cancelled";
@@ -1288,25 +1357,43 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
 
                                           if (isQueuedBatchOrder) {
                                             await prefs.setString('order_${order.orderId}_status', 'queued_accepted');
+                                            final qIds = List<String>.from(prefs.getStringList('partner_queued_order_ids') ?? const []);
+                                            if (!qIds.contains(order.orderId)) {
+                                              qIds.add(order.orderId);
+                                            }
+                                            final hasPrimary = (prefs.getString('partner_active_order_id') ?? '').trim().isNotEmpty;
+                                            final totalActiveNow = (hasPrimary ? 1 : 0) + qIds.length;
+                                            await prefs.setStringList('partner_queued_order_ids', qIds);
+                                            await prefs.setString('partner_queued_order_id', qIds.first);
+                                            await prefs.setInt('partner_active_order_count', totalActiveNow);
                                             await prefs.setBool('order_${order.orderId}_is_welcome_offer', isOfferOrder);
                                             await prefs.setString(
                                               'order_${order.orderId}_type',
                                               isOfferOrder ? 'welcome_offer' : 'regular',
                                             );
+                                            _acceptedOrderIds.add(order.orderId);
+                                            AlarmService.stopAlarm();
+                                            AppNotificationService.cancelNotification(999);
                                             if (mounted) {
                                               setState(() {
                                                 order.status = "Queued";
+                                                if (totalActiveNow >= 3) {
+                                                  _orders.removeWhere((item) =>
+                                                      item.orderId != order.orderId &&
+                                                      item.status == "New Customer Order");
+                                                }
                                               });
                                             }
                                             if (context.mounted) {
                                               ScaffoldMessenger.of(context).showSnackBar(
                                                 SnackBar(
-                                                  content: Text("Order #${order.orderId} queued behind your active delivery!"),
+                                                  content: Text("Order #${order.orderId} queued ($totalActiveNow/3) behind your active delivery!"),
                                                   backgroundColor: const Color(0xFF4F46E5),
                                                   behavior: SnackBarBehavior.floating,
                                                 ),
                                               );
                                             }
+                                            _fetchPendingOrders();
                                             return;
                                           }
 
@@ -3659,8 +3746,8 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
   double _liveTotalAmount = 0.0;
   bool _hasPlayedOnlineSound = false;
 
-  // 15-minute customer wait timer before cancellation is permitted
-  int _cancelTimerSeconds = 15 * 60; // 900 seconds (15 minutes)
+  // 5-minute customer wait timer before cancellation is permitted
+  int _cancelTimerSeconds = 5 * 60; // 300 seconds (5 minutes)
   Timer? _fifteenMinuteTimer;
   bool _canCancel = false;
   bool _isCancelling = false;
@@ -3815,6 +3902,7 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
   }
 
   Future<void> _verifyOtp() async {
+    if (_isVerifying) return;
     final enteredOtp = _otpController.text.trim();
     if (enteredOtp.length != 4) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3846,74 +3934,70 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
 
     if (isValid) {
       _refreshTimer?.cancel();
-      // Update Total Earnings, Today Earnings, Deliveries counts & Wallet Balance per partner
+      // Update delivery counts & milestone once per order (no hardcoded ₹75 payout)
       final prefs = await SharedPreferences.getInstance();
       final pId = prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '';
-      final balanceKey = pId.isNotEmpty ? '${pId}_wallet_balance' : 'wallet_balance';
-      final totalEarnKey = pId.isNotEmpty ? '${pId}_total_earnings' : 'total_earnings';
-      final todayEarnKey = pId.isNotEmpty ? '${pId}_today_earnings' : 'today_earnings';
       final totalDelivKey = pId.isNotEmpty ? '${pId}_total_deliveries' : 'total_deliveries';
       final todayDelivKey = pId.isNotEmpty ? '${pId}_today_deliveries' : 'today_deliveries';
       final completedKey = pId.isNotEmpty ? '${pId}_today_completed_deliveries' : 'today_completed_deliveries';
       final milestoneKey = pId.isNotEmpty ? '${pId}_partner_milestone_touchpoints' : 'partner_milestone_touchpoints';
       final lastResetKey = pId.isNotEmpty ? '${pId}_partner_milestone_last_reset_time' : 'partner_milestone_last_reset_time';
 
-      double currentBalance = prefs.getDouble(balanceKey) ?? 0.0;
-      double totalEarnings = prefs.getDouble(totalEarnKey) ?? 0.0;
-      double todayEarnings = prefs.getDouble(todayEarnKey) ?? 0.0;
-      int totalDeliveries = prefs.getInt(totalDelivKey) ?? 0;
-      int todayDeliveries = prefs.getInt(todayDelivKey) ?? 0;
+      final String completedFlagKey = 'order_${widget.order.orderId}_completed';
+      final bool alreadyCompleted = prefs.getBool(completedFlagKey) ?? false;
+      if (!alreadyCompleted) {
+        await prefs.setBool(completedFlagKey, true);
+        await prefs.setString('order_${widget.order.orderId}_status', 'delivered');
 
-      const double partnerEarnings = 75.0; // Payout for this completed delivery
-      await prefs.setDouble(balanceKey, currentBalance + partnerEarnings);
-      await prefs.setDouble(totalEarnKey, totalEarnings + partnerEarnings);
-      await prefs.setDouble(todayEarnKey, todayEarnings + partnerEarnings);
-      await prefs.setInt(totalDelivKey, totalDeliveries + 1);
-      await prefs.setInt(todayDelivKey, todayDeliveries + 1);
-      await prefs.setBool('active_order_bill_sent', false);
-      await prefs.setString('active_order_status', 'Delivered & Paid');
+        int totalDeliveries = prefs.getInt(totalDelivKey) ?? 0;
+        int todayDeliveries = prefs.getInt(todayDelivKey) ?? 0;
 
-      // Milestone increment upon order completion with 24-hour cycle check
-      final lastResetStr = prefs.getString(lastResetKey);
-      int touchpoints = prefs.getInt(milestoneKey) ?? 0;
-      final nowTime = DateTime.now();
-      if (lastResetStr != null && lastResetStr.isNotEmpty) {
-        final lastReset = DateTime.tryParse(lastResetStr) ?? nowTime;
-        if (nowTime.difference(lastReset).inHours >= 24) {
-          touchpoints = 0;
+        await prefs.setInt(totalDelivKey, totalDeliveries + 1);
+        await prefs.setInt(todayDelivKey, todayDeliveries + 1);
+
+        // Milestone increment upon order completion with 24-hour cycle check
+        final lastResetStr = prefs.getString(lastResetKey);
+        int touchpoints = prefs.getInt(milestoneKey) ?? 0;
+        final nowTime = DateTime.now();
+        if (lastResetStr != null && lastResetStr.isNotEmpty) {
+          final lastReset = DateTime.tryParse(lastResetStr) ?? nowTime;
+          if (nowTime.difference(lastReset).inHours >= 24) {
+            touchpoints = 0;
+            await prefs.setString(lastResetKey, nowTime.toIso8601String());
+          }
+        } else {
           await prefs.setString(lastResetKey, nowTime.toIso8601String());
         }
-      } else {
-        await prefs.setString(lastResetKey, nowTime.toIso8601String());
-      }
-      await prefs.setInt(milestoneKey, (touchpoints + 4).clamp(0, 40));
+        await prefs.setInt(milestoneKey, (touchpoints + 4).clamp(0, 40));
 
-      // Save to today_completed_deliveries for Today Deliveries / Delivery History
-      final localJson = prefs.getString(completedKey);
-      List<dynamic> localList = [];
-      if (localJson != null && localJson.isNotEmpty) {
-        try {
-          localList = jsonDecode(localJson);
-        } catch (_) {}
+        // Save to today_completed_deliveries for Today Deliveries / Delivery History
+        final localJson = prefs.getString(completedKey);
+        List<dynamic> localList = [];
+        if (localJson != null && localJson.isNotEmpty) {
+          try {
+            localList = jsonDecode(localJson);
+          } catch (_) {}
+        }
+        if (!localList.any((e) => e is Map && e['order_id']?.toString() == widget.order.orderId)) {
+          final now = DateTime.now();
+          localList.insert(0, {
+            'order_id': widget.order.orderId,
+            'customer_name': widget.order.customerName,
+            'customer_phone': widget.order.customerPhone,
+            'delivery_address': widget.order.deliveryAddress,
+            'restaurant_name': widget.order.restaurantName,
+            'item_name': widget.order.items.isNotEmpty ? widget.order.items.first.name : 'Food Package',
+            'budget': widget.totalAmount,
+            'total_amount': widget.totalAmount,
+            'payment_method': widget.paymentMethod,
+            'status': 'delivered',
+            'delivered_at': now.toIso8601String(),
+          });
+          await prefs.setString(completedKey, jsonEncode(localList));
+        }
       }
-      final now = DateTime.now();
-      localList.insert(0, {
-        'order_id': widget.order.orderId,
-        'customer_name': widget.order.customerName,
-        'customer_phone': widget.order.customerPhone,
-        'delivery_address': widget.order.deliveryAddress,
-        'restaurant_name': widget.order.restaurantName,
-        'item_name': widget.order.items.isNotEmpty ? widget.order.items.first.name : 'Food Package',
-        'budget': widget.totalAmount,
-        'total_amount': widget.totalAmount,
-        'partner_earnings': partnerEarnings,
-        'payment_method': widget.paymentMethod,
-        'status': 'delivered',
-        'delivered_at': now.toIso8601String(),
-      });
-      await prefs.setString(completedKey, jsonEncode(localList));
-      await prefs.setString('order_${widget.order.orderId}_status', 'delivered');
-      await prefs.setBool('order_${widget.order.orderId}_completed', true);
+      await prefs.setBool('active_order_bill_sent', false);
+      await prefs.setString('active_order_status', 'Delivered & Paid');
 
       // Update backend status to delivered in MongoDB
       try {
@@ -3955,7 +4039,6 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
             tipAmount: _liveTipAmount,
             paymentMethod: widget.paymentMethod,
             isDeliveryPartner: true,
-            earnedAmount: partnerEarnings,
           ),
         ),
         (route) => false,
@@ -3990,7 +4073,7 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
 
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
-          final remaining = (data['seconds_remaining'] as num?)?.toInt() ?? (15 * 60);
+          final remaining = (data['seconds_remaining'] as num?)?.toInt() ?? (5 * 60);
           final canCancel = data['can_cancel'] as bool? ?? (remaining <= 0);
           if (mounted) {
             setState(() {
@@ -4382,7 +4465,7 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              "Customer unavailable? Cancellation unlocks in ${_formatWaitTimer(_cancelTimerSeconds)} (15-min wait rule)",
+                              "Customer unavailable? Cancellation unlocks in ${_formatWaitTimer(_cancelTimerSeconds)} (5-min wait rule)",
                               style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w600),
                             ),
                           ),

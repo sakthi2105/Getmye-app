@@ -219,6 +219,10 @@ router.get('/pending', async (req, res) => {
 
     let query;
     let isTesterDp = false;
+    let activeOrderCount = 0;
+    let hasQueuedOrder = false;
+    let canAcceptNewOrder = false;
+    const MAX_ACTIVE_ORDERS = 3;
     if (partnerId) {
       const partnerIdVariants = buildPartnerIdVariants(partnerId);
       const partnerPhoneVariants = buildPhoneVariants(partnerId);
@@ -255,21 +259,37 @@ router.get('/pending', async (req, res) => {
           partnerMatchSet.add(v);
         }
       }
+      if (partnerDoc && partnerDoc.mobile_number) {
+        for (const v of buildPhoneVariants(partnerDoc.mobile_number)) {
+          partnerMatchSet.add(v);
+        }
+      }
       const partnerMatchList = Array.from(partnerMatchSet);
 
-      // Check if this delivery partner currently has active deliveries
-      const recentActiveThreshold = new Date(Date.now() - 12 * 60 * 60 * 1000);
+      // Check ALL active deliveries for this partner (no time cutoff so count matches ongoing orders exactly)
       const activePartnerOrders = await Order.find({
         partner_id: { $in: partnerMatchList },
-        status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] },
-        created_at: { $gte: recentActiveThreshold }
+        status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
       }).select('order_id status bill_confirmed').lean();
 
-      const hasLateStage = activePartnerOrders.some(o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed);
-      const hasQueued = activePartnerOrders.some(o => o.status === 'queued_accepted');
-      // Partner is eligible for 2nd (batch/stacked) order if they have exactly 1 order in pre-bill stage
-      const isBatchEligible = !hasLateStage && !hasQueued && activePartnerOrders.length === 1 && ['accepted', 'purchasing_food'].includes(activePartnerOrders[0].status);
+      activeOrderCount = activePartnerOrders.length;
+      const hasLateStage = activePartnerOrders.some(
+        o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed === true
+      );
+      hasQueuedOrder = activePartnerOrders.some(o => o.status === 'queued_accepted');
+      const primaryActiveOrders = activePartnerOrders.filter(o => o.status !== 'queued_accepted');
+      const isPrimaryPreBill =
+        primaryActiveOrders.length === 1 &&
+        ['accepted', 'purchasing_food'].includes(primaryActiveOrders[0].status) &&
+        primaryActiveOrders[0].bill_confirmed !== true;
+      // Partner is eligible for stacked 2nd or 3rd order ONLY while total active < 3 and primary order is pre-bill
+      const isBatchEligible =
+        !hasLateStage &&
+        activePartnerOrders.length >= 1 &&
+        activePartnerOrders.length < MAX_ACTIVE_ORDERS &&
+        isPrimaryPreBill;
       const isCompletelyFree = activePartnerOrders.length === 0;
+      canAcceptNewOrder = (isCompletelyFree || isBatchEligible) && isPartnerOnline && isLocationEligible;
 
       // Refresh live heartbeat when an online partner (foreground OR background service) polls /pending
       if (isPartnerOnline && partnerDoc && partnerDoc.DP_id) {
@@ -304,8 +324,8 @@ router.get('/pending', async (req, res) => {
       ];
 
       // 🛑 STRICT PROXIMITY SEQUENTIAL DISPATCH:
-      // Offer pending order to partner if they are completely free OR eligible for a pre-bill stacked order!
-      if ((isCompletelyFree || isBatchEligible) && isPartnerOnline && isLocationEligible) {
+      // Offer pending order to partner ONLY if they are completely free OR eligible for a 2nd pre-bill stacked order!
+      if (canAcceptNewOrder) {
         const pendingOrConditions = [
           { current_assigned_partner_id: { $in: partnerMatchList } }
         ];
@@ -349,7 +369,16 @@ router.get('/pending', async (req, res) => {
       .limit(30)
       .lean();
 
-    res.json({ success: true, count: orders.length, orders, cancelled_orders: cancelledOrders });
+    res.json({
+      success: true,
+      count: orders.length,
+      active_order_count: activeOrderCount,
+      max_active_orders: MAX_ACTIVE_ORDERS,
+      has_queued_order: hasQueuedOrder,
+      can_accept_new_order: canAcceptNewOrder,
+      orders,
+      cancelled_orders: cancelledOrders
+    });
   } catch (err) {
     console.error('Error fetching pending orders:', err);
     res.status(500).json({ error: 'Failed to fetch pending orders' });
@@ -571,16 +600,67 @@ router.post('/accept', async (req, res) => {
       }
     }
 
-    // Check if this partner already has an active ongoing delivery (order other than this one)
-    const existingActive = await Order.findOne({
-      partner_id: { $in: buildPartnerIdVariants(resolvedPartnerId) },
-      order_id: { $ne: order_id },
-      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
-    }).sort({ created_at: -1 });
+    // Collect all partner ID/phone variants so active order checks never miss any format
+    const partnerVariantSet = new Set(buildPartnerIdVariants(resolvedPartnerId));
+    if (partner_id) {
+      for (const v of buildPartnerIdVariants(partner_id)) partnerVariantSet.add(v);
+    }
+    if (actualPartnerPhone) {
+      for (const v of buildPhoneVariants(actualPartnerPhone)) partnerVariantSet.add(v);
+    }
+    const partnerVariantList = Array.from(partnerVariantSet);
 
-    const isBatchQueued = Boolean(existingActive);
+    // Check if this partner already has active ongoing deliveries (orders other than this one)
+    const isReacceptingSameOrder = Boolean(
+      existing &&
+      existing.partner_id &&
+      partnerIdsMatch(existing.partner_id, resolvedPartnerId) &&
+      ['accepted', 'purchasing_food', 'queued_accepted'].includes(existing.status)
+    );
+
+    const existingActiveOrders = await Order.find({
+      partner_id: { $in: partnerVariantList },
+      order_id: { $ne: order_id },
+      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
+    }).sort({ created_at: -1 }).select('order_id status bill_confirmed').lean();
+
+    const MAX_ACTIVE_ORDERS = 3;
+    let isNowAtMaxCapacity = false;
+    if (!isReacceptingSameOrder) {
+      const hasLateStageAlready = existingActiveOrders.some(
+        o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed === true
+      );
+
+      if (existingActiveOrders.length >= MAX_ACTIVE_ORDERS) {
+        console.warn(`⚠️ Order ${order_id} accept blocked: Partner ${resolvedPartnerId} already has ${existingActiveOrders.length} active/queued orders.`);
+        return res.status(400).json({
+          success: false,
+          error: 'MAX_ACTIVE_ORDERS_REACHED',
+          message: 'You have already accepted 3 active orders. Please complete them before accepting a new order.'
+        });
+      }
+
+      if (hasLateStageAlready) {
+        console.warn(`⚠️ Order ${order_id} accept blocked: Partner ${resolvedPartnerId} already has a late-stage order in progress.`);
+        return res.status(400).json({
+          success: false,
+          error: 'PARTNER_BUSY_LATE_STAGE',
+          message: 'Please complete your current active delivery before accepting another order.'
+        });
+      }
+
+      isNowAtMaxCapacity = existingActiveOrders.length + 1 >= MAX_ACTIVE_ORDERS;
+    }
+
+    const primaryActive = existingActiveOrders.find(o => o.status !== 'queued_accepted') || null;
+    const existingActive = primaryActive || (existingActiveOrders.length > 0 ? existingActiveOrders[0] : null);
+    const isBatchQueued = isReacceptingSameOrder
+      ? existing.status === 'queued_accepted'
+      : Boolean(existingActive);
     const targetStatus = isBatchQueued ? 'queued_accepted' : 'accepted';
-    const queuedBehindId = isBatchQueued ? existingActive.order_id : null;
+    const queuedBehindId = isBatchQueued
+      ? (isReacceptingSameOrder ? existing.queued_behind_order_id : existingActive.order_id)
+      : null;
 
     if (isBatchQueued) {
       console.log(`📦 [Batch Accept] Partner ${resolvedPartnerId} accepted Order #${order_id} in QUEUED status behind active Order #${queuedBehindId}`);
@@ -601,6 +681,7 @@ router.post('/accept', async (req, res) => {
         bill_image_url: null,
         bill_images: [],
         accepted_at: new Date(),
+        current_assigned_partner_id: null,
         assignment_expires_at: null
       },
       { returnDocument: 'after' }
@@ -656,7 +737,7 @@ router.post('/accept', async (req, res) => {
         order_id: order.order_id,
         title: isBatchQueued ? '🛵 Delivery Partner Assigned (Queued)!' : '🎉 Delivery Partner Assigned!',
         message: isBatchQueued
-          ? `${actualPartnerName} has been assigned to your order #${order.order_id}. Please wait until their first order is completed.`
+          ? `${actualPartnerName} has been assigned to your order #${order.order_id}. Please wait until their previous order is completed.`
           : `${actualPartnerName} has accepted your order #${order.order_id} and is heading to the store.`
       });
     } catch (notifErr) {
@@ -665,6 +746,41 @@ router.post('/accept', async (req, res) => {
 
     const orderObj = await enrichOrderWithPartner(order.toObject(), req);
     emitOrderStatusUpdated(orderObj, { event: 'accepted' });
+
+    // If partner just reached 3 active orders (full capacity), release any other pending orders still assigned to them
+    if (isNowAtMaxCapacity) {
+      try {
+        const leftoverPending = await Order.find({
+          status: 'pending',
+          order_id: { $ne: order.order_id },
+          current_assigned_partner_id: { $in: partnerVariantList }
+        });
+        for (const pendingOrd of leftoverPending) {
+          emitPartnerOrderUnassigned(resolvedPartnerId, {
+            order_id: pendingOrd.order_id,
+            reason: 'partner_full'
+          });
+          let nextP = null;
+          try {
+            const isOffer = pendingOrd.is_welcome_offer === true || pendingOrd.order_type === 'welcome_offer';
+            const rLat = isOffer ? MAHAMAHAM_KULAM_CENTER.latitude : pendingOrd.customer_latitude;
+            const rLng = isOffer ? MAHAMAHAM_KULAM_CENTER.longitude : pendingOrd.customer_longitude;
+            nextP = await assignNextClosestPartner(pendingOrd, rLat, rLng);
+            await pendingOrd.save();
+          } finally {
+            if (nextP && nextP.partner_id) {
+              releasePartnerReservation(nextP.partner_id, pendingOrd.order_id);
+            }
+          }
+          if (nextP && nextP.partner_id) {
+            emitPartnerNewOrder(nextP.partner_id, pendingOrd);
+          }
+        }
+      } catch (leftoverErr) {
+        console.warn('Error reassigning leftover pending orders after batch accept:', leftoverErr.message);
+      }
+    }
+
     res.json({ success: true, message: 'Order accepted successfully', order: orderObj });
   } catch (err) {
     console.error('Error accepting order:', err);
@@ -1006,6 +1122,34 @@ router.post('/decline', async (req, res) => {
         order.cancelled_at = new Date();
         order.cancelled_by = 'system_no_partner';
 
+        // Save DB notification for customer when all partners declined / none available
+        if (order.user_id) {
+          try {
+            const Notification = require('../models/Notification');
+            const notifIdNoPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
+            const notifTitle = cancelReasonCode === 'all_busy'
+              ? 'All Delivery Partners Busy'
+              : 'No Delivery Partners Available Now';
+            const notifMsg = cancelReasonCode === 'zero_online'
+              ? 'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.'
+              : (cancelReasonCode === 'all_busy'
+                ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.'
+                : 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.');
+            await Notification.create({
+              notification_id: notifIdNoPartner,
+              recipient_id: order.user_id,
+              recipient_type: 'customer',
+              order_id: order.order_id,
+              type: 'no_partner_available',
+              title: notifTitle,
+              message: notifMsg,
+              is_read: false
+            });
+          } catch (nErr) {
+            console.warn(`Error saving no-partner notification on decline for ${order_id}:`, nErr.message);
+          }
+        }
+
         // Auto-register waiting customer only for real (non-test) orders
         if (!order.is_test_order) {
           try {
@@ -1301,7 +1445,7 @@ router.get('/daily-offer-status/:user_id', async (req, res) => {
   }
 });
 
-// POST /api/order/arrived-at-location - Delivery partner arrives at customer location (starts 15-minute wait timer)
+// POST /api/order/arrived-at-location - Delivery partner arrives at customer location (starts 5-minute wait timer)
 router.post('/arrived-at-location', async (req, res) => {
   try {
     const { order_id, partner_id } = req.body;
@@ -1325,8 +1469,8 @@ router.post('/arrived-at-location', async (req, res) => {
     }
 
     const elapsedMs = Date.now() - new Date(order.arrived_at_customer_at).getTime();
-    const CUSTOMER_WAIT_MINUTES = parseInt(process.env.CUSTOMER_WAIT_MINUTES || '15', 10);
-    const requiredMs = CUSTOMER_WAIT_MINUTES * 60 * 1000; // wait duration (15 minutes)
+    const CUSTOMER_WAIT_MINUTES = parseInt(process.env.CUSTOMER_WAIT_MINUTES || '5', 10);
+    const requiredMs = CUSTOMER_WAIT_MINUTES * 60 * 1000; // wait duration (5 minutes)
     const remainingSec = Math.max(0, Math.ceil((requiredMs - elapsedMs) / 1000));
     const canCancel = remainingSec === 0;
 
@@ -1370,9 +1514,20 @@ router.post('/cancel', async (req, res) => {
       return res.json({ success: true, message: 'Order is already cancelled', order: existing });
     }
 
-    // Backend validation: Delivery partner can ONLY cancel after waiting required minutes at customer location
-    if (cancelled_by === 'partner') {
-      const CUSTOMER_WAIT_MINUTES = parseInt(process.env.CUSTOMER_WAIT_MINUTES || '15', 10);
+    // Backend validation: Delivery partner can cancel immediately during normal-order price acknowledgement (pre-bill),
+    // OR after waiting required minutes at customer location (default 5 minutes).
+    const CUSTOMER_WAIT_MINUTES = parseInt(process.env.CUSTOMER_WAIT_MINUTES || '5', 10);
+    const isWelcomeOfferOrder =
+      existing.is_welcome_offer === true ||
+      (existing.order_type || '').toString().toLowerCase().trim() === 'welcome_offer';
+    const isAckStagePartnerCancel =
+      cancelled_by === 'partner' &&
+      !isWelcomeOfferOrder &&
+      ['accepted', 'purchasing_food'].includes(existing.status) &&
+      existing.bill_confirmed !== true &&
+      !existing.arrived_at_customer_at;
+
+    if (cancelled_by === 'partner' && !isAckStagePartnerCancel) {
       const requiredMs = CUSTOMER_WAIT_MINUTES * 60 * 1000;
 
       if (!existing.arrived_at_customer_at) {
@@ -1421,13 +1576,20 @@ router.post('/cancel', async (req, res) => {
         if (activatedNext) {
           emitOrderStatusUpdated(activatedNext, { event: 'queued_activated' });
         } else {
-          const LiveLocation = require('../models/LiveLocation');
-          await LiveLocation.updateMany(
-            { partner_id: partnerIdToFree, is_online: true },
-            { status: 'idle', order_id: null, last_updated: new Date() }
-          );
-          if (cancelled_by !== 'system_no_partner') {
-            notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: partnerIdToFree }).catch(e => console.warn('Cancel notify trigger warn:', e.message));
+          const stillHasPrimary = await Order.exists({
+            partner_id: { $in: buildPartnerIdVariants(partnerIdToFree) },
+            order_id: { $ne: existing.order_id },
+            status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
+          });
+          if (!stillHasPrimary) {
+            const LiveLocation = require('../models/LiveLocation');
+            await LiveLocation.updateMany(
+              { partner_id: partnerIdToFree, is_online: true },
+              { status: 'idle', order_id: null, last_updated: new Date() }
+            );
+            if (cancelled_by !== 'system_no_partner') {
+              notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: partnerIdToFree }).catch(e => console.warn('Cancel notify trigger warn:', e.message));
+            }
           }
         }
       }
@@ -1445,10 +1607,31 @@ router.post('/cancel', async (req, res) => {
           recipient_id: existing.user_id,
           recipient_type: 'customer',
           order_id: existing.order_id,
-          title: '🚨 Order Cancelled: Customer Unavailable',
-          message: `Delivery partner waited 15 minutes at delivery location. Order #${existing.order_id} was cancelled because customer was unavailable.`
+          title: isAckStagePartnerCancel
+            ? '🚨 Order Cancelled by Delivery Partner'
+            : '🚨 Order Cancelled: Customer Unavailable',
+          message: isAckStagePartnerCancel
+            ? `Order #${existing.order_id} was cancelled by the delivery partner. Reason: ${existing.cancel_reason}`
+            : `Delivery partner waited ${CUSTOMER_WAIT_MINUTES} minutes at delivery location. Order #${existing.order_id} was cancelled because customer was unavailable.`
         });
-      } else {
+      } else if (cancelled_by === 'system_no_partner' && existing.user_id) {
+        const reasonLower = (existing.cancel_reason || '').toString().toLowerCase();
+        const isAllBusy = reasonLower.includes('busy');
+        const notifId = await getNextSequence('notification_id', 'NOTIF-', 4);
+        await Notification.create({
+          notification_id: notifId,
+          recipient_id: existing.user_id,
+          recipient_type: 'customer',
+          order_id: existing.order_id,
+          type: 'no_partner_available',
+          title: isAllBusy ? 'All Delivery Partners Busy' : 'No Delivery Partners Available Now',
+          message: reasonLower.includes('zero_online')
+            ? 'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.'
+            : (isAllBusy
+              ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.'
+              : 'None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available.')
+        });
+      } else if (cancelled_by !== 'system_no_partner') {
         const targetPartner = existing.partner_id || assignedPartnerBeforeClear;
         if (targetPartner) {
           const notifId = await getNextSequence('notification_id', 'NOTIF-', 4);
@@ -1542,7 +1725,15 @@ const handleGetOrder = async (req, res) => {
       .lean();
     if (!order) return res.status(404).json({ error: 'Order not found' });
     const enrichedOrder = await enrichOrderWithPartner(order, req);
-    res.json({ success: true, order: enrichedOrder, partner_stats: null });
+    let partnerStats = null;
+    if (order.status === 'pending' && !order.current_assigned_partner_id) {
+      try {
+        partnerStats = await getPartnerAvailabilityStats({
+          onlyTesterPartners: order.is_test_order === true
+        });
+      } catch (_) {}
+    }
+    res.json({ success: true, order: enrichedOrder, partner_stats: partnerStats });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch order' });
   }
@@ -1999,11 +2190,18 @@ router.delete('/admin/:order_id', async (req, res) => {
         if (activatedNext) {
           emitOrderStatusUpdated(activatedNext, { event: 'queued_activated' });
         } else {
-          await LiveLocation.updateMany(
-            { partner_id: { $in: buildPartnerIdVariants(primaryPartner) }, is_online: true },
-            { $set: { status: 'idle', order_id: null, last_updated: new Date() } }
-          );
-          notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: primaryPartner }).catch(() => {});
+          const stillHasPrimary = await Order.exists({
+            partner_id: { $in: buildPartnerIdVariants(primaryPartner) },
+            order_id: { $ne: existing.order_id },
+            status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
+          });
+          if (!stillHasPrimary) {
+            await LiveLocation.updateMany(
+              { partner_id: { $in: buildPartnerIdVariants(primaryPartner) }, is_online: true },
+              { $set: { status: 'idle', order_id: null, last_updated: new Date() } }
+            );
+            notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: primaryPartner }).catch(() => {});
+          }
         }
       } catch (partnerErr) {
         console.warn('Warning freeing partner on admin order cancel:', partnerErr.message);

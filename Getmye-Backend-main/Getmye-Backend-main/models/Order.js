@@ -180,6 +180,14 @@ const OrderSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  cancelled_by: {
+    type: String,
+    default: null
+  },
+  cancelled_at: {
+    type: Date,
+    default: null
+  },
   accepted_at: {
     type: Date,
     default: null

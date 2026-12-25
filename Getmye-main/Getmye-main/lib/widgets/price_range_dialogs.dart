@@ -42,6 +42,7 @@ class _DeliveryPartnerPriceRangeDialogState
     extends State<DeliveryPartnerPriceRangeDialog> {
   late TextEditingController _priceRangeController;
   bool _isSending = false;
+  bool _isCancelling = false;
   bool _isSent = false;
   bool _isCustomerAccepted = false;
   Timer? _statusCheckTimer;
@@ -243,6 +244,137 @@ class _DeliveryPartnerPriceRangeDialogState
       widget.customerPhone,
       emptyMessage: 'Customer phone number is not available',
     );
+  }
+
+  Future<void> _confirmAndCancelOrder() async {
+    if (_isCancelling || _isCustomerAccepted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 24),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                "Cancel Order?",
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: Color(0xFF111827)),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          "Are you sure you want to cancel Order #${widget.orderId}? The order will be cancelled for the customer as well.",
+          style: const TextStyle(fontSize: 14, color: Color(0xFF374151), height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text(
+              "Go Back",
+              style: TextStyle(color: Color(0xFF6B7280), fontWeight: FontWeight.w700),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              "Cancel Order",
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isCancelling = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final pId = prefs.getString('d_id') ?? prefs.getString('partner_id') ?? '';
+      final res = await http
+          .post(
+            ApiConfig.orderCancel,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'order_id': widget.orderId,
+              'cancelled_by': 'partner',
+              'cancel_reason': 'Cancelled by delivery partner during acknowledgement',
+              'partner_id': pId,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data['success'] == true) {
+        _statusCheckTimer?.cancel();
+        await prefs.remove('partner_active_order_id');
+        await prefs.remove('active_order_id');
+        await prefs.remove('active_order_status');
+        await prefs.remove('active_order_customer_name');
+        await prefs.remove('active_order_customer_phone');
+        await prefs.remove('active_order_customer_address');
+        await prefs.remove('active_order_item');
+        await prefs.remove('active_order_budget');
+        await prefs.remove('active_order_bill_sent');
+        await prefs.remove('active_order_food_purchased');
+        await prefs.remove('active_order_partner_accepted');
+        await prefs.remove('active_order_restaurant');
+        await prefs.remove('active_order_grand_total');
+        await prefs.setString('order_${widget.orderId}_status', 'cancelled');
+
+        final curDeclined = prefs.getStringList('partner_declined_order_ids') ?? [];
+        if (!curDeclined.contains(widget.orderId)) {
+          curDeclined.add(widget.orderId);
+          await prefs.setStringList('partner_declined_order_ids', curDeclined);
+        }
+
+        AlarmService.silenceOrder(widget.orderId);
+        AlarmService.stopAlarm();
+        AppNotificationService.cancelNotification(999);
+
+        if (mounted) {
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
+            (route) => false,
+          );
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                "Order #${widget.orderId} cancelled successfully.",
+                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+              ),
+              backgroundColor: const Color(0xFFDC2626),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      } else {
+        if (mounted) {
+          setState(() {
+            _isCancelling = false;
+            _errorMessage = data['error']?.toString() ?? 'Could not cancel order. Please try again.';
+          });
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isCancelling = false;
+          _errorMessage = 'Network error while cancelling order: $e';
+        });
+      }
+    }
   }
 
   Future<void> _sendPriceRange() async {
@@ -699,7 +831,7 @@ class _DeliveryPartnerPriceRangeDialogState
 
         // Send to Customer Button
         ElevatedButton(
-          onPressed: _isSending ? null : _sendPriceRange,
+          onPressed: (_isSending || _isCancelling) ? null : _sendPriceRange,
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF2563EB),
             foregroundColor: Colors.white,
@@ -736,6 +868,38 @@ class _DeliveryPartnerPriceRangeDialogState
                     ),
                   ],
                 ),
+        ),
+        const SizedBox(height: 10),
+
+        // Cancel Order Button (for normal deliveries during acknowledgement)
+        OutlinedButton.icon(
+          onPressed: (_isSending || _isCancelling) ? null : _confirmAndCancelOrder,
+          icon: _isCancelling
+              ? const SizedBox(
+                  height: 18,
+                  width: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFDC2626)),
+                  ),
+                )
+              : const Icon(Icons.cancel_outlined, size: 19, color: Color(0xFFDC2626)),
+          label: Text(
+            _isCancelling ? "Cancelling..." : "Cancel Order",
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFFDC2626),
+            ),
+          ),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFFDC2626),
+            side: const BorderSide(color: Color(0xFFDC2626), width: 1.4),
+            padding: const EdgeInsets.symmetric(vertical: 13),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
         ),
       ],
     );
@@ -864,7 +1028,7 @@ class _DeliveryPartnerPriceRangeDialogState
 
         // Option to call customer again
         OutlinedButton.icon(
-          onPressed: _makeCustomerCall,
+          onPressed: _isCancelling ? null : _makeCustomerCall,
           icon: const Icon(Icons.phone_rounded, size: 18, color: Color(0xFF16A34A)),
           label: const Text(
             "Call Customer Again",
@@ -880,6 +1044,48 @@ class _DeliveryPartnerPriceRangeDialogState
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
         ),
+        const SizedBox(height: 10),
+
+        // Cancel Order Button while waiting for customer acknowledgement
+        OutlinedButton.icon(
+          onPressed: _isCancelling ? null : _confirmAndCancelOrder,
+          icon: _isCancelling
+              ? const SizedBox(
+                  height: 18,
+                  width: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFDC2626)),
+                  ),
+                )
+              : const Icon(Icons.cancel_outlined, size: 18, color: Color(0xFFDC2626)),
+          label: Text(
+            _isCancelling ? "Cancelling..." : "Cancel Order",
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFFDC2626),
+            ),
+          ),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFFDC2626),
+            side: const BorderSide(color: Color(0xFFDC2626), width: 1.4),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        if (_errorMessage != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _errorMessage!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Color(0xFFDC2626),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
 
         // Locked notice: strictly locked until customer approves

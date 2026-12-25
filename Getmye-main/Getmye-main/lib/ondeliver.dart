@@ -42,8 +42,8 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
   List<TextEditingController> otpControllers =
       List.generate(4, (index) => TextEditingController());
 
-  // 15-Minute Wait Timer & Customer Unavailable Cancellation
-  int _cancelTimerSeconds = 15 * 60; // 900 seconds (15 minutes)
+  // 5-Minute Wait Timer & Customer Unavailable Cancellation
+  int _cancelTimerSeconds = 5 * 60; // 300 seconds (5 minutes)
   Timer? _fifteenMinuteTimer;
   bool _canCancel = false;
   bool _isCancelling = false;
@@ -166,7 +166,7 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
 
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
-          final remaining = (data['seconds_remaining'] as num?)?.toInt() ?? (15 * 60);
+          final remaining = (data['seconds_remaining'] as num?)?.toInt() ?? (5 * 60);
           final canCancel = data['can_cancel'] as bool? ?? (remaining <= 0);
           if (mounted) {
             setState(() {
@@ -496,7 +496,7 @@ class _OrderStatusPageState extends State<OrderStatusPage> {
                           const SizedBox(height: 10),
                         ],
 
-                        // Cancel Order Button (Dim & disabled for 15 minutes, active red afterwards)
+                        // Cancel Order Button (Dim & disabled for 5 minutes, active red afterwards)
                         SizedBox(
                           width: double.infinity,
                           child: OutlinedButton.icon(

@@ -8552,15 +8552,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               });
 
               if (isNoPartner) {
+                final String npTitle =
+                    reason.toLowerCase().contains('busy')
+                        ? 'All Delivery Partners Busy'
+                        : 'No Delivery Partners Available Now';
+                final String npMessage =
+                    reason.toLowerCase().contains('busy')
+                        ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available.'
+                        : 'No delivery partners are currently available in your area. We will notify you as soon as a delivery partner becomes available.';
+                final alreadyNotified =
+                    p.getBool('has_notified_no_partner_$orderId') ?? false;
+                if (!alreadyNotified) {
+                  p.setBool('has_notified_no_partner_$orderId', true);
+                  AppNotificationService.showNotification(
+                    id: 3008,
+                    title: npTitle,
+                    body: npMessage,
+                    payload: 'no_partner:$orderId',
+                  );
+                }
                 _showPartnerUnavailableDialog(
-                  title:
-                      reason.toLowerCase().contains('busy')
-                          ? 'All Delivery Partners Busy'
-                          : 'No Delivery Partners Available Now',
-                  message:
-                      reason.toLowerCase().contains('busy')
-                          ? 'All our delivery partners are currently busy with ongoing deliveries. We will notify you once a partner becomes available.'
-                          : 'No delivery partners are currently available in your area. We will notify you as soon as a delivery partner becomes available.',
+                  title: npTitle,
+                  message: npMessage,
                 );
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -9139,7 +9152,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     _checkFirstTimeOfferStatus(forceServerCheck: true);
 
-    // 3. Update UI & show dialog without waiting for offer-status network refresh
+    // 3. Always show local system notification (deduplicated) + in-app dialog if mounted
+    final alreadyNotifiedNoPartner =
+        prefs.getBool('has_notified_no_partner_$orderId') ?? false;
+    if (!alreadyNotifiedNoPartner) {
+      await prefs.setBool('has_notified_no_partner_$orderId', true);
+      await AppNotificationService.showNotification(
+        id: 3008,
+        title: title,
+        body: message,
+        payload: 'no_partner:$orderId',
+      );
+    }
+
     if (mounted) {
       setState(() {
         isSearchingRider = false;
@@ -10078,7 +10103,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Delivery Partner Assigned • Completing First Order',
+                          'Delivery Partner Assigned • Completing Previous Order',
                           style: TextStyle(
                             color: Color(0xFF312E81),
                             fontWeight: FontWeight.w800,
@@ -10087,7 +10112,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '${(assignedPartnerName.isNotEmpty && assignedPartnerName != 'Delivery Partner') ? assignedPartnerName : 'Your respected delivery partner'} has been assigned to your order. Please wait until their first order is completed.',
+                          '${(assignedPartnerName.isNotEmpty && assignedPartnerName != 'Delivery Partner') ? assignedPartnerName : 'Your respected delivery partner'} has been assigned to your order. Please wait until their previous order is completed.',
                           style: const TextStyle(
                             color: Color(0xFF4338CA),
                             fontWeight: FontWeight.w600,
@@ -10118,7 +10143,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               customerAddress: _currentAddressFull,
               statusLabel:
                   isQueuedBehindFirstOrder
-                      ? 'Assigned • Please wait until first order completes'
+                      ? 'Assigned • Please wait until previous order completes'
                       : 'Delivery partner is on the way',
               height: (MediaQuery.sizeOf(context).height * 0.34).clamp(250.0, 340.0),
               borderRadius: BorderRadius.circular(15),

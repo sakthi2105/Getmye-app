@@ -78,6 +78,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
   int _pollCount = 0;
   Map<String, dynamic>? activeDeliveryOrder;
   Map<String, dynamic>? queuedDeliveryOrder;
+  List<Map<String, dynamic>> queuedDeliveryOrders = [];
+  static const int _maxActiveOrdersPerPartner = 3;
   bool _isShowingGPSDialog = false;
 
   @override
@@ -144,7 +146,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     });
     _orderAlertSubscription = AppNotificationService.onNewOrderReceived.listen((order) async {
       final hasLoc = await _isDeviceLocationAvailable();
-      if (mounted && isOnline && hasLoc && !_isShowingIncomingModal) {
+      if (mounted && isOnline && hasLoc && !_isShowingIncomingModal && _canAcceptMoreOrdersFromState()) {
         _showIncomingOrderModal(order);
       }
     });
@@ -175,6 +177,38 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     _pendingOrdersTimer?.cancel();
     AlarmService.stopAlarm();
     super.dispose();
+  }
+
+  String _canonicalPartnerDigits(String id) {
+    final clean = id.trim().toLowerCase();
+    if (clean.isEmpty) return '';
+    final digits = clean.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isNotEmpty) {
+      final stripped = digits.replaceFirst(RegExp(r'^0+'), '');
+      return stripped.isNotEmpty ? stripped : '0';
+    }
+    return '';
+  }
+
+  bool _isPartnerIdEqual(String id1, String id2) {
+    final a = id1.trim().toLowerCase();
+    final b = id2.trim().toLowerCase();
+    if (a.isEmpty || b.isEmpty) return false;
+    if (a == b) return true;
+    final da = _canonicalPartnerDigits(a);
+    final db = _canonicalPartnerDigits(b);
+    return da.isNotEmpty && db.isNotEmpty && da == db;
+  }
+
+  bool _canAcceptMoreOrdersFromState() {
+    final int activeCount =
+        (activeDeliveryOrder != null ? 1 : 0) + queuedDeliveryOrders.length;
+    if (activeCount >= _maxActiveOrdersPerPartner) return false;
+    if (activeDeliveryOrder == null) return true;
+    final curSt = (activeDeliveryOrder?['status']?.toString() ?? '').toLowerCase().trim();
+    final billConfirmed = activeDeliveryOrder?['bill_confirmed'] == true;
+    if (billConfirmed) return false;
+    return curSt == 'accepted' || curSt == 'purchasing_food';
   }
 
   /// 🛰️ Check if device GPS location is enabled and permission is granted
@@ -464,7 +498,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         (memActiveId != null && memActiveId.toUpperCase() == normOid) ||
         (savedActiveId != null && savedActiveId.toUpperCase() == normOid);
     final bool matchesQueued =
-        (memQueuedId != null && memQueuedId.toUpperCase() == normOid);
+        (memQueuedId != null && memQueuedId.toUpperCase() == normOid) ||
+        queuedDeliveryOrders.any(
+          (q) => (q['order_id']?.toString().trim().toUpperCase() ?? '') == normOid,
+        );
 
     if (matchesIncoming) {
       AlarmService.silenceOrder(oid);
@@ -486,10 +523,26 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       }
     }
 
-    if (matchesQueued && mounted) {
-      setState(() {
-        queuedDeliveryOrder = null;
-      });
+    if (matchesQueued) {
+      final updatedQueued = queuedDeliveryOrders
+          .where((q) => (q['order_id']?.toString().trim().toUpperCase() ?? '') != normOid)
+          .toList();
+      final qIds = updatedQueued
+          .map((q) => q['order_id']?.toString().trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      await prefs.setStringList('partner_queued_order_ids', qIds);
+      if (qIds.isNotEmpty) {
+        await prefs.setString('partner_queued_order_id', qIds.first);
+      } else {
+        await prefs.remove('partner_queued_order_id');
+      }
+      if (mounted) {
+        setState(() {
+          queuedDeliveryOrders = updatedQueued;
+          queuedDeliveryOrder = updatedQueued.isNotEmpty ? updatedQueued.first : null;
+        });
+      }
     }
 
     if ((matchesIncoming || matchesOngoing || matchesQueued) &&
@@ -908,86 +961,135 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           }
         }
 
-        // 📦 Queued 2nd Order Sync (Batch Delivery)
-        final queuedMatch = orders.firstWhere(
-          (o) {
-            final st = (o['status']?.toString() ?? '').toLowerCase();
-            if (st != 'queued_accepted') return false;
-            final oPartnerId = (o['partner_id'] ?? '').toString().trim().toLowerCase();
-            final myPId = pId.trim().toLowerCase();
-            final numPart = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-            final oDigits = oPartnerId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-            return oPartnerId.isNotEmpty &&
-                (oPartnerId == myPId || (numPart.isNotEmpty && oDigits == numPart));
-          },
-          orElse: () => null,
-        );
-        if (queuedMatch != null) {
-          final safeQueued = Map<String, dynamic>.from(queuedMatch);
-          final qId = safeQueued['order_id']?.toString() ?? '';
-          if (qId.isNotEmpty) {
+        // 📦 Queued Orders Sync (Batch Delivery — supports up to 2 queued behind 1 active = 3 total)
+        final List<Map<String, dynamic>> matchedQueuedList = [];
+        for (final o in orders) {
+          if (o is! Map) continue;
+          final st = (o['status']?.toString() ?? '').toLowerCase();
+          if (st != 'queued_accepted') continue;
+          final oPartnerId = (o['partner_id'] ?? '').toString().trim();
+          if (!_isPartnerIdEqual(oPartnerId, pId)) continue;
+          matchedQueuedList.add(Map<String, dynamic>.from(o));
+        }
+        matchedQueuedList.sort((a, b) {
+          final ta = (a['created_at'] ?? '').toString();
+          final tb = (b['created_at'] ?? '').toString();
+          return ta.compareTo(tb);
+        });
+        final List<String> matchedQueuedIds = matchedQueuedList
+            .map((q) => q['order_id']?.toString().trim() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toList();
+        await prefs.setStringList('partner_queued_order_ids', matchedQueuedIds);
+        if (matchedQueuedIds.isNotEmpty) {
+          await prefs.setString('partner_queued_order_id', matchedQueuedIds.first);
+          for (final qId in matchedQueuedIds) {
             SocketService.instance.joinOrder(qId);
           }
-          if (mounted &&
-              (queuedDeliveryOrder == null ||
-                  queuedDeliveryOrder!['order_id'] != safeQueued['order_id'])) {
-            setState(() {
-              queuedDeliveryOrder = safeQueued;
-            });
-          }
-        } else if (queuedDeliveryOrder != null && mounted) {
+        } else {
+          await prefs.remove('partner_queued_order_id');
+        }
+        final prevQueuedIdsSig = queuedDeliveryOrders
+            .map((q) => q['order_id']?.toString() ?? '')
+            .join(',');
+        final newQueuedIdsSig = matchedQueuedIds.join(',');
+        if (mounted && prevQueuedIdsSig != newQueuedIdsSig) {
           setState(() {
-            queuedDeliveryOrder = null;
+            queuedDeliveryOrders = matchedQueuedList;
+            queuedDeliveryOrder = matchedQueuedList.isNotEmpty ? matchedQueuedList.first : null;
           });
+        } else {
+          queuedDeliveryOrders = matchedQueuedList;
+          queuedDeliveryOrder = matchedQueuedList.isNotEmpty ? matchedQueuedList.first : null;
         }
 
+        // Count ALL active/queued orders belonging to this partner
+        int activeCountFromList = 0;
+        bool hasLateStageFromList = false;
+        const activeStatuses = {
+          'accepted',
+          'purchasing_food',
+          'bill_sent',
+          'picked_up',
+          'in_transit',
+          'queued_accepted',
+        };
+        const lateStageStatuses = {'bill_sent', 'picked_up', 'in_transit'};
+        for (final raw in orders) {
+          if (raw is! Map) continue;
+          final st = (raw['status']?.toString() ?? '').toLowerCase().trim();
+          if (!activeStatuses.contains(st)) continue;
+          if (!_isPartnerIdEqual((raw['partner_id'] ?? '').toString(), pId)) continue;
+          activeCountFromList++;
+          if (lateStageStatuses.contains(st) || raw['bill_confirmed'] == true) {
+            hasLateStageFromList = true;
+          }
+        }
+        await prefs.setInt('partner_active_order_count', activeCountFromList);
+
+        final bool backendCanAccept = data['can_accept_new_order'] != false;
         final String curActiveStatus =
             (activeDeliveryOrder?['status']?.toString() ?? '').toLowerCase();
+        final bool curBillConfirmed = activeDeliveryOrder?['bill_confirmed'] == true;
         final bool canAcceptBatchOrder =
-            activeDeliveryOrder == null ||
-            ((curActiveStatus == 'accepted' || curActiveStatus == 'purchasing_food') &&
-                queuedDeliveryOrder == null);
+            backendCanAccept &&
+            activeCountFromList < _maxActiveOrdersPerPartner &&
+            !hasLateStageFromList &&
+            (activeDeliveryOrder == null ||
+                (!curBillConfirmed &&
+                    (curActiveStatus == 'accepted' ||
+                        curActiveStatus == 'purchasing_food')));
+
+        // If partner already reached 3 orders (or is in late stage), immediately dismiss any incoming modal & stop alarms
+        if (!canAcceptBatchOrder) {
+          AlarmService.stopAlarm();
+          AppNotificationService.cancelNotification(999);
+          if (_isShowingIncomingModal && mounted) {
+            Navigator.of(context, rootNavigator: true).pop();
+            _isShowingIncomingModal = false;
+            _currentIncomingModalOrderId = null;
+          }
+        }
 
         // Only consider pending orders strictly unhandled
-        final unhandledOrders = orders.where((o) {
-          final id = o['order_id']?.toString() ?? '';
-          final status = (o['status']?.toString() ?? '').toLowerCase();
-          final List declinedList = (o['declined_partners'] as List?)
-              ?.map((e) => e.toString().toLowerCase().trim())
-              .toList() ?? [];
-          final myPId = pId.trim().toLowerCase();
-          final myDigits = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-          final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim().toLowerCase();
-          final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-          final bool isAssignedToMe = assignedPartner.isEmpty ||
-              assignedPartner == myPId ||
-              (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits);
+        final unhandledOrders = !canAcceptBatchOrder
+            ? []
+            : orders.where((o) {
+                final id = o['order_id']?.toString() ?? '';
+                final status = (o['status']?.toString() ?? '').toLowerCase();
+                final List declinedList = (o['declined_partners'] as List?)
+                    ?.map((e) => e.toString().toLowerCase().trim())
+                    .toList() ?? [];
+                final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim();
+                final bool isAssignedToMe =
+                    (assignedPartner.isEmpty &&
+                        activeCountFromList == 0 &&
+                        activeDeliveryOrder == null &&
+                        queuedDeliveryOrders.isEmpty) ||
+                    _isPartnerIdEqual(assignedPartner, pId);
 
-          final bool isDeclinedInBackend = declinedList.contains(myPId) ||
-              (myDigits.isNotEmpty && declinedList.any((d) => d.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '') == myDigits));
+                final bool isDeclinedInBackend = declinedList.any((d) => _isPartnerIdEqual(d, pId));
 
-          // If backend reassigned or looped back the order to me, clear previous local decline & silence state!
-          if (isAssignedToMe && !isDeclinedInBackend && declinedIds.contains(id)) {
-            declinedIds.remove(id);
-            prefs.setStringList('partner_declined_order_ids', declinedIds);
-            AlarmService.clearOrderSilenced(id);
-          }
+                // If backend reassigned or looped back the order to me, clear previous local decline & silence state!
+                if (isAssignedToMe && !isDeclinedInBackend && declinedIds.contains(id)) {
+                  declinedIds.remove(id);
+                  prefs.setStringList('partner_declined_order_ids', declinedIds);
+                  AlarmService.clearOrderSilenced(id);
+                }
 
-          final bool isDeclined = declinedIds.contains(id) || isDeclinedInBackend;
-          final bool isSameAsActive =
-              (partnerActiveId != null && partnerActiveId.isNotEmpty && id == partnerActiveId) ||
-              (activeDeliveryOrder != null && id == activeDeliveryOrder!['order_id']?.toString());
-          final bool isSameAsQueued =
-              queuedDeliveryOrder != null && id == queuedDeliveryOrder!['order_id']?.toString();
+                final bool isDeclined = declinedIds.contains(id) || isDeclinedInBackend;
+                final bool isSameAsActive =
+                    (partnerActiveId != null && partnerActiveId.isNotEmpty && id == partnerActiveId) ||
+                    (activeDeliveryOrder != null && id == activeDeliveryOrder!['order_id']?.toString());
+                final bool isSameAsQueued = matchedQueuedIds.contains(id);
 
-          return isAssignedToMe &&
-              !isDeclined &&
-              !AlarmService.isOrderSilenced(id) &&
-              !isSameAsActive &&
-              !isSameAsQueued &&
-              canAcceptBatchOrder &&
-              status == 'pending';
-        }).toList();
+                return isAssignedToMe &&
+                    !isDeclined &&
+                    !AlarmService.isOrderSilenced(id) &&
+                    !isSameAsActive &&
+                    !isSameAsQueued &&
+                    status == 'pending';
+              }).toList();
 
         // Mark initial check completed so alarm can sound for unhandled orders
         AlarmService.hasCompletedInitialCheck = true;
@@ -1060,6 +1162,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
   Future<void> _showIncomingOrderModal(Map<String, dynamic> order) async {
     if (_isShowingIncomingModal || !mounted) return;
+    if (!_canAcceptMoreOrdersFromState()) {
+      AlarmService.stopAlarm();
+      AppNotificationService.cancelNotification(999);
+      return;
+    }
     _isShowingIncomingModal = true;
 
     final orderId = order['order_id']?.toString() ?? '';
@@ -1617,18 +1724,36 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
                           SocketService.instance.joinOrder(orderId);
 
-                          // 📦 Batch 2nd Order accepted in QUEUED status: keep Order #1 active!
+                          // 📦 Batch Queued Order (2nd or 3rd) accepted in QUEUED status: keep Order #1 active!
                           if (isQueuedBatchOrder) {
                             await prefs.setString('order_${orderId}_status', 'queued_accepted');
+                            final updatedQueued = List<Map<String, dynamic>>.from(queuedDeliveryOrders);
+                            final incomingMap = acceptedOrderMap ?? order;
+                            if (!updatedQueued.any((q) => (q['order_id']?.toString() ?? '') == orderId)) {
+                              updatedQueued.add(incomingMap);
+                            }
+                            final qIds = updatedQueued
+                                .map((q) => q['order_id']?.toString().trim() ?? '')
+                                .where((id) => id.isNotEmpty)
+                                .toList();
+                            final int totalActiveNow = (activeDeliveryOrder != null ? 1 : 0) + qIds.length;
+                            await prefs.setStringList('partner_queued_order_ids', qIds);
+                            await prefs.setString('partner_queued_order_id', qIds.first);
+                            await prefs.setInt('partner_active_order_count', totalActiveNow);
                             await prefs.setBool('order_${orderId}_is_welcome_offer', isOfferOrder);
                             await prefs.setString(
                               'order_${orderId}_type',
                               isOfferOrder ? 'welcome_offer' : 'regular',
                             );
+                            AlarmService.stopAlarm();
+                            AppNotificationService.cancelNotification(999);
                             if (mounted) {
                               setState(() {
-                                queuedDeliveryOrder = acceptedOrderMap ?? order;
-                                pendingOrderCount = 0;
+                                queuedDeliveryOrders = updatedQueued;
+                                queuedDeliveryOrder = updatedQueued.first;
+                                if (totalActiveNow >= _maxActiveOrdersPerPartner) {
+                                  pendingOrderCount = 0;
+                                }
                               });
                             }
                             final snackCtx = AppNotificationService.navigatorKey?.currentContext ?? context;
@@ -1636,7 +1761,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               ScaffoldMessenger.of(snackCtx).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    "Order #$orderId queued! Complete your current order first — this will start automatically next.",
+                                    "Order #$orderId queued ($totalActiveNow/$_maxActiveOrdersPerPartner)! Complete your current order first — queued orders will start automatically in order.",
                                   ),
                                   backgroundColor: const Color(0xFF047857),
                                   behavior: SnackBarBehavior.floating,
@@ -1644,11 +1769,13 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                 ),
                               );
                             }
+                            _checkPendingOrders(forceResync: true);
                             return;
                           }
 
                           await prefs.setString('order_${orderId}_status', 'accepted');
                           await prefs.setString('partner_active_order_id', orderId);
+                          await prefs.setInt('partner_active_order_count', 1);
                           await prefs.setBool('active_order_partner_accepted', true);
                           await prefs.setBool('active_order_is_welcome_offer', isOfferOrder);
                           await prefs.setBool('order_${orderId}_is_welcome_offer', isOfferOrder);
@@ -2088,8 +2215,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           if (st == 'delivered') {
             deliveredCount++;
             final fee = (o['delivery_fee'] != null)
-                ? (double.tryParse(o['delivery_fee'].toString()) ?? 75.0)
-                : 75.0;
+                ? (double.tryParse(o['delivery_fee'].toString()) ?? 0.0)
+                : 0.0;
             earnings += fee;
 
             final deliveredAt = o['delivered_at']?.toString() ?? '';
@@ -2848,63 +2975,69 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                       ),
                     ),
             ),
-            if (isOnline && queuedDeliveryOrder != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFFEEF2FF), Color(0xFFE0E7FF)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
+            if (isOnline && queuedDeliveryOrders.isNotEmpty)
+              ...queuedDeliveryOrders.asMap().entries.map((entry) {
+                final qIdx = entry.key;
+                final qOrder = entry.value;
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFFEEF2FF), Color(0xFFE0E7FF)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
                     ),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF4F46E5),
-                          borderRadius: BorderRadius.circular(12),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF4F46E5),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(Icons.layers_rounded, color: Colors.white, size: 22),
                         ),
-                        child: const Icon(Icons.layers_rounded, color: Colors.white, size: 22),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              "Queued Next: #${queuedDeliveryOrder?['order_id'] ?? ''}",
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 14,
-                                color: Color(0xFF312E81),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                queuedDeliveryOrders.length > 1
+                                    ? "Queued #${qIdx + 1}: #${qOrder['order_id'] ?? ''}"
+                                    : "Queued Next: #${qOrder['order_id'] ?? ''}",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 14,
+                                  color: Color(0xFF312E81),
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              "${queuedDeliveryOrder?['item_name'] ?? 'Order'} • Starts after current delivery",
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: Color(0xFF4338CA),
-                                fontWeight: FontWeight.w600,
+                              const SizedBox(height: 2),
+                              Text(
+                                "${qOrder['item_name'] ?? 'Order'} • Starts after previous delivery",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xFF4338CA),
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              }),
             const SizedBox(height: 14),
 
             // 3 Metric Stat Cards: Total Deliveries, Current Balance (calculated), Today Deliveries
