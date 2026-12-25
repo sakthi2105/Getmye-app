@@ -1,5 +1,6 @@
 const OfferBanner = require('../models/OfferBanner');
 const { buildPhoneVariants } = require('../utils/idVariants');
+const { emitOfferStockUpdated } = require('./socketService');
 
 const DEFAULT_DAILY_OFFER_STOCK = 25;
 
@@ -172,19 +173,30 @@ async function getActiveOfferBannerForToday() {
   return await OfferBanner.findById(activeBanner._id).lean();
 }
 
+const OFFER_STOCK_DECREMENT_STATUSES = [
+  'accepted',
+  'queued_accepted',
+  'purchasing_food',
+  'bill_sent',
+  'picked_up',
+  'in_transit',
+  'delivered',
+  'completed'
+];
+
 /**
  * Atomically decrements the active OfferBanner's stock_remaining once when a
- * welcome/daily offer order reaches 'delivered' or 'completed'.
+ * welcome/daily offer order is accepted by a delivery partner (also handles
+ * later active/completed statuses as an idempotent fallback for in-flight orders).
  * Uses offer_stock_decremented on Order to guarantee idempotency across endpoints.
  */
-async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
+async function decrementOfferStockForAcceptedOrder(OrderModel, orderId) {
   if (!orderId) return null;
 
   const claimedOrder = await OrderModel.findOneAndUpdate(
     {
       order_id: orderId,
-      is_test_order: { $ne: true },
-      status: { $in: ['delivered', 'completed'] },
+      status: { $in: OFFER_STOCK_DECREMENT_STATUSES },
       offer_stock_decremented: { $ne: true },
       $or: [
         { is_welcome_offer: true },
@@ -217,7 +229,8 @@ async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
       { returnDocument: 'after' }
     ).lean();
     if (updated) {
-      console.log(`📉 [Offer Stock] Order #${orderId} completed. Decremented active banner ${updated.banner_id} stock_remaining by ${dec} -> ${updated.stock_remaining}`);
+      console.log(`📉 [Offer Stock] Order #${orderId} (${claimedOrder.status}) decremented active banner ${updated.banner_id} stock_remaining by ${dec} -> ${updated.stock_remaining}`);
+      emitOfferStockUpdated(updated);
       return updated;
     }
   }
@@ -228,14 +241,76 @@ async function decrementOfferStockForCompletedOrder(OrderModel, orderId) {
     { $set: { stock_remaining: 0 } },
     { returnDocument: 'after' }
   ).lean();
+  if (clamped) {
+    emitOfferStockUpdated(clamped);
+  }
   return clamped;
+}
+
+/**
+ * Atomically restores 1 unit to the active OfferBanner's stock_remaining if an
+ * already-decremented welcome/daily offer order is cancelled on the same IST day.
+ */
+async function restoreOfferStockForCancelledOrder(OrderModel, orderId) {
+  if (!orderId) return null;
+
+  const cancelledOrder = await OrderModel.findOneAndUpdate(
+    {
+      order_id: orderId,
+      status: 'cancelled',
+      offer_stock_decremented: true
+    },
+    { $set: { offer_stock_decremented: false } },
+    { returnDocument: 'before' }
+  ).lean();
+
+  if (!cancelledOrder) {
+    return null;
+  }
+
+  const { dateKey } = getISTDayWindow();
+  const acceptedRef = cancelledOrder.accepted_at || cancelledOrder.created_at;
+  if (acceptedRef && getISTDayWindow(new Date(acceptedRef)).dateKey !== dateKey) {
+    console.log(`ℹ️ [Offer Stock] Cancelled order #${orderId} was from a previous IST day; skipping restore.`);
+    return null;
+  }
+
+  const activeBanner = await getActiveOfferBannerForToday();
+  if (!activeBanner || activeBanner.stock_date !== dateKey) {
+    return null;
+  }
+
+  const maxStock = Math.max(
+    Number(activeBanner.total_stock) || 0,
+    Number(activeBanner.daily_stock_limit) || 0,
+    DEFAULT_DAILY_OFFER_STOCK
+  );
+  const currentStock = Math.max(0, Number(activeBanner.stock_remaining) || 0);
+  if (currentStock >= maxStock) {
+    return activeBanner;
+  }
+
+  const updated = await OfferBanner.findOneAndUpdate(
+    { _id: activeBanner._id, stock_date: dateKey, stock_remaining: { $lt: maxStock } },
+    { $inc: { stock_remaining: 1 } },
+    { returnDocument: 'after' }
+  ).lean();
+
+  if (updated) {
+    console.log(`📈 [Offer Stock] Order #${orderId} cancelled. Restored active banner ${updated.banner_id} stock_remaining by 1 -> ${updated.stock_remaining}`);
+    emitOfferStockUpdated(updated);
+  }
+  return updated;
 }
 
 module.exports = {
   DEFAULT_DAILY_OFFER_STOCK,
+  OFFER_STOCK_DECREMENT_STATUSES,
   getISTDayWindow,
   isWelcomeOfferOrderDoc,
   hasCustomerCompletedOrderToday,
   getActiveOfferBannerForToday,
-  decrementOfferStockForCompletedOrder
+  decrementOfferStockForAcceptedOrder,
+  decrementOfferStockForCompletedOrder: decrementOfferStockForAcceptedOrder,
+  restoreOfferStockForCancelledOrder
 };

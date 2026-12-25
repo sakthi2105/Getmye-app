@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
@@ -222,6 +223,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<Map<String, dynamic>>? _socketOrderStatusSub;
   StreamSubscription<Map<String, dynamic>>? _socketOrderMsgSub;
   StreamSubscription<Map<String, dynamic>>? _socketTrackingSub;
+  StreamSubscription<Map<String, dynamic>>? _socketOfferStockSub;
   StreamSubscription<bool>? _socketConnSub;
   String? _activePolledOrderId;
   bool _isCheckingCustomerNotifs = false;
@@ -317,11 +319,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   static String? _dismissedSoldOutIstDate;
   String _lastCheckedIstDate = '';
 
+  bool get _shouldShowOfferPage {
+    if (kDebugMode) {
+      // Local `flutter run` testing: always show the offer page
+      return true;
+    }
+    // Release/production users: show the offer page ONLY during admin-set time
+    return _isStoreScheduleResolved &&
+        _isPublicStoreOnline &&
+        !_hasClaimedFirstOffer &&
+        _remainingBiryaniCount > 0;
+  }
+
   bool get _shouldShowOfferSoldOutPopup {
+    if (kDebugMode) return false;
     final todayKey = _todayIstDateKey();
     return !showDeliveryDetails &&
         _isStoreScheduleResolved &&
-        _isStoreOnline &&
+        _isPublicStoreOnline &&
         _isOfferStatusResolved &&
         _isOfferBannerStockResolved &&
         _isOfferStockServerConfirmed &&
@@ -739,6 +754,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🕒 App Operational Schedule States (Online/Offline Window)
   bool _isStoreOnline =
       true; // Default true so it doesn't flash closed while checking
+  bool _isPublicStoreOnline =
+      false; // Strictly admin-set public schedule (no tester bypass)
   bool _isStoreScheduleResolved = false;
   String _scheduleStartDate = "";
   String _serverCurrentDateIst = "";
@@ -900,6 +917,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _fetchInOrderChat();
         _fetchRiderLocation();
       }
+      if (connected && mounted) {
+        _loadActiveOfferBanner();
+      }
+    });
+    _socketOfferStockSub = SocketService.instance.onOfferStockUpdated.listen((
+      payload,
+    ) async {
+      final rawRemaining = payload['stock_remaining'];
+      final rawTotal = payload['total_stock'];
+      final stockDate = (payload['stock_date'] ?? _todayIstDateKey()).toString();
+      final remaining =
+          rawRemaining != null ? int.tryParse(rawRemaining.toString()) : null;
+      final total =
+          rawTotal != null ? int.tryParse(rawTotal.toString()) : null;
+      if (remaining == null) return;
+      final safeRemaining = max(0, remaining);
+      if (safeRemaining > 0) {
+        _dismissedSoldOutIstDate = null;
+      }
+      if (mounted) {
+        setState(() {
+          _remainingBiryaniCount = safeRemaining;
+          if (total != null) _totalBiryaniCount = max(0, total);
+          _isOfferStockServerConfirmed = true;
+          _isOfferBannerStockResolved = true;
+        });
+      }
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt('remaining_biryani_count', safeRemaining);
+        await prefs.setInt('cached_banner_stock_remaining', safeRemaining);
+        await prefs.setString('cached_banner_stock_date', stockDate);
+        if (total != null) {
+          await prefs.setInt('cached_banner_total_stock', max(0, total));
+        }
+      } catch (_) {}
     });
     _startCustomerNotificationPolling();
     _startRegularBannerAutoSlide();
@@ -1932,9 +1985,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             data['success'] == true) {
           final bool wasOnline = _isStoreOnline;
           final bool newOnline = data['is_online'] == true;
+          final bool newPublicOnline =
+              data.containsKey('public_is_online')
+                  ? data['public_is_online'] == true
+                  : newOnline;
 
           setState(() {
             _isStoreOnline = newOnline;
+            _isPublicStoreOnline = newPublicOnline;
             _isStoreScheduleResolved = true;
             _scheduleStartDate = (data['start_date'] ?? '').toString().trim();
             _serverCurrentDateIst = (data['current_date_ist'] ?? '').toString().trim();
@@ -1964,7 +2022,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             }
           } else {
             // Store is offline: show popup in front of homepage
-            if (!showDeliveryDetails) {
+            // Skip auto-popup during local `flutter run` (kDebugMode) so testing sees the offer page directly
+            if (!kDebugMode && !showDeliveryDetails) {
               if (wasOnline && !newOnline) {
                 // Time ended while customer was browsing or creating order
                 if (_showOrderForm &&
@@ -2026,7 +2085,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       // Refresh live offer stock & daily eligibility every 8 seconds while viewing offer page
-      if (!_hasClaimedFirstOffer && !showDeliveryDetails && t.tick % 8 == 0) {
+      if ((kDebugMode || !_hasClaimedFirstOffer) &&
+          !showDeliveryDetails &&
+          t.tick % 8 == 0) {
         _loadActiveOfferBanner();
       }
 
@@ -2590,6 +2651,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _socketOrderStatusSub?.cancel();
     _socketOrderMsgSub?.cancel();
     _socketTrackingSub?.cancel();
+    _socketOfferStockSub?.cancel();
     _socketConnSub?.cancel();
     _shopAdPageController.dispose();
     _bannerPageController.dispose();
@@ -3519,10 +3581,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   // 0. DAILY OFFER SOLD OUT POPUP (Shown before Regular Home Page)
                   // -----------------------------------------------------------
                   ? _buildOfferSoldOutPopupView()
-                  : (((_isStoreScheduleResolved && !_isStoreOnline) ||
-                          (!_hasClaimedFirstOffer && _remainingBiryaniCount > 0))
+                  : (_shouldShowOfferPage
                   // -----------------------------------------------------------
-                  // 1. FIRST-TIME USER OFFER PAGE (Also shown whenever Service is OFF)
+                  // 1. OFFER PAGE (Always shown in local flutter run;
+                  //    for release users, ONLY during admin-set online window)
                   // -----------------------------------------------------------
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -8456,7 +8518,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             final curOId = (order['order_id'] ?? orderId).toString();
             final p = await SharedPreferences.getInstance();
 
-            // Refresh live stock count from server (server atomically decrements OfferBanner stock on delivery)
+            // Refresh live stock count from server (server atomically decrements OfferBanner stock on partner accept;
+            // keep local guard as idempotent fallback for orders accepted before that update)
             final bool alreadyReduced =
                 p.getBool('biryani_reduced_$curOId') ?? false;
             if (!alreadyReduced && _isWelcomeOfferOrder(order)) {
@@ -8671,6 +8734,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         effectiveBillImgs.first != _orderBillImages.first));
 
             final curOId = (order['order_id'] ?? orderId).toString();
+            final bool alreadyReducedOnAccept =
+                p.getBool('biryani_reduced_$curOId') ?? false;
+            if (!alreadyReducedOnAccept && _isWelcomeOfferOrder(order)) {
+              await p.setBool('biryani_reduced_$curOId', true);
+              _loadActiveOfferBanner();
+            }
+
             final bool alreadyNotified =
                 p.getBool('has_notified_partner_accepted_$curOId') ?? false;
             if (!alreadyNotified) {

@@ -404,7 +404,7 @@ class _PaymentPageState extends State<PaymentPage> {
               );
             }
 
-            // Decrement biryani remaining stock count ONLY AFTER delivery is completed
+            // Fallback decrement for biryani remaining stock (primary decrement now happens on partner accept)
             final bool alreadyReduced = prefs.getBool('biryani_reduced_$currentOrderId') ?? false;
             final String orderTypeStr = (order['order_type'] ?? '').toString().toLowerCase().trim();
             final bool isWelcomeOfferOrder =

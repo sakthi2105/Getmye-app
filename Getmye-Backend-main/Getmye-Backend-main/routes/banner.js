@@ -11,6 +11,7 @@ const {
   getISTDayWindow,
   getActiveOfferBannerForToday
 } = require('../services/offerService');
+const { emitOfferStockUpdated } = require('../services/socketService');
 
 // Default fallback offer if nothing has been uploaded yet
 const DEFAULT_OFFER = {
@@ -189,6 +190,10 @@ router.put('/stock', async (req, res) => {
       { $set: updateFields },
       { returnDocument: 'after' }
     );
+
+    if (banner) {
+      emitOfferStockUpdated(banner);
+    }
 
     res.json({ success: true, message: 'Stock updated', banner });
   } catch (err) {

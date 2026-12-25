@@ -145,12 +145,12 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(
                             mapOf(
-                                "versionName" to (pInfo.versionName ?: "1.0.8"),
+                                "versionName" to (pInfo.versionName ?: "1.0.9"),
                                 "versionCode" to vCode
                             )
                         )
                     } catch (e: Exception) {
-                        result.success(mapOf("versionName" to "1.0.8", "versionCode" to 10))
+                        result.success(mapOf("versionName" to "1.0.9", "versionCode" to 11))
                     }
                 }
                 else -> result.notImplemented()

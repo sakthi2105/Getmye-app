@@ -299,6 +299,17 @@ function emitCustomerPartnerAvailable(recipientId, payload = {}) {
   emitter.emit('customer:partner_available', payload);
 }
 
+function emitOfferStockUpdated(bannerDoc) {
+  if (!io || !bannerDoc) return;
+  const banner = toPlain(bannerDoc);
+  io.emit('offer_stock:updated', {
+    banner_id: banner.banner_id || null,
+    stock_remaining: Math.max(0, Number(banner.stock_remaining) || 0),
+    total_stock: Math.max(0, Number(banner.total_stock) || 0),
+    stock_date: banner.stock_date || null
+  });
+}
+
 module.exports = {
   initSocket,
   getIO,
@@ -309,5 +320,6 @@ module.exports = {
   emitOrderStatusUpdated,
   emitOrderMessage,
   emitTrackingUpdate,
-  emitCustomerPartnerAvailable
+  emitCustomerPartnerAvailable,
+  emitOfferStockUpdated
 };

@@ -18,9 +18,9 @@ function compareSemver(v1 = '0.0.0', v2 = '0.0.0') {
 }
 
 async function getOrCreateVersionConfig() {
-  const configuredMinVer = (process.env.MIN_APP_VERSION || '1.0.8').trim();
+  const configuredMinVer = (process.env.MIN_APP_VERSION || '1.0.9').trim();
   const configuredLatestVer = (process.env.LATEST_APP_VERSION || configuredMinVer).trim();
-  const configuredMinBuild = parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 10;
+  const configuredMinBuild = parseInt(process.env.MIN_APP_BUILD_NUMBER, 10) || 11;
   const configuredLatestBuild = parseInt(process.env.LATEST_APP_BUILD_NUMBER, 10) || configuredMinBuild;
   const configuredForce = process.env.FORCE_APP_UPDATE !== 'false';
 

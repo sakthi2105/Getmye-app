@@ -10,7 +10,8 @@ const WaitingCustomer = require('../models/WaitingCustomer');
 const {
   hasCustomerCompletedOrderToday,
   getActiveOfferBannerForToday,
-  decrementOfferStockForCompletedOrder
+  decrementOfferStockForAcceptedOrder,
+  restoreOfferStockForCancelledOrder
 } = require('../services/offerService');
 const {
   KUMBAKONAM_GEOFENCE,
@@ -613,6 +614,13 @@ router.post('/accept', async (req, res) => {
       });
     }
 
+    // Decrement active offer banner stock immediately when delivery partner accepts an offer order
+    try {
+      await decrementOfferStockForAcceptedOrder(Order, order.order_id);
+    } catch (stockErr) {
+      console.error('Error decrementing offer stock in accept:', stockErr.message);
+    }
+
     // Update assignment history status to accepted
     if (order.assignment_history && order.assignment_history.length > 0) {
       for (let i = order.assignment_history.length - 1; i >= 0; i--) {
@@ -1099,12 +1107,15 @@ router.post('/update-status', async (req, res) => {
 
     if (!order) return res.status(404).json({ error: 'Order not found or was cancelled' });
 
-    if (status === 'delivered' || status === 'completed') {
+    if (status === 'accepted' || status === 'queued_accepted' || status === 'delivered' || status === 'completed') {
       try {
-        await decrementOfferStockForCompletedOrder(Order, order.order_id);
+        await decrementOfferStockForAcceptedOrder(Order, order.order_id);
       } catch (stockErr) {
         console.error('Error decrementing offer stock in update-status:', stockErr.message);
       }
+    }
+
+    if (status === 'delivered' || status === 'completed') {
       try {
         // Activate any queued 2nd order for this partner, or set LiveLocation to idle
         const nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
@@ -1181,7 +1192,7 @@ router.post('/verify-delivery-otp', async (req, res) => {
     await order.save();
 
     try {
-      await decrementOfferStockForCompletedOrder(Order, order.order_id);
+      await decrementOfferStockForAcceptedOrder(Order, order.order_id);
     } catch (stockErr) {
       console.error('Error decrementing offer stock in verify-delivery-otp:', stockErr.message);
     }
@@ -1393,6 +1404,12 @@ router.post('/cancel', async (req, res) => {
     existing.current_assigned_partner_id = null;
     existing.assignment_expires_at = null;
     await existing.save();
+
+    try {
+      await restoreOfferStockForCancelledOrder(Order, existing.order_id);
+    } catch (stockErr) {
+      console.error('Error restoring offer stock on cancel:', stockErr.message);
+    }
 
     console.log(`❌ Order ${order_id} cancelled by ${cancelled_by || 'customer'}: ${cancel_reason || defaultReason}`);
 

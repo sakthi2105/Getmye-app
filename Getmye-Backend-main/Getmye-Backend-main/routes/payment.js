@@ -6,7 +6,7 @@ const Bill = require('../models/Bill');
 const Order = require('../models/Order');
 const { getNextSequence } = require('../models/Counter');
 const { emitOrderStatusUpdated } = require('../services/socketService');
-const { decrementOfferStockForCompletedOrder } = require('../services/offerService');
+const { decrementOfferStockForAcceptedOrder } = require('../services/offerService');
 const {
   notifyWaitingCustomersThatPartnerIsAvailable,
   activateNextQueuedOrder
@@ -136,7 +136,7 @@ router.post('/verify-cod', async (req, res) => {
     }
 
     try {
-      await decrementOfferStockForCompletedOrder(Order, order_id);
+      await decrementOfferStockForAcceptedOrder(Order, order_id);
     } catch (stockErr) {
       console.error('Error decrementing offer stock in verify-cod:', stockErr.message);
     }
