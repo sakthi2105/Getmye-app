@@ -157,4 +157,10 @@ class AdminApiConfig {
   // App Version & Forced Update Endpoints
   static Uri get appVersionConfig => Uri.parse('$_baseUrl/api/app-version/config');
   static Uri get appVersionUpdate => Uri.parse('$_baseUrl/api/app-version/update');
+
+  // Scheduled Customer Notifications Endpoints
+  static Uri get scheduledNotificationsList => Uri.parse('$_baseUrl/api/scheduled-notifications');
+  static Uri get scheduledNotificationsCreate => Uri.parse('$_baseUrl/api/scheduled-notifications');
+  static Uri scheduledNotificationsDelete(String id) =>
+      Uri.parse('$_baseUrl/api/scheduled-notifications/${Uri.encodeComponent(id)}');
 }

@@ -738,54 +738,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  void _applyBannerOffer(Map<String, dynamic> banner) {
-    if (showDeliveryDetails) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("You already have an active order in progress!"),
-          backgroundColor: Color(0xFFD97706),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-    setState(() {
-      _itemController.text = banner['item'] as String;
-      _budgetController.text = banner['budget'] as String;
-    });
-    final origPrice = banner['originalPrice'] as String? ?? '';
-    final String priceText =
-        origPrice.isNotEmpty
-            ? "Original: ₹$origPrice → Offer: ₹${banner['offerPrice']}"
-            : "Offer: ₹${banner['offerPrice']}";
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(
-              Icons.check_circle_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                "Selected: ${banner['title']} ($priceText)",
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        backgroundColor: const Color(0xFF16A34A),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-      ),
-    );
-    _scrollToOrderForm();
-  }
-
   void _scrollToOrderForm() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = _orderFormCardKey.currentContext;
@@ -7388,10 +7340,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 },
                 itemBuilder: (context, index) {
                   final banner = _carouselBanners[index];
-                  return InkWell(
-                    onTap: () => _applyBannerOffer(banner),
-                    child: _buildCarouselBannerImage(banner),
-                  );
+                  return _buildCarouselBannerImage(banner);
                 },
               ),
             ),

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_all.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
 import '../api_config.dart';
 import 'alarm_service.dart';
 import 'socket_service.dart';
@@ -162,6 +164,8 @@ class AppNotificationService {
   static Future<void> init() async {
     if (_isInitialized) return;
     try {
+      tz.initializeTimeZones();
+      tz.setLocalLocation(tz.getLocation('Asia/Kolkata'));
       const AndroidInitializationSettings androidSettings =
           AndroidInitializationSettings('@drawable/ic_notification');
       const DarwinInitializationSettings iosSettings =
@@ -262,6 +266,7 @@ class AppNotificationService {
                 'Real-time alerts for orders, chat, and sign-in OTP',
             importance: Importance.max,
             priority: Priority.high,
+            visibility: NotificationVisibility.public,
             playSound: true,
             enableVibration: true,
             icon: '@drawable/ic_notification',
@@ -322,19 +327,25 @@ class AppNotificationService {
     );
   }
 
-  // 3. Customer Order Cancelled Notification for Delivery Partner
+  // 3. Customer / Admin Order Cancelled Notification for Delivery Partner
   static Future<void> showOrderCancelledNotification({
     required String orderId,
     String? reason,
+    String? cancelledBy,
   }) async {
+    final bool isAdminCancel =
+        (cancelledBy ?? '').trim().toLowerCase() == 'admin' ||
+        (reason ?? '').toLowerCase().contains('cancelled by admin');
     final rText =
         reason != null && reason.trim().isNotEmpty
             ? "Reason: $reason"
-            : "Order was cancelled by customer";
+            : (isAdminCancel ? "Order was cancelled by admin" : "Order was cancelled by customer");
     await showNotification(
       id: 3003,
-      title: '🚨 Order Cancelled!',
-      body: 'Order $orderId has been cancelled. $rText',
+      title: isAdminCancel ? '🚨 Order Cancelled by Admin!' : '🚨 Order Cancelled!',
+      body: isAdminCancel
+          ? 'Order $orderId was cancelled by admin. $rText'
+          : 'Order $orderId has been cancelled. $rText',
     );
   }
 
@@ -765,7 +776,11 @@ class AppNotificationService {
 
     SocketService.instance.onPartnerOrderCancelled.listen((payload) async {
       final orderId = (payload['order_id'] ?? '').toString().trim();
-      final reason = (payload['cancel_reason'] ?? 'Order was cancelled by customer').toString();
+      final cancelledBy = (payload['cancelled_by'] ?? payload['order']?['cancelled_by'] ?? '').toString().trim();
+      final reason = (payload['cancel_reason'] ??
+              payload['order']?['cancel_reason'] ??
+              (cancelledBy.toLowerCase() == 'admin' ? 'Cancelled by admin' : 'Order was cancelled by customer'))
+          .toString();
       if (orderId.isEmpty) return;
       final bool wasRinging = AlarmService.isPlaying &&
           (AlarmService.currentAlarmOrderId ?? '').trim().toUpperCase() == orderId.toUpperCase();
@@ -776,15 +791,27 @@ class AppNotificationService {
       final prefs = await SharedPreferences.getInstance();
       final accountType = prefs.getString('account_type') ?? 'customer';
       final partnerActiveId = (prefs.getString('partner_active_order_id') ?? prefs.getString('active_order_id') ?? '').trim();
+      final partnerQueuedId = (prefs.getString('partner_queued_order_id') ?? '').trim();
       final bool wasPartnerActive = accountType == 'partner' &&
           partnerActiveId.isNotEmpty &&
           partnerActiveId.toUpperCase() == orderId.toUpperCase();
+      final bool wasPartnerQueued = accountType == 'partner' &&
+          ((partnerQueuedId.isNotEmpty && partnerQueuedId.toUpperCase() == orderId.toUpperCase()) ||
+           prefs.getString('order_${orderId}_status') == 'queued_accepted');
       if (wasPartnerActive) {
         await prefs.setString('active_order_status', 'cancelled');
         await prefs.remove('partner_active_order_id');
       }
-      if (wasRinging || wasPartnerActive) {
-        await showOrderCancelledNotification(orderId: orderId, reason: reason);
+      if (wasPartnerQueued) {
+        await prefs.remove('partner_queued_order_id');
+        await prefs.remove('order_${orderId}_status');
+      }
+      if (wasRinging || wasPartnerActive || wasPartnerQueued) {
+        await showOrderCancelledNotification(
+          orderId: orderId,
+          reason: reason,
+          cancelledBy: cancelledBy,
+        );
       }
     });
 
@@ -811,6 +838,47 @@ class AppNotificationService {
     SocketService.instance.onCustomerPartnerAvailable.listen((payload) async {
       await checkAndNotifyCustomerOrderStatus();
     });
+
+    SocketService.instance.onCustomerAdminNotification.listen((payload) async {
+      await _handleCustomerAdminNotification(payload);
+    });
+  }
+
+  static final Set<String> _shownAdminNotifIds = <String>{};
+  static int _lastAdminNotifPollMs = 0;
+
+  static Future<void> _handleCustomerAdminNotification(Map<String, dynamic> payload) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool('is_logged_in') ?? false)) return;
+      if ((prefs.getString('account_type') ?? 'customer') != 'customer') return;
+
+      final nId = (payload['notification_id'] ?? '').toString().trim();
+      final title = (payload['title'] ?? 'Getmye').toString().trim();
+      final message = (payload['message'] ?? '').toString().trim();
+      if (message.isEmpty && title.isEmpty) return;
+      if (nId.isNotEmpty && !_shownAdminNotifIds.add(nId)) return;
+
+      await showNotification(
+        id: nId.isNotEmpty ? (nId.hashCode & 0x7fffffff) : (DateTime.now().millisecondsSinceEpoch % 100000),
+        title: title.isNotEmpty ? title : 'Getmye Update',
+        body: message,
+      );
+
+      if (nId.isNotEmpty) {
+        final userId = prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
+        final phone = prefs.getString('mobile_number') ?? '';
+        http.post(
+          ApiConfig.orderNotificationsMarkRead,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'notification_ids': [nId],
+            'user_id': userId,
+            'phone': phone,
+          }),
+        ).timeout(const Duration(seconds: 3)).catchError((_) => http.Response('', 500));
+      }
+    } catch (_) {}
   }
 
   static Future<void> _handleIncomingSocketChatMessage(
@@ -1049,6 +1117,7 @@ class AppNotificationService {
             ringingId.isNotEmpty) {
           bool isOrderCancelled = false;
           String cancelReason = 'Order was cancelled by customer';
+          String? cancelledBy;
 
           // Check in cancelled_orders list
           for (final co in cancelledOrders) {
@@ -1056,6 +1125,7 @@ class AppNotificationService {
               isOrderCancelled = true;
               final r = co['cancel_reason']?.toString();
               if (r != null && r.isNotEmpty) cancelReason = r;
+              cancelledBy = co['cancelled_by']?.toString();
               break;
             }
           }
@@ -1069,6 +1139,7 @@ class AppNotificationService {
                   isOrderCancelled = true;
                   final r = o['cancel_reason']?.toString();
                   if (r != null && r.isNotEmpty) cancelReason = r;
+                  cancelledBy = o['cancelled_by']?.toString();
                   break;
                 }
               }
@@ -1096,6 +1167,7 @@ class AppNotificationService {
               await showOrderCancelledNotification(
                 orderId: ringingId,
                 reason: cancelReason,
+                cancelledBy: cancelledBy,
               );
             }
           }
@@ -1141,15 +1213,156 @@ class AppNotificationService {
 
   static void startGlobalCustomerOrderPolling() {
     attachSocketListeners();
+    syncPendingScheduledNotifications();
+    _checkAdminScheduledNotifications();
     _globalCustomerOrderPollingTimer?.cancel();
     _globalCustomerOrderPollingTimer = Timer.periodic(
       const Duration(milliseconds: 2500),
       (_) async {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - _lastScheduledSyncMs >= 15000) {
+          syncPendingScheduledNotifications();
+          _checkAdminScheduledNotifications();
+        }
         // Pure event-driven when Socket.IO is connected; fallback polls only if socket drops
         if (SocketService.instance.isConnected) return;
         await checkAndNotifyCustomerOrderStatus();
       },
     );
+  }
+
+  static Future<void> _checkAdminScheduledNotifications() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool('is_logged_in') ?? false)) return;
+      if ((prefs.getString('account_type') ?? 'customer') != 'customer') return;
+      final userId = (prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '').trim();
+      final phone = (prefs.getString('mobile_number') ?? '').trim();
+      if (userId.isEmpty) return;
+
+      final notifRes = await http
+          .get(ApiConfig.orderNotifications(userId, phone: phone))
+          .timeout(const Duration(milliseconds: 2500));
+      if (notifRes.statusCode != 200) return;
+
+      final notifData = jsonDecode(notifRes.body);
+      final notifs = notifData is Map ? notifData['notifications'] : null;
+      if (notifs is! List || notifs.isEmpty) return;
+
+      for (final raw in notifs) {
+        if (raw is! Map) continue;
+        final nType = (raw['type'] ?? '').toString().toLowerCase();
+        if (nType == 'admin_scheduled') {
+          await _handleCustomerAdminNotification(Map<String, dynamic>.from(raw));
+        }
+      }
+    } catch (_) {}
+  }
+
+  static final Set<String> _locallyScheduledIds = <String>{};
+  static int _lastScheduledSyncMs = 0;
+
+  /// Fetches upcoming admin-scheduled notifications and registers them with the OS
+  /// AlarmManager via zonedSchedule so they fire even if the app is closed.
+  static Future<void> syncPendingScheduledNotifications() async {
+    if (kIsWeb) return;
+    _lastScheduledSyncMs = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await init();
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool('is_logged_in') ?? false)) return;
+      if ((prefs.getString('account_type') ?? 'customer') != 'customer') return;
+
+      final userId = (prefs.getString('user_id') ?? '').trim();
+      if (userId.isEmpty) return;
+
+      final res = await http
+          .get(ApiConfig.scheduledNotificationsPending(userId))
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return;
+
+      final decoded = jsonDecode(res.body);
+      final list = decoded is Map ? decoded['notifications'] : null;
+      if (list is! List) return;
+
+      final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+        'getmye_alerts_v2',
+        'Getmye Alerts',
+        channelDescription: 'Real-time alerts for orders, chat, and sign-in OTP',
+        importance: Importance.max,
+        priority: Priority.high,
+        visibility: NotificationVisibility.public,
+        playSound: true,
+        enableVibration: true,
+        icon: '@drawable/ic_notification',
+        color: const Color(0xFF142B4A),
+        largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
+      );
+      const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
+        presentAlert: true,
+        presentBadge: true,
+        presentSound: true,
+      );
+
+      for (final raw in list) {
+        if (raw is! Map) continue;
+        final scheduleId = (raw['schedule_id'] ?? raw['_id'] ?? '').toString().trim();
+        final title = (raw['title'] ?? '').toString().trim();
+        final body = (raw['body'] ?? '').toString().trim();
+        final scheduledAtRaw = raw['scheduled_at']?.toString();
+        if (scheduleId.isEmpty || scheduledAtRaw == null) continue;
+        if (_locallyScheduledIds.contains(scheduleId)) continue;
+
+        final dt = DateTime.tryParse(scheduledAtRaw)?.toLocal();
+        if (dt == null || !dt.isAfter(DateTime.now())) continue;
+
+        final tzTime = tz.TZDateTime.from(dt, tz.local);
+        final notifId = scheduleId.hashCode & 0x7fffffff;
+        final NotificationDetails details = NotificationDetails(
+          android: AndroidNotificationDetails(
+            androidDetails.channelId,
+            androidDetails.channelName,
+            channelDescription: androidDetails.channelDescription,
+            importance: Importance.max,
+            priority: Priority.high,
+            visibility: NotificationVisibility.public,
+            playSound: true,
+            enableVibration: true,
+            icon: '@drawable/ic_notification',
+            color: const Color(0xFF142B4A),
+            largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
+            styleInformation: BigTextStyleInformation(body),
+          ),
+          iOS: iosDetails,
+        );
+        try {
+          await _notificationsPlugin.zonedSchedule(
+            notifId,
+            title.isNotEmpty ? title : 'Getmye Update',
+            body,
+            tzTime,
+            details,
+            androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+            uiLocalNotificationDateInterpretation:
+                UILocalNotificationDateInterpretation.absoluteTime,
+          );
+        } catch (_) {
+          await _notificationsPlugin.zonedSchedule(
+            notifId,
+            title.isNotEmpty ? title : 'Getmye Update',
+            body,
+            tzTime,
+            details,
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            uiLocalNotificationDateInterpretation:
+                UILocalNotificationDateInterpretation.absoluteTime,
+          );
+        }
+        _locallyScheduledIds.add(scheduleId);
+      }
+    } catch (e) {
+      debugPrint('⚠️ syncPendingScheduledNotifications error: $e');
+    }
   }
 
   static Future<void> checkAndNotifyCustomerOrderStatus() async {
@@ -1170,6 +1383,30 @@ class AppNotificationService {
       final String? userId =
           prefs.getString('user_id') ?? prefs.getString('mobile_number');
       final String phone = prefs.getString('mobile_number') ?? '';
+      if (!isWaitingPartner &&
+          userId != null &&
+          userId.isNotEmpty &&
+          (nowMs - _lastAdminNotifPollMs >= 30000)) {
+        _lastAdminNotifPollMs = nowMs;
+        try {
+          final notifRes = await http
+              .get(ApiConfig.orderNotifications(userId, phone: phone))
+              .timeout(const Duration(milliseconds: 2500));
+          if (notifRes.statusCode == 200) {
+            final notifData = jsonDecode(notifRes.body);
+            final notifs = notifData['notifications'];
+            if (notifs is List && notifs.isNotEmpty) {
+              for (final raw in notifs) {
+                if (raw is! Map) continue;
+                final nType = (raw['type'] ?? '').toString().toLowerCase();
+                if (nType == 'admin_scheduled') {
+                  await _handleCustomerAdminNotification(Map<String, dynamic>.from(raw));
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
       if (isWaitingPartner &&
           userId != null &&
           userId.isNotEmpty &&

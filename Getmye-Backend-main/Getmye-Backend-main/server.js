@@ -25,6 +25,7 @@ const quickCravingRoutes = require('./routes/quickCraving');
 const preferredHotelRoutes = require('./routes/preferredHotel');
 const appScheduleRoutes = require('./routes/appSchedule');
 const appVersionRoutes = require('./routes/appVersion');
+const scheduledNotificationsRoutes = require('./routes/scheduledNotifications');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -58,6 +59,7 @@ app.use('/api/banner/cravings', quickCravingRoutes);
 app.use('/api/preferred-hotels', preferredHotelRoutes);
 app.use('/api/app-schedule', appScheduleRoutes);
 app.use('/api/app-version', appVersionRoutes);
+app.use('/api/scheduled-notifications', scheduledNotificationsRoutes);
 
 // Serve Privacy Policy & Help (for Play Store & Web View)
 app.use(express.static(require('path').join(__dirname, 'public')));
@@ -92,6 +94,7 @@ require('./db');
 
 // Background Dispatch Runner: Checks for order assignment timeouts & waiting customer alerts every 1.5 seconds
 const { checkAndReassignExpiredOrders, checkAndNotifyWaitingCustomersIfPartnerAvailable } = require('./services/orderDispatchService');
+const { processDueScheduledNotifications } = require('./services/scheduledNotificationService');
 setInterval(async () => {
   try {
     await checkAndReassignExpiredOrders();
@@ -100,6 +103,10 @@ setInterval(async () => {
     console.error('Background order dispatch ticker error:', err.message);
   }
 }, 1500);
+
+setInterval(() => {
+  processDueScheduledNotifications().catch(() => {});
+}, 10000);
 
 const { initSocket } = require('./services/socketService');
 const server = http.createServer(app);

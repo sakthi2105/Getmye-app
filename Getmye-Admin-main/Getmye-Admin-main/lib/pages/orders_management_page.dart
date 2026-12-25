@@ -16,7 +16,15 @@ class OrdersManagementPage extends StatefulWidget {
 
 class _OrdersManagementPageState extends State<OrdersManagementPage> {
   List<dynamic> orders = [];
-  Map<String, dynamic>? overviewStats;
+  int _todayOrdersCount = 0;
+  int _todayRemainingCount = 0;
+  int _todayDeliveredCount = 0;
+  int _todayCancelledCount = 0;
+  int _weeklyOrdersCount = 0;
+  int _monthlyOrdersCount = 0;
+  int _totalOrdersAllTimeCount = 0;
+  int _visibleLimit = 25;
+  String? _fetchError;
   bool isLoading = true;
   String selectedSide = 'today'; // 'today', 'week', 'month', 'total'
   String selectedFilter = 'all';
@@ -24,13 +32,44 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _expandedOrderIds = {};
 
-  int get todayOrdersCount => overviewStats?['today_orders'] ?? 0;
-  int get todayRemainingCount => overviewStats?['today_remaining_orders'] ?? 0;
-  int get todayDeliveredCount => overviewStats?['today_delivered_orders'] ?? 0;
-  int get todayCancelledCount => overviewStats?['today_cancelled_orders'] ?? 0;
-  int get weeklyOrdersCount => overviewStats?['weekly_orders'] ?? 0;
-  int get monthlyOrdersCount => overviewStats?['monthly_orders'] ?? 0;
-  int get totalOrdersAllTimeCount => overviewStats?['total_orders_all_time'] ?? 0;
+  int get todayOrdersCount => _todayOrdersCount;
+  int get todayRemainingCount => _todayRemainingCount;
+  int get todayDeliveredCount => _todayDeliveredCount;
+  int get todayCancelledCount => _todayCancelledCount;
+  int get weeklyOrdersCount => _weeklyOrdersCount;
+  int get monthlyOrdersCount => _monthlyOrdersCount;
+  int get totalOrdersAllTimeCount => _totalOrdersAllTimeCount;
+
+  static const Set<String> _remainingStatuses = {
+    'accepted',
+    'queued_accepted',
+    'purchasing_food',
+    'bill_sent',
+    'picked_up',
+    'in_transit',
+  };
+
+  String _orderStatus(dynamic ord) {
+    return (ord is Map ? (ord['status'] ?? '') : '').toString().toLowerCase();
+  }
+
+  bool _isPartnerAccepted(dynamic ord) {
+    if (ord is! Map) return false;
+    final acceptedAt = _parseTimestamp(ord['accepted_at']);
+    if (acceptedAt != null) return true;
+
+    final status = _orderStatus(ord);
+    if (_remainingStatuses.contains(status) || status == 'delivered') {
+      return true;
+    }
+
+    final partnerId = (ord['partner_id'] ?? '').toString().trim();
+    final partnerName = (ord['partner_name'] ?? '').toString().trim();
+    return partnerId.isNotEmpty &&
+        partnerId.toLowerCase() != 'null' &&
+        partnerName.isNotEmpty &&
+        partnerName.toLowerCase() != 'null';
+  }
 
   @override
   void initState() {
@@ -49,6 +88,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     setState(() {
       selectedSide = tf;
       selectedFilter = 'all';
+      _visibleLimit = 25;
     });
     fetchOrders();
   }
@@ -61,31 +101,81 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   }
 
   Future<void> fetchOrders() async {
-    setState(() => isLoading = true);
+    setState(() {
+      isLoading = true;
+      _fetchError = null;
+    });
     try {
       final timeframe = selectedSide == 'total' ? null : selectedSide;
-      final results = await Future.wait([
-        http.get(AdminApiConfig.ordersAll(status: selectedFilter, timeframe: timeframe)),
-        http.get(AdminApiConfig.ordersOverview),
+      // Fetch active, delivered, and recent cancelled orders in parallel with bounded limits
+      // so large volumes of unassigned cancelled orders never stall the browser.
+      final responses = await Future.wait([
+        http
+            .get(AdminApiConfig.ordersAll(status: 'accepted', timeframe: timeframe, limit: 1000))
+            .timeout(const Duration(seconds: 10)),
+        http
+            .get(AdminApiConfig.ordersAll(status: 'delivered', timeframe: timeframe, limit: 1000))
+            .timeout(const Duration(seconds: 10)),
+        http
+            .get(AdminApiConfig.ordersAll(status: 'cancelled', timeframe: timeframe, limit: 500))
+            .timeout(const Duration(seconds: 10)),
       ]);
 
-      final ordersRes = results[0];
-      final overviewRes = results[1];
-
-      if (ordersRes.statusCode == 200) {
-        final decoded = json.decode(ordersRes.body);
-        if (mounted && decoded is Map<String, dynamic> && decoded['orders'] is List) {
-          orders = decoded['orders'] as List;
+      final Map<String, dynamic> byId = {};
+      bool anySuccess = false;
+      for (final res in responses) {
+        if (res.statusCode == 200) {
+          anySuccess = true;
+          final decoded = json.decode(res.body);
+          if (decoded is Map<String, dynamic> && decoded['orders'] is List) {
+            for (final raw in (decoded['orders'] as List)) {
+              if (raw is Map && _isPartnerAccepted(raw)) {
+                final id = (raw['order_id'] ?? raw['_id'] ?? '').toString();
+                if (id.isNotEmpty) byId[id] = raw;
+              }
+            }
+          }
         }
       }
 
-      if (overviewRes.statusCode == 200) {
-        final decodedOverview = json.decode(overviewRes.body);
-        if (mounted && decodedOverview is Map<String, dynamic>) {
-          overviewStats = decodedOverview;
-        }
+      if (!mounted) return;
+      if (!anySuccess) {
+        setState(() => _fetchError = 'Server returned an error. Tap refresh to retry.');
+        return;
       }
-    } catch (_) {
+
+      final acceptedOrders = byId.values.toList()
+        ..sort((a, b) {
+          final da = _parseTimestamp(a['created_at']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final db = _parseTimestamp(b['created_at']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return db.compareTo(da);
+        });
+
+      orders = acceptedOrders;
+      _visibleLimit = 25;
+
+      if (selectedSide == 'today') {
+        _todayOrdersCount = acceptedOrders.length;
+        _todayRemainingCount = acceptedOrders
+            .where((o) => _remainingStatuses.contains(_orderStatus(o)))
+            .length;
+        _todayDeliveredCount = acceptedOrders
+            .where((o) => _orderStatus(o) == 'delivered')
+            .length;
+        _todayCancelledCount = acceptedOrders
+            .where((o) => _orderStatus(o) == 'cancelled')
+            .length;
+      } else if (selectedSide == 'week') {
+        _weeklyOrdersCount = acceptedOrders.length;
+      } else if (selectedSide == 'month') {
+        _monthlyOrdersCount = acceptedOrders.length;
+      } else if (selectedSide == 'total') {
+        _totalOrdersAllTimeCount = acceptedOrders.length;
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _fetchError = 'Request timed out or server unreachable.');
+      }
     } finally {
       if (mounted) setState(() => isLoading = false);
     }
@@ -127,7 +217,31 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     if (confirmed != true) return;
 
     try {
-      final res = await http.delete(AdminApiConfig.orderDelete(orderId));
+      http.Response? res;
+      try {
+        res = await http
+            .delete(AdminApiConfig.orderDelete(orderId))
+            .timeout(const Duration(seconds: 8));
+      } catch (_) {
+        res = null;
+      }
+
+      // Fallback to POST /api/order/cancel if DELETE /admin/:order_id is unavailable (e.g. live server not redeployed or CORS preflight blocked)
+      if (res == null || res.statusCode == 404 || res.statusCode == 405 || res.statusCode == 502) {
+        final cancelUri = Uri.parse('${AdminApiConfig.baseUrl}/api/order/cancel');
+        res = await http
+            .post(
+              cancelUri,
+              headers: {'Content-Type': 'application/json'},
+              body: json.encode({
+                'order_id': orderId,
+                'cancelled_by': 'admin',
+                'cancel_reason': 'Cancelled by admin',
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+      }
+
       if (!mounted) return;
       if (res.statusCode == 200) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -156,7 +270,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Action failed: $e'),
+          content: Text('Action failed: Server unreachable (${AdminApiConfig.baseUrl})'),
           backgroundColor: AdminColors.danger,
         ),
       );
@@ -164,9 +278,18 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   }
 
   List<dynamic> get filteredOrders {
-    if (searchQuery.trim().isEmpty) return orders;
+    final statusFiltered = orders.where((ord) {
+      if (selectedFilter == 'all') return true;
+      final status = _orderStatus(ord);
+      if (selectedFilter == 'remaining' || selectedFilter == 'accepted') {
+        return _remainingStatuses.contains(status);
+      }
+      return status == selectedFilter;
+    });
+
+    if (searchQuery.trim().isEmpty) return statusFiltered.toList();
     final q = searchQuery.toLowerCase().trim();
-    return orders.where((ord) {
+    return statusFiltered.where((ord) {
       final id = (ord['order_id'] ?? '').toString().toLowerCase();
       final customer = (ord['customer_name'] ?? '').toString().toLowerCase();
       final phone = (ord['customer_phone'] ?? '').toString().toLowerCase();
@@ -461,8 +584,6 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                                 'All Orders (${selectedSide == 'week' ? weeklyOrdersCount : selectedSide == 'month' ? monthlyOrdersCount : totalOrdersAllTimeCount})',
                               ),
                               const SizedBox(width: 8),
-                              _buildFilterChip('pending', 'Pending Dispatch'),
-                              const SizedBox(width: 8),
                               _buildFilterChip('accepted', 'Accepted / In Transit'),
                               const SizedBox(width: 8),
                               _buildFilterChip('delivered', 'Delivered'),
@@ -502,7 +623,37 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                   const SizedBox(height: 12),
 
                   // Orders List
-                  if (isLoading && orders.isEmpty)
+                  if (_fetchError != null && orders.isEmpty)
+                    Center(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 24),
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AdminColors.border),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.cloud_off_rounded, size: 36, color: AdminColors.danger),
+                            const SizedBox(height: 10),
+                            Text(
+                              _fetchError!,
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            ElevatedButton.icon(
+                              onPressed: fetchOrders,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else if (isLoading && orders.isEmpty)
                     const Center(
                       child: Padding(
                         padding: EdgeInsets.all(40),
@@ -541,17 +692,31 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                         ),
                       ),
                     )
-                  else
+                  else ...[
                     ListView.separated(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
-                      itemCount: filteredOrders.length,
+                      itemCount: filteredOrders.length > _visibleLimit ? _visibleLimit : filteredOrders.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) {
                         final ord = filteredOrders[index];
                         return _buildOrderCard(ord);
                       },
                     ),
+                    if (filteredOrders.length > _visibleLimit) ...[
+                      const SizedBox(height: 16),
+                      Center(
+                        child: OutlinedButton.icon(
+                          onPressed: () => setState(() => _visibleLimit += 25),
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: Text(
+                            'Load More (${filteredOrders.length - _visibleLimit} remaining)',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),
@@ -623,8 +788,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
       selected: isSelected,
       onSelected: (val) {
         if (val) {
-          setState(() => selectedFilter = filter);
-          fetchOrders();
+          setState(() {
+            selectedFilter = filter;
+            _visibleLimit = 25;
+          });
         }
       },
       selectedColor: AdminColors.primary,
@@ -1128,6 +1295,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
           setState(() {
             selectedSide = id;
             selectedFilter = 'all';
+            _visibleLimit = 25;
           });
           fetchOrders();
         }

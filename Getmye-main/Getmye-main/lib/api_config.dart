@@ -92,6 +92,8 @@ class ApiConfig {
   static Uri get orderNotificationsMarkRead => Uri.parse('$baseUrl/api/order/notifications/mark-read');
   static Uri orderNotificationsClear(String userId) => Uri.parse('$baseUrl/api/order/notifications/clear/$userId');
   static Uri orderNotificationDelete(String notificationId) => Uri.parse('$baseUrl/api/order/notifications/item/$notificationId');
+  static Uri scheduledNotificationsPending(String userId) =>
+      Uri.parse('$baseUrl/api/scheduled-notifications/pending/${Uri.encodeComponent(userId)}');
 
   // Bill Endpoints
   static Uri get billSubmit => Uri.parse('$baseUrl/api/bill/submit');

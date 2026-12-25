@@ -57,7 +57,7 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
 
   Future<void> _fetchOverviewStats() async {
     try {
-      final res = await http.get(AdminApiConfig.ordersOverview);
+      final res = await http.get(AdminApiConfig.ordersOverview).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final decoded = json.decode(res.body);
         if (mounted && decoded is Map<String, dynamic>) {
@@ -69,7 +69,7 @@ class _DashboardOverviewPageState extends State<DashboardOverviewPage> {
 
   Future<void> _fetchActiveBanner() async {
     try {
-      final res = await http.get(AdminApiConfig.bannerActive);
+      final res = await http.get(AdminApiConfig.bannerActive).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final decoded = json.decode(res.body);
         if (mounted && decoded is Map<String, dynamic> && decoded['banner'] != null) {

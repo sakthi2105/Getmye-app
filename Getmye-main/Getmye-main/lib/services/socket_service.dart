@@ -41,6 +41,8 @@ class SocketService {
       StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _offerStockUpdatedController =
       StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _adminNotificationController =
+      StreamController<Map<String, dynamic>>.broadcast();
 
   Stream<bool> get onConnectionChanged => _connectionController.stream;
   Stream<Map<String, dynamic>> get onPartnerNewOrder =>
@@ -59,6 +61,8 @@ class SocketService {
       _partnerAvailableController.stream;
   Stream<Map<String, dynamic>> get onOfferStockUpdated =>
       _offerStockUpdatedController.stream;
+  Stream<Map<String, dynamic>> get onCustomerAdminNotification =>
+      _adminNotificationController.stream;
 
   void _ensureInitialized() {
     final targetUrl = ApiConfig.baseUrl;
@@ -143,6 +147,11 @@ class SocketService {
     socket.on('offer_stock:updated', (data) {
       final map = _toMap(data);
       if (map.isNotEmpty) _offerStockUpdatedController.add(map);
+    });
+
+    socket.on('customer:admin_notification', (data) {
+      final map = _toMap(data);
+      if (map.isNotEmpty) _adminNotificationController.add(map);
     });
 
     _socket = socket;

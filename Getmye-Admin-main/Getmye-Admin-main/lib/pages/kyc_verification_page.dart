@@ -18,6 +18,7 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
   List<dynamic> deliveryPersons = [];
   bool isLoading = true;
   bool showAllPartners = false;
+  int _visibleLimit = 30;
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
 
@@ -37,7 +38,7 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
     setState(() => isLoading = true);
     try {
       final uri = showAllPartners ? AdminApiConfig.deliveryPersonsAll : AdminApiConfig.pendingKYC;
-      final response = await http.get(uri);
+      final response = await http.get(uri).timeout(const Duration(seconds: 12));
       if (response.statusCode == 200) {
         final decoded = json.decode(response.body);
         List<dynamic> list = [];
@@ -49,6 +50,7 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
         if (mounted) {
           setState(() {
             deliveryPersons = list;
+            _visibleLimit = 30;
             isLoading = false;
           });
         }
@@ -359,17 +361,31 @@ class _KycVerificationPageState extends State<KycVerificationPage> {
                     _buildLoadingState()
                   else if (filteredPersons.isEmpty)
                     _buildEmptyState()
-                  else
+                  else ...[
                     ListView.separated(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
-                      itemCount: filteredPersons.length,
+                      itemCount: filteredPersons.length > _visibleLimit ? _visibleLimit : filteredPersons.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) {
                         final person = filteredPersons[index];
                         return _buildCandidateCard(person);
                       },
                     ),
+                    if (filteredPersons.length > _visibleLimit) ...[
+                      const SizedBox(height: 16),
+                      Center(
+                        child: OutlinedButton.icon(
+                          onPressed: () => setState(() => _visibleLimit += 30),
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: Text(
+                            'Load More (${filteredPersons.length - _visibleLimit} remaining)',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),

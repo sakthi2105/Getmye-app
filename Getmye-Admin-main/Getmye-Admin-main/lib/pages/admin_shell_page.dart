@@ -6,6 +6,7 @@ import 'offer_banner_page.dart';
 import 'support_management_page.dart';
 import 'orders_management_page.dart';
 import 'customers_management_page.dart';
+import 'scheduled_notifications_page.dart';
 import 'admin_settings_page.dart';
 
 class AdminShellPage extends StatefulWidget {
@@ -48,6 +49,7 @@ class _AdminShellPageState extends State<AdminShellPage> {
       const SupportManagementPage(),
       OrdersManagementPage(timeframeSignal: _ordersTimeframeSignal),
       const CustomersManagementPage(),
+      const ScheduledNotificationsPage(),
       const AdminSettingsPage(),
     ];
 
@@ -98,6 +100,11 @@ class _AdminShellPageState extends State<AdminShellPage> {
               icon: Icon(Icons.people_outline_rounded),
               selectedIcon: Icon(Icons.people_rounded, color: AdminColors.primaryDark),
               label: 'Customers',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.notifications_active_outlined),
+              selectedIcon: Icon(Icons.notifications_active_rounded, color: AdminColors.primaryDark),
+              label: 'Notify',
             ),
             NavigationDestination(
               icon: Icon(Icons.settings_outlined),

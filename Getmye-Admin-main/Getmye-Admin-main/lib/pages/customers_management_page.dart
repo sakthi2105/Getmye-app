@@ -15,6 +15,7 @@ class CustomersManagementPage extends StatefulWidget {
 
 class _CustomersManagementPageState extends State<CustomersManagementPage> {
   List<dynamic> customers = [];
+  int _visibleLimit = 30;
   bool isLoading = true;
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
@@ -34,12 +35,15 @@ class _CustomersManagementPageState extends State<CustomersManagementPage> {
   Future<void> fetchCustomers() async {
     setState(() => isLoading = true);
     try {
-      final response = await http.get(AdminApiConfig.customersAll);
+      final response = await http
+          .get(AdminApiConfig.customersAll)
+          .timeout(const Duration(seconds: 12));
       if (response.statusCode == 200) {
         final decoded = json.decode(response.body);
         if (mounted && decoded is Map<String, dynamic> && decoded['customers'] is List) {
           setState(() {
             customers = decoded['customers'] as List;
+            _visibleLimit = 30;
           });
         }
       }
@@ -275,14 +279,28 @@ class _CustomersManagementPageState extends State<CustomersManagementPage> {
                         ],
                       ),
                     )
-                  else
+                  else ...[
                     ListView.separated(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
-                      itemCount: list.length,
+                      itemCount: list.length > _visibleLimit ? _visibleLimit : list.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) => _buildCustomerCard(list[index]),
                     ),
+                    if (list.length > _visibleLimit) ...[
+                      const SizedBox(height: 16),
+                      Center(
+                        child: OutlinedButton.icon(
+                          onPressed: () => setState(() => _visibleLimit += 30),
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: Text(
+                            'Load More (${list.length - _visibleLimit} remaining)',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),

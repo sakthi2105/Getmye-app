@@ -1659,6 +1659,10 @@ router.post('/cancel', async (req, res) => {
     ) {
       emitPartnerOrderCancelled(assignedPartnerBeforeClear, existing);
     }
+    emitOrderStatusUpdated(existing, { event: 'cancelled' });
+    try {
+      await WaitingCustomer.deleteMany({ order_id: { $in: buildOrderIdVariants(orderIdStr) } });
+    } catch (_) {}
 
     res.json({
       success: true,

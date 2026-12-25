@@ -310,6 +310,17 @@ function emitOfferStockUpdated(bannerDoc) {
   });
 }
 
+function emitCustomerAdminNotification(userId, phone, payload = {}) {
+  if (!io || (!userId && !phone)) return;
+  const rooms = getCustomerRoomNames(userId, phone);
+  if (rooms.length === 0) return;
+  let emitter = io;
+  rooms.forEach((r) => {
+    emitter = emitter.to(r);
+  });
+  emitter.emit('customer:admin_notification', payload);
+}
+
 module.exports = {
   initSocket,
   getIO,
@@ -321,5 +332,6 @@ module.exports = {
   emitOrderMessage,
   emitTrackingUpdate,
   emitCustomerPartnerAvailable,
-  emitOfferStockUpdated
+  emitOfferStockUpdated,
+  emitCustomerAdminNotification
 };
