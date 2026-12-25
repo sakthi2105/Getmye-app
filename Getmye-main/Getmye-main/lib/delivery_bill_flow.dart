@@ -1820,31 +1820,16 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   }
 
   void _showAddFoodDialog() {
-    const String otherHotelValue = '__OTHER_HOTEL__';
     final nameController = TextEditingController();
     final priceController = TextEditingController();
-    final customHotelController = TextEditingController();
-    String? selectedHotelOption;
+    final hotelNameController = TextEditingController();
     int qty = 1;
     String? dialogError;
-    bool requestedRefresh = false;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
-          if (!requestedRefresh) {
-            requestedRefresh = true;
-            _loadHotelOptions(onUpdated: () {
-              if (ctx.mounted) {
-                setDialogState(() {});
-              }
-            });
-          }
-
-          final List<Map<String, String>> hotels =
-              _hotelOptions.isNotEmpty ? _hotelOptions : _defaultHotelOptions;
-
           return Dialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
@@ -1907,20 +1892,20 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                   ),
                   const SizedBox(height: 14),
 
-                  // 2. Hotel Name Dropdown + "Other" Option
+                  // 2. Hotel Name Mandatory Text Input (no dropdown)
                   const Text("Hotel Name *", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
                   const SizedBox(height: 6),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedHotelOption,
-                    isExpanded: true,
-                    menuMaxHeight: 300,
-                    icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.primaryDark),
-                    hint: const Text(
-                      "Choose hotel name",
-                      style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  TextField(
+                    controller: hotelNameController,
+                    textCapitalization: TextCapitalization.words,
+                    onChanged: (_) {
+                      if (dialogError != null) {
+                        setDialogState(() => dialogError = null);
+                      }
+                    },
                     decoration: InputDecoration(
+                      hintText: "Type hotel / restaurant name",
+                      hintStyle: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
                       prefixIcon: const Icon(Icons.storefront_rounded, size: 18, color: AppColors.primary),
                       filled: true,
                       fillColor: const Color(0xFFF8FAFC),
@@ -1929,74 +1914,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                       enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
                       focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary, width: 1.8)),
                     ),
-                    items: [
-                      ...hotels.map((hotel) {
-                        final hName = hotel['name'] ?? '';
-                        final hArea = hotel['area'] ?? '';
-                        return DropdownMenuItem<String>(
-                          value: hName,
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  hArea.isNotEmpty ? "$hName ($hArea)" : hName,
-                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                      const DropdownMenuItem<String>(
-                        value: otherHotelValue,
-                        child: Row(
-                          children: [
-                            Icon(Icons.edit_note_rounded, size: 18, color: AppColors.primaryDark),
-                            SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                "Other (Type Hotel Name)",
-                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      setDialogState(() {
-                        selectedHotelOption = val;
-                        dialogError = null;
-                        if (val != otherHotelValue) {
-                          customHotelController.clear();
-                        }
-                      });
-                    },
                   ),
-
-                  if (selectedHotelOption == otherHotelValue) ...[
-                    const SizedBox(height: 12),
-                    const Text("Enter Other Hotel Name *", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: customHotelController,
-                      textCapitalization: TextCapitalization.words,
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        hintText: "Type hotel / restaurant name",
-                        hintStyle: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
-                        prefixIcon: const Icon(Icons.apartment_rounded, size: 18, color: AppColors.primary),
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
-                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.border)),
-                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary, width: 1.8)),
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 14),
 
                   // 3. Price Input & Quantity Counter Row
@@ -2112,16 +2030,10 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                           onPressed: () {
                             final name = nameController.text.trim();
                             final price = double.tryParse(priceController.text.trim()) ?? 0.0;
-                            final String hotelName = selectedHotelOption == otherHotelValue
-                                ? customHotelController.text.trim()
-                                : (selectedHotelOption ?? '').trim();
+                            final String hotelName = hotelNameController.text.trim();
 
                             if (name.isEmpty) {
                               setDialogState(() => dialogError = "Please enter food name");
-                              return;
-                            }
-                            if (selectedHotelOption == null) {
-                              setDialogState(() => dialogError = "Please choose hotel name");
                               return;
                             }
                             if (hotelName.isEmpty) {
@@ -2175,10 +2087,22 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     );
   }
 
+  bool get _allItemsCollected =>
+      _items.isNotEmpty && _items.every((i) => i.isCollected);
+
   Future<void> _confirmAndSendBill() async {
     if (_items.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Please add at least one item to the bill")),
+      );
+      return;
+    }
+    if (!_allItemsCollected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Please check all item checkboxes before confirming and sending the bill."),
+          backgroundColor: Color(0xFFDC2626),
+        ),
       );
       return;
     }
@@ -2792,7 +2716,31 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
             ),
             const SizedBox(height: 28),
 
-            // Confirm & Send Button
+            // Confirm & Send Button (disabled until all item checkboxes are checked)
+            if (!_allItemsCollected) ...[
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFDE68A)),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.check_box_outline_blank_rounded, size: 17, color: Color(0xFFB45309)),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        "Please tick all ordered item checkboxes to confirm and send bill.",
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
@@ -2800,11 +2748,13 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                   minimumSize: const Size(double.infinity, 52),
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFFCBD5E1),
+                  disabledForegroundColor: const Color(0xFF64748B),
                   elevation: 1,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
-                onPressed: _confirmAndSendBill,
-                icon: const Icon(Icons.navigation_rounded, color: Colors.white),
+                onPressed: _allItemsCollected ? _confirmAndSendBill : null,
+                icon: const Icon(Icons.navigation_rounded),
                 label: const Text(
                   "Confirm Order and Send to Bill",
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
