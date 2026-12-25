@@ -944,6 +944,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
             if (safeOngoing['delivery_address'] != null) {
               await prefs.setString('active_order_customer_address', safeOngoing['delivery_address'].toString());
             }
+            if (safeOngoing['customer_latitude'] is num) {
+              await prefs.setDouble('active_order_customer_latitude', (safeOngoing['customer_latitude'] as num).toDouble());
+            }
+            if (safeOngoing['customer_longitude'] is num) {
+              await prefs.setDouble('active_order_customer_longitude', (safeOngoing['customer_longitude'] as num).toDouble());
+            }
             if (safeOngoing['item_name'] != null) {
               await prefs.setString('active_order_item', safeOngoing['item_name'].toString());
             }
@@ -1790,13 +1796,24 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           await prefs.setString('active_order_status', 'accepted');
                           await prefs.setString('active_order_customer_name', customerName);
                           await prefs.setString('active_order_customer_phone', customerPhone);
-                          await prefs.setString('active_order_customer_address', address);
+                          final resolvedOrderMap = acceptedOrderMap ?? order;
+                          final String resolvedAddress =
+                              resolvedOrderMap['delivery_address']?.toString() ?? address;
+                          final double? resolvedCustLat =
+                              (resolvedOrderMap['customer_latitude'] as num?)?.toDouble();
+                          final double? resolvedCustLng =
+                              (resolvedOrderMap['customer_longitude'] as num?)?.toDouble();
+                          await prefs.setString('active_order_customer_address', resolvedAddress);
+                          if (resolvedCustLat != null && resolvedCustLng != null) {
+                            await prefs.setDouble('active_order_customer_latitude', resolvedCustLat);
+                            await prefs.setDouble('active_order_customer_longitude', resolvedCustLng);
+                          }
                           await prefs.setString('active_order_item', itemName);
                           SocketService.instance.joinOrder(orderId);
 
                           if (mounted) {
                             setState(() {
-                              activeDeliveryOrder = acceptedOrderMap ?? order;
+                              activeDeliveryOrder = resolvedOrderMap;
                               pendingOrderCount = 0;
                             });
                           }
@@ -1811,7 +1828,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             orderId: orderId,
                             customerName: customerName,
                             customerPhone: customerPhone,
-                            deliveryAddress: address,
+                            deliveryAddress: resolvedAddress,
                             restaurantName: "Local Restaurant",
                             restaurantAddress: "Pickup Point (Store)",
                             items: [
@@ -1824,6 +1841,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             ],
                             deliveryFee: 0.0,
                             status: "Accepted",
+                            customerLatitude: resolvedCustLat,
+                            customerLongitude: resolvedCustLng,
                             isWelcomeOffer: isOfferOrder,
                           );
 
@@ -1928,6 +1947,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       await prefs.remove('active_order_customer_name');
       await prefs.remove('active_order_customer_phone');
       await prefs.remove('active_order_customer_address');
+      await prefs.remove('active_order_customer_latitude');
+      await prefs.remove('active_order_customer_longitude');
       await prefs.remove('active_order_item');
       await prefs.remove('active_order_budget');
       await prefs.remove('active_order_bill_sent');
@@ -2076,6 +2097,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         'customer_name': savedCustName,
         'customer_phone': prefs.getString('active_order_customer_phone') ?? '',
         'delivery_address': prefs.getString('active_order_customer_address') ?? 'Delivery Address',
+        if (prefs.getDouble('active_order_customer_latitude') != null)
+          'customer_latitude': prefs.getDouble('active_order_customer_latitude'),
+        if (prefs.getDouble('active_order_customer_longitude') != null)
+          'customer_longitude': prefs.getDouble('active_order_customer_longitude'),
         'item_name': prefs.getString('active_order_item') ?? 'Food Order',
         'budget': prefs.getString('active_order_budget') ?? '150',
         'status': savedOngoingStatus,

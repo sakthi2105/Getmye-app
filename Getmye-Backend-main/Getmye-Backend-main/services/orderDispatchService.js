@@ -896,11 +896,11 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
     if (!waitingList || waitingList.length === 0) return 0;
 
-    // Never notify public waiting customers while store is closed to public
-    const publicStoreOpen = await isPublicStoreOnline();
+    // Operational window applies only to offer orders; regular service runs 24/7
+    const publicOfferOpen = await isPublicStoreOnline();
 
-    // Never notify customers if no online partner is genuinely free or pre-bill right now
-    const stats = await getPartnerAvailabilityStats({ onlyTesterPartners: !publicStoreOpen });
+    // Check genuinely available real online partners (regular waiting customers are notified 24/7)
+    const stats = await getPartnerAvailabilityStats({ onlyTesterPartners: false });
     if (stats.available_count <= 0) {
       return 0;
     }
@@ -911,7 +911,7 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
     for (const customer of waitingList) {
       try {
-        if (!publicStoreOpen) {
+        if (customer.is_welcome_offer === true && !publicOfferOpen) {
           const isCustTester = await isTesterCustomer({
             userId: customer.user_id,
             phone: customer.customer_phone

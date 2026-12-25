@@ -44,8 +44,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   // App Operational Schedule States (Start & End Date + Time Window)
   DateTime? _startDate;
   DateTime? _endDate;
-  TimeOfDay _startTime = const TimeOfDay(hour: 12, minute: 30);
-  TimeOfDay _endTime = const TimeOfDay(hour: 12, minute: 45);
+  TimeOfDay? _startTime = const TimeOfDay(hour: 12, minute: 30);
+  TimeOfDay? _endTime;
   bool _isScheduleEnabled = true;
   String _manualOverride = 'auto'; // 'auto', 'always_online', 'always_offline'
   bool _isStoreCurrentlyOnline = false;
@@ -850,12 +850,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
             _manualOverride = decoded['manual_override'] ?? 'auto';
             _startDate = _parseDateString(decoded['start_date']);
             _endDate = _parseDateString(decoded['end_date']);
-            if (decoded['start_time'] != null) {
+            if (decoded['start_time'] != null && decoded['start_time'].toString().trim().isNotEmpty) {
               _startTime = _parseTimeOfDay(decoded['start_time']);
             }
-            if (decoded['end_time'] != null) {
-              _endTime = _parseTimeOfDay(decoded['end_time']);
-            }
+            final rawEndTime = (decoded['end_time'] ?? '').toString().trim();
+            _endTime = rawEndTime.isNotEmpty ? _parseTimeOfDay(rawEndTime) : null;
             _isLoadingSchedule = false;
           });
           return;
@@ -991,10 +990,23 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
       return;
     }
 
+    if (_startTime == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Open Time (Start) is required.'),
+          backgroundColor: AdminColors.danger,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSavingSchedule = true);
     try {
-      final startStr = '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}';
-      final endStr = '${_endTime.hour.toString().padLeft(2, '0')}:${_endTime.minute.toString().padLeft(2, '0')}';
+      final startTime = _startTime!;
+      final startStr = '${startTime.hour.toString().padLeft(2, '0')}:${startTime.minute.toString().padLeft(2, '0')}';
+      final endStr = _endTime != null
+          ? '${_endTime!.hour.toString().padLeft(2, '0')}:${_endTime!.minute.toString().padLeft(2, '0')}'
+          : '';
       final startDateStr = _startDate != null ? _toIsoDate(_startDate!) : '';
       final endDateStr = _endDate != null ? _toIsoDate(_endDate!) : '';
 
@@ -1018,13 +1030,14 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
         final dateSummary = (startDateStr.isNotEmpty || endDateStr.isNotEmpty)
             ? ' (${startDateStr.isEmpty ? "Any" : startDateStr} to ${endDateStr.isEmpty ? "Any" : endDateStr})'
             : '';
+        final windowSummary = endStr.isNotEmpty ? '$startStr - $endStr' : 'Opens $startStr (No Close Time)';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Row(
               children: [
                 const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Store Operating Window saved: $startStr - $endStr$dateSummary!')),
+                Expanded(child: Text('Offer Orders Window saved: $windowSummary$dateSummary! (Regular service stays 24/7)')),
               ],
             ),
             backgroundColor: AdminColors.success,
@@ -1072,8 +1085,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   Future<void> _selectStartTime() async {
     final picked = await showTimePicker(
       context: context,
-      initialTime: _startTime,
-      helpText: 'SELECT STORE OPEN START TIME',
+      initialTime: _startTime ?? const TimeOfDay(hour: 12, minute: 30),
+      helpText: 'SELECT OFFER OPEN START TIME (REQUIRED)',
     );
     if (picked != null && picked != _startTime) {
       setState(() => _startTime = picked);
@@ -1083,8 +1096,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   Future<void> _selectEndTime() async {
     final picked = await showTimePicker(
       context: context,
-      initialTime: _endTime,
-      helpText: 'SELECT STORE CLOSE END TIME',
+      initialTime: _endTime ?? _startTime ?? const TimeOfDay(hour: 16, minute: 30),
+      helpText: 'SELECT OFFER CLOSE END TIME (OPTIONAL)',
     );
     if (picked != null && picked != _endTime) {
       setState(() => _endTime = picked);
@@ -1470,7 +1483,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                 ),
                 const SizedBox(height: 20),
 
-                // Store Operating Hours (Online/Offline Schedule Control)
+                // Offer Orders Operating Hours (Offer Live/Offline Schedule Control; Regular Service stays 24/7)
                 _buildStoreScheduleSection(),
                 const SizedBox(height: 20),
 
@@ -1524,8 +1537,15 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
 }
 
   Widget _buildStoreScheduleSection() {
-    final startFormatted = '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}';
-    final endFormatted = '${_endTime.hour.toString().padLeft(2, '0')}:${_endTime.minute.toString().padLeft(2, '0')}';
+    final startFormatted = _startTime != null
+        ? '${_startTime!.hour.toString().padLeft(2, '0')}:${_startTime!.minute.toString().padLeft(2, '0')}'
+        : '--:--';
+    final endFormatted = _endTime != null
+        ? '${_endTime!.hour.toString().padLeft(2, '0')}:${_endTime!.minute.toString().padLeft(2, '0')}'
+        : '';
+    final windowText = endFormatted.isNotEmpty
+        ? '$startFormatted – $endFormatted'
+        : 'Opens $startFormatted (No Close Time)';
     final dateRangeText = (_startDate != null || _endDate != null)
         ? '${_formatDisplayDate(_startDate, "Any")} – ${_formatDisplayDate(_endDate, "Any")}'
         : 'All Days';
@@ -1574,7 +1594,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Store Operational Window (App Online/Offline)',
+                        'Offer Orders Operational Window (Offer Live/Offline)',
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w800,
@@ -1583,7 +1603,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Server Time (IST): ${_serverCurrentTimeIst.isNotEmpty ? _serverCurrentTimeIst : "Syncing..."}  •  Active Window: $startFormatted – $endFormatted  •  Dates: $dateRangeText',
+                        'Server Time (IST): ${_serverCurrentTimeIst.isNotEmpty ? _serverCurrentTimeIst : "Syncing..."}  •  Offer Window: $windowText  •  Dates: $dateRangeText  •  Regular Service: 24/7 Open',
                         style: const TextStyle(
                           fontSize: 11,
                           color: AdminColors.textSecondary,
@@ -1612,8 +1632,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                     const SizedBox(width: 6),
                     Text(
                       isOnline
-                          ? (_secondsUntilClose > 0 ? 'APP ONLINE (${_formatSeconds(_secondsUntilClose)})' : 'APP ONLINE')
-                          : (_secondsUntilOpen > 0 ? 'APP OFFLINE (${_formatSeconds(_secondsUntilOpen)})' : 'APP OFFLINE'),
+                          ? (_secondsUntilClose > 0 ? 'OFFER LIVE (${_formatSeconds(_secondsUntilClose)})' : 'OFFER LIVE')
+                          : (_secondsUntilOpen > 0 ? 'OFFER OFFLINE (${_formatSeconds(_secondsUntilOpen)})' : 'OFFER OFFLINE'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w900,
@@ -1767,10 +1787,10 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                // Start Time & End Time Row
+                // Start Time (Required) & End Time (Optional) Row
                 Row(
               children: [
-                // Start Time Card
+                // Start Time Card (Required)
                 Expanded(
                   child: InkWell(
                     onTap: _selectStartTime,
@@ -1780,7 +1800,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AdminColors.primary.withOpacity(0.3)),
+                        border: Border.all(
+                          color: _startTime != null
+                              ? AdminColors.primary.withOpacity(0.3)
+                              : AdminColors.danger.withOpacity(0.5),
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1790,7 +1814,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                               Icon(Icons.login_rounded, size: 14, color: AdminColors.primary),
                               SizedBox(width: 5),
                               Text(
-                                'OPEN TIME (START)',
+                                'OPEN TIME (START) *',
                                 style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w800,
@@ -1805,11 +1829,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                _formatTimeOfDay(_startTime),
-                                style: const TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w900,
-                                  color: AdminColors.textPrimary,
+                                _startTime != null ? _formatTimeOfDay(_startTime!) : 'Select Open Time',
+                                style: TextStyle(
+                                  fontSize: _startTime != null ? 17 : 13.5,
+                                  fontWeight: _startTime != null ? FontWeight.w900 : FontWeight.w700,
+                                  color: _startTime != null ? AdminColors.textPrimary : AdminColors.danger,
                                 ),
                               ),
                               const Icon(Icons.edit_calendar_rounded, size: 18, color: AdminColors.primary),
@@ -1824,7 +1848,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                   padding: EdgeInsets.symmetric(horizontal: 10),
                   child: Icon(Icons.arrow_forward_rounded, color: AdminColors.textMuted, size: 20),
                 ),
-                // End Time Card
+                // End Time Card (Optional)
                 Expanded(
                   child: InkWell(
                     onTap: _selectEndTime,
@@ -1839,19 +1863,29 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Row(
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Icon(Icons.logout_rounded, size: 14, color: Color(0xFFEA580C)),
-                              SizedBox(width: 5),
-                              Text(
-                                'CLOSE TIME (END)',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF9A3412),
-                                  letterSpacing: 0.5,
-                                ),
+                              const Row(
+                                children: [
+                                  Icon(Icons.logout_rounded, size: 14, color: Color(0xFFEA580C)),
+                                  SizedBox(width: 5),
+                                  Text(
+                                    'CLOSE TIME (OPTIONAL)',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF9A3412),
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ],
                               ),
+                              if (_endTime != null)
+                                InkWell(
+                                  onTap: () => setState(() => _endTime = null),
+                                  child: const Icon(Icons.close_rounded, size: 16, color: AdminColors.textMuted),
+                                ),
                             ],
                           ),
                           const SizedBox(height: 6),
@@ -1859,11 +1893,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                _formatTimeOfDay(_endTime),
-                                style: const TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w900,
-                                  color: AdminColors.textPrimary,
+                                _endTime != null ? _formatTimeOfDay(_endTime!) : 'No Close Time',
+                                style: TextStyle(
+                                  fontSize: _endTime != null ? 17 : 13.5,
+                                  fontWeight: _endTime != null ? FontWeight.w900 : FontWeight.w700,
+                                  color: _endTime != null ? AdminColors.textPrimary : AdminColors.textSecondary,
                                 ),
                               ),
                               const Icon(Icons.edit_calendar_rounded, size: 18, color: Color(0xFFEA580C)),
@@ -1921,8 +1955,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AdminColors.textPrimary),
                     items: const [
                       DropdownMenuItem(value: 'auto', child: Text('Auto (By Schedule)')),
-                      DropdownMenuItem(value: 'always_online', child: Text('Force Online (Always Open)')),
-                      DropdownMenuItem(value: 'always_offline', child: Text('Force Offline (Emergency Closed)')),
+                      DropdownMenuItem(value: 'always_online', child: Text('Force Offer Live (Always On)')),
+                      DropdownMenuItem(value: 'always_offline', child: Text('Force Offer Offline (Paused)')),
                     ],
                     onChanged: (val) {
                       if (val != null) setState(() => _manualOverride = val);
@@ -1942,7 +1976,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                         child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
                       )
                     : const Icon(Icons.check_circle_rounded, size: 16),
-                label: const Text('Save Operating Hours'),
+                label: const Text('Save Offer Timing'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AdminColors.primary,
                   foregroundColor: Colors.white,

@@ -50,6 +50,17 @@ function normalizeDateStr(val) {
   return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
 }
 
+function normalizeTimeStr(val) {
+  if (!val || typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return '';
+  const h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return '';
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 function addDaysToDateStr(dateStr, days) {
   const [y, m, d] = dateStr.split('-').map(n => parseInt(n, 10));
   const utc = new Date(Date.UTC(y, m - 1, d + days));
@@ -82,10 +93,10 @@ function evaluateSchedule(schedule, now = new Date()) {
 
   const startDate = normalizeDateStr(schedule.start_date);
   const endDate = normalizeDateStr(schedule.end_date);
-  const startTime = (schedule.start_time || '12:30').trim();
-  const endTime = (schedule.end_time || '12:45').trim();
+  const startTime = normalizeTimeStr(schedule.start_time) || '12:30';
+  const endTime = normalizeTimeStr(schedule.end_time); // Optional: '' means no close time
   const startSec = parseTimeToSeconds(startTime);
-  const endSec = parseTimeToSeconds(endTime);
+  const endSec = endTime ? parseTimeToSeconds(endTime) : null;
 
   const isAfterStart = !startDate || currDate >= startDate;
   const isBeforeEnd = !endDate || currDate <= endDate;
@@ -96,7 +107,33 @@ function evaluateSchedule(schedule, now = new Date()) {
   let secondsUntilClose = 0;
   let secondsUntilOpen = 0;
 
-  if (startSec <= endSec) {
+  if (!endTime) {
+    // Open time only (Close time is optional):
+    // Offer opens daily at startTime and stays live until midnight / stock ends / manual pause.
+    if (isWithinDateRange && currSec >= startSec) {
+      isWithinWindow = true;
+      secondsUntilClose = 0;
+    } else {
+      let nextOpenDate;
+      if (startDate && currDate < startDate) {
+        nextOpenDate = startDate;
+      } else if (isWithinDateRange && currSec < startSec) {
+        nextOpenDate = currDate;
+      } else {
+        nextOpenDate = addDaysToDateStr(currDate, 1);
+      }
+
+      if (!endDate || nextOpenDate <= endDate) {
+        secondsUntilOpen = Math.max(
+          0,
+          Math.floor((istDateTimeToEpochMs(nextOpenDate, startTime) - nowMs) / 1000)
+        );
+      } else {
+        secondsUntilOpen = 0;
+        scheduleExpired = true;
+      }
+    }
+  } else if (startSec <= endSec) {
     if (isWithinDateRange && currSec >= startSec && currSec < endSec) {
       isWithinWindow = true;
       secondsUntilClose = endSec - currSec;
@@ -236,6 +273,7 @@ router.get('/status', async (req, res) => {
       manual_override: schedule.manual_override,
       seconds_until_close: isTesterBypass ? 86400 : evaluated.secondsUntilClose,
       seconds_until_open: isTesterBypass ? 0 : evaluated.secondsUntilOpen,
+      public_seconds_until_open: evaluated.secondsUntilOpen,
       offline_title: schedule.offline_title,
       offline_message: schedule.offline_message,
       updated_at: schedule.updated_at
@@ -291,8 +329,28 @@ router.post('/update', async (req, res) => {
 
     if (start_date !== undefined) schedule.start_date = nextStartDate;
     if (end_date !== undefined) schedule.end_date = nextEndDate;
-    if (start_time !== undefined) schedule.start_time = start_time.trim();
-    if (end_time !== undefined) schedule.end_time = end_time.trim();
+    if (start_time !== undefined) {
+      const normalizedStart = normalizeTimeStr(String(start_time));
+      if (!normalizedStart) {
+        return res.status(400).json({ error: 'Open time (start_time) is required in HH:mm format' });
+      }
+      schedule.start_time = normalizedStart;
+    } else if (!normalizeTimeStr(schedule.start_time)) {
+      return res.status(400).json({ error: 'Open time (start_time) is required' });
+    }
+
+    if (end_time !== undefined) {
+      const rawEnd = String(end_time).trim();
+      if (rawEnd === '') {
+        schedule.end_time = '';
+      } else {
+        const normalizedEnd = normalizeTimeStr(rawEnd);
+        if (!normalizedEnd) {
+          return res.status(400).json({ error: 'Invalid close time (end_time) format. Use HH:mm or leave empty.' });
+        }
+        schedule.end_time = normalizedEnd;
+      }
+    }
     if (is_schedule_enabled !== undefined) schedule.is_schedule_enabled = Boolean(is_schedule_enabled);
     if (manual_override !== undefined) schedule.manual_override = manual_override;
     if (offline_title !== undefined) schedule.offline_title = offline_title.trim();

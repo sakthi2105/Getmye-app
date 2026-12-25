@@ -238,7 +238,55 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     GeofenceService.mahamahamTankLng,
   );
   bool _hasVerifiedCustomerCoords = false;
+  String? _activeDeliveryAddId;
+  bool _isManualAddress = false;
   LatLng _riderLocation = const LatLng(10.9620, 79.3860);
+
+  String get _addressSourceBadgeLabel {
+    if (_activeDeliveryAddId != null && _activeDeliveryAddId!.isNotEmpty) {
+      return 'Saved Address';
+    }
+    if (_isManualAddress) {
+      return 'Selected';
+    }
+    return 'Live GPS';
+  }
+
+  Future<LatLng?> _forwardGeocodeAddress(String query) async {
+    final cleaned = query.trim();
+    if (cleaned.isEmpty) return null;
+    final fullQuery =
+        cleaned.toLowerCase().contains('kumbakonam')
+            ? '$cleaned, Tamil Nadu, India'
+            : '$cleaned, Kumbakonam, Tamil Nadu, India';
+    try {
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${Uri.encodeQueryComponent(fullQuery)}',
+      );
+      final res = await http
+          .get(
+            uri,
+            headers: {'User-Agent': 'GetmyeApp/1.0 (contact@getmye.com)'},
+          )
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is List && data.isNotEmpty) {
+          final first = data.first;
+          final lat = double.tryParse(first['lat']?.toString() ?? '');
+          final lng = double.tryParse(first['lon']?.toString() ?? '');
+          if (lat != null &&
+              lng != null &&
+              GeofenceService.isValidCoordinate(lat, lng)) {
+            return LatLng(lat, lng);
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Forward geocode error: $e');
+    }
+    return null;
+  }
 
   bool _isLocationInKumbakonam(double lat, double lng) {
     return GeofenceService.isWithinServiceArea(lat, lng);
@@ -249,6 +297,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<bool> _ensureOrderLocationAllowed() async {
+    if (!_hasVerifiedCustomerCoords ||
+        !GeofenceService.isValidCoordinate(
+          _customerLocation.latitude,
+          _customerLocation.longitude,
+        )) {
+      final bool hasExplicitAddress =
+          (_activeDeliveryAddId != null && _activeDeliveryAddId!.isNotEmpty) ||
+          _isManualAddress;
+      if (hasExplicitAddress &&
+          _currentAddressFull.trim().isNotEmpty &&
+          !_currentAddressFull.toLowerCase().contains('live gps')) {
+        final geocoded = await _forwardGeocodeAddress(_currentAddressFull);
+        if (geocoded != null) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setDouble('customer_latitude', geocoded.latitude);
+          await prefs.setDouble('customer_longitude', geocoded.longitude);
+          if (mounted) {
+            setState(() {
+              _customerLocation = geocoded;
+              _hasVerifiedCustomerCoords = true;
+              _riderLocation = LatLng(
+                geocoded.latitude + 0.003,
+                geocoded.longitude + 0.003,
+              );
+            });
+          } else {
+            _customerLocation = geocoded;
+            _hasVerifiedCustomerCoords = true;
+          }
+        }
+      }
+    }
+
     if (!_hasVerifiedCustomerCoords ||
         !GeofenceService.isValidCoordinate(
           _customerLocation.latitude,
@@ -323,8 +404,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool get _shouldShowOfferPage {
     if (kDebugMode) {
-      // Local `flutter run` testing: always show the offer page
-      return true;
+      // Local `flutter run` testing: show the offer page unless dismissed via "Go to Home"
+      return !_forceRegularHome;
     }
     // Release/production users: show the offer page ONLY during admin-set time
     return _isStoreScheduleResolved &&
@@ -353,17 +434,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       _dismissedSoldOutIstDate = todayKey;
     });
-    if (!_isStoreOnline && !_isClosedPopupOpen && !showDeliveryDetails) {
-      _hasAutoShownClosedPopup = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            !_isStoreOnline &&
-            !_isClosedPopupOpen &&
-            !showDeliveryDetails) {
-          _showStoreClosedPopup();
-        }
-      });
-    }
   }
 
   // Promotional Banner Carousel Controller & Timer (Regular User Home Page)
@@ -762,15 +832,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _scheduleStartDate = "";
   String _serverCurrentDateIst = "";
   String _scheduleStartTime = "12:30";
-  String _scheduleEndTime = "12:45";
+  String _scheduleEndTime = "";
   int _secondsUntilOpen = 0;
   int _secondsUntilClose = 0;
-  String _offlineTitle = "Orders Opening Soon";
+  String _offlineTitle = "Offer Orders Opening Soon";
   String _offlineMessage =
-      "We are accepting today's orders strictly during our scheduled slot. Please check back when the timer reaches zero!";
+      "Today's special offer is available strictly during our scheduled offer slot. Regular orders remain open 24/7!";
   Timer? _storeCountdownTimer;
-  bool _hasAutoShownClosedPopup = false;
   bool _isClosedPopupOpen = false;
+  bool _forceRegularHome = false;
   StateSetter? _closedPopupSetState;
 
   static const List<Map<String, dynamic>> _kPartnerHotels = [
@@ -864,7 +934,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _loadActiveQuickCravings();
     _loadPreferredHotels();
     _loadUnreadNotificationCount();
-    _checkAppScheduleStatus();
+    _checkAppScheduleStatus(showOfferCountdownIfOffline: true);
     _startStoreCountdownTimer();
     _startShopAdAutoSlide();
     _partnerAvailSub = AppNotificationService.partnerAvailableStream.listen((
@@ -964,7 +1034,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkAndPromptLocationService();
+      _checkAndPromptLocationService(forceOverrideAddress: false);
       _checkPendingPartnerAvailablePrompt();
     });
   }
@@ -972,7 +1042,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Whenever customer returns to app from settings or background, check GPS & refresh exact location
+      // Check GPS & only auto-detect if customer hasn't already chosen a delivery address
       if (!_isPaymentPageOpen) {
         final bool shouldRunQuietly = showDeliveryDetails;
         final bool fetchedVeryRecently =
@@ -981,7 +1051,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (!fetchedVeryRecently || !_hasVerifiedCustomerCoords) {
           _checkAndPromptLocationService(
             silent: shouldRunQuietly,
-            forceOverrideAddress: !shouldRunQuietly,
+            forceOverrideAddress: false,
           );
         }
       }
@@ -990,7 +1060,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadActiveQuickCravings();
       _loadPreferredHotels();
       _loadUnreadNotificationCount();
-      _checkAppScheduleStatus();
+      _checkAppScheduleStatus(showOfferCountdownIfOffline: !showDeliveryDetails && !_isPaymentPageOpen);
       _checkCustomerNotifications();
       _checkPendingPartnerAvailablePrompt();
       _startCustomerNotificationPolling(skipImmediateCheck: true);
@@ -1001,7 +1071,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🛰️ Requirement: Check GPS ON/OFF & permissions every time user enters the app, and auto-fetch exact location
   Future<void> _checkAndPromptLocationService({
     bool silent = false,
-    bool forceOverrideAddress = true,
+    bool forceOverrideAddress = false,
   }) async {
     if (_isCheckingLocation) return;
     _isCheckingLocation = true;
@@ -1169,6 +1239,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     String? shortA = prefs.getString('customer_address_short');
     String? fullA = prefs.getString('customer_address_full');
+    final savedAddId = prefs.getString('active_delivery_add_id');
+    final isManual = prefs.getBool('customer_address_is_manual') ?? false;
     final lat = prefs.getDouble('customer_latitude');
     final lng = prefs.getDouble('customer_longitude');
 
@@ -1206,11 +1278,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final String validShort = shortA ?? '';
     final String validFull =
         (fullA != null && fullA.isNotEmpty) ? fullA : validShort;
-    if (validShort.isNotEmpty) {
+    if (mounted) {
       setState(() {
-        _currentAddressShort = validShort;
-        _currentAddressFull = validFull;
-        _deliveryLocationController.text = _currentAddressFull;
+        _activeDeliveryAddId =
+            (savedAddId != null && savedAddId.isNotEmpty) ? savedAddId : null;
+        _isManualAddress = isManual;
+        if (validShort.isNotEmpty) {
+          _currentAddressShort = validShort;
+          _currentAddressFull = validFull;
+          _deliveryLocationController.text = _currentAddressFull;
+        }
       });
     }
 
@@ -1967,8 +2044,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  // 🕒 App Operational Schedule Check (Enforce Store Online/Offline Window)
-  Future<void> _checkAppScheduleStatus() async {
+  // 🕒 App Operational Schedule Check (Offer Orders Live/Offline Window; Regular Service 24/7)
+  Future<void> _checkAppScheduleStatus({
+    bool showOfferCountdownIfOffline = false,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final userId = (prefs.getString('user_id') ?? '').trim();
@@ -1984,22 +2063,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted &&
             data is Map<String, dynamic> &&
             data['success'] == true) {
-          final bool wasOnline = _isStoreOnline;
+          final bool wasResolved = _isStoreScheduleResolved;
+          final bool wasPublicOnline = _isPublicStoreOnline;
           final bool newOnline = data['is_online'] == true;
           final bool newPublicOnline =
               data.containsKey('public_is_online')
                   ? data['public_is_online'] == true
                   : newOnline;
+          final bool offerJustWentLive =
+              wasResolved && !wasPublicOnline && newPublicOnline;
 
           setState(() {
             _isStoreOnline = newOnline;
             _isPublicStoreOnline = newPublicOnline;
             _isStoreScheduleResolved = true;
+            if (offerJustWentLive) {
+              _forceRegularHome = false;
+            }
             _scheduleStartDate = (data['start_date'] ?? '').toString().trim();
             _serverCurrentDateIst = (data['current_date_ist'] ?? '').toString().trim();
-            _scheduleStartTime = data['start_time'] ?? "12:30";
-            _scheduleEndTime = data['end_time'] ?? "12:45";
-            _secondsUntilOpen = data['seconds_until_open'] ?? 0;
+            _scheduleStartTime = (data['start_time'] ?? '12:30').toString().trim();
+            _scheduleEndTime = (data['end_time'] ?? '').toString().trim();
+            _secondsUntilOpen = data['public_seconds_until_open'] ??
+                data['seconds_until_open'] ??
+                0;
             _secondsUntilClose = data['seconds_until_close'] ?? 0;
             if (data['offline_title'] != null &&
                 data['offline_title'].toString().trim().isNotEmpty) {
@@ -2014,40 +2101,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           // Sync countdown & status with popup if currently visible
           _closedPopupSetState?.call(() {});
 
-          if (newOnline) {
-            _hasAutoShownClosedPopup = false;
-            // If closed popup is active, dismiss it automatically
+          if (newPublicOnline) {
+            // If offer countdown popup is active, dismiss it automatically when offer goes live
             if (_isClosedPopupOpen &&
                 Navigator.of(context, rootNavigator: true).canPop()) {
               Navigator.of(context, rootNavigator: true).pop();
             }
-          } else {
-            // Store is offline: show popup in front of homepage
-            // Skip auto-popup during local `flutter run` (kDebugMode) so testing sees the offer page directly
-            if (!kDebugMode && !showDeliveryDetails) {
-              if (wasOnline && !newOnline) {
-                // Time ended while customer was browsing or creating order
-                if (_showOrderForm &&
-                    Navigator.of(context, rootNavigator: true).canPop()) {
-                  Navigator.of(context, rootNavigator: true).pop();
-                  _showOrderForm = false;
+            // When offer window transitions from offline -> live while app is open,
+            // refresh stock & eligibility and switch straight to the Offer Order Page
+            // (as long as user isn't on active delivery tracking or payment screen).
+            if (offerJustWentLive) {
+              _loadActiveOfferBanner();
+              _checkFirstTimeOfferStatus(forceServerCheck: true);
+              if (!showDeliveryDetails && !_isPaymentPageOpen && !_showOrderForm) {
+                if (mounted &&
+                    (kDebugMode ||
+                        (!_hasClaimedFirstOffer && _remainingBiryaniCount > 0))) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('🎉 Offer is now LIVE!'),
+                      backgroundColor: Color(0xFF16A34A),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
                 }
-                _hasAutoShownClosedPopup = true;
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && !_isStoreOnline && !_isClosedPopupOpen) {
-                    _showStoreClosedPopup();
-                  }
-                });
-              } else if (!_hasAutoShownClosedPopup) {
-                // First launch while closed
-                _hasAutoShownClosedPopup = true;
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && !_isStoreOnline && !_isClosedPopupOpen) {
-                    _showStoreClosedPopup();
-                  }
-                });
               }
             }
+          } else if (showOfferCountdownIfOffline &&
+              !showDeliveryDetails &&
+              !_isPaymentPageOpen &&
+              !_isClosedPopupOpen &&
+              !(_isOfferStatusResolved && _hasClaimedFirstOffer)) {
+            // Show offer countdown popup on app open / resume while offer window is closed.
+            // Clicking "Go to Home" dismisses the popup and shows the 24/7 Regular Home Page.
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted &&
+                  !_isPublicStoreOnline &&
+                  !_isClosedPopupOpen &&
+                  !showDeliveryDetails &&
+                  !_isPaymentPageOpen &&
+                  !(_isOfferStatusResolved && _hasClaimedFirstOffer)) {
+                _showStoreClosedPopup();
+              }
+            });
           }
         }
       }
@@ -2092,7 +2188,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _loadActiveOfferBanner();
       }
 
-      if (_isStoreOnline) {
+      if (_isPublicStoreOnline) {
         if (_secondsUntilClose > 0) {
           setState(() => _secondsUntilClose--);
           if (_secondsUntilClose == 0) {
@@ -2225,7 +2321,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _requestLiveLocation({
     bool silent = false,
-    bool forceOverrideAddress = true,
+    bool forceOverrideAddress = false,
   }) async {
     if (_isFetchingLiveLocation) return;
     if (mounted) {
@@ -2296,29 +2392,80 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final curPos = position;
         _lastLiveLocationFetchAt = DateTime.now();
 
+        // Re-read prefs right after GPS returns so we never overwrite a user-chosen
+        // saved/manual delivery address or its coordinates (prevents mid-flight race).
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setDouble('customer_latitude', curPos.latitude);
-        await prefs.setDouble('customer_longitude', curPos.longitude);
+        final existingShort = prefs.getString('customer_address_short');
+        final existingFull = prefs.getString('customer_address_full');
+        final existingAddId = prefs.getString('active_delivery_add_id');
+        final existingLat = prefs.getDouble('customer_latitude');
+        final existingLng = prefs.getDouble('customer_longitude');
+        final existingIsManual =
+            prefs.getBool('customer_address_is_manual') ?? false;
+        final bool isStaleShort =
+            existingShort == null ||
+            existingShort.trim().isEmpty ||
+            existingShort == 'Detecting...' ||
+            existingShort == 'Current Location' ||
+            existingShort.toLowerCase().contains('matthi') ||
+            existingShort.toLowerCase().contains('mathi') ||
+            existingShort.toLowerCase().contains('live gps');
+        final bool hasSavedTextAddress =
+            !isStaleShort &&
+            existingFull != null &&
+            existingFull.trim().isNotEmpty;
+        final bool hasExplicitAddress =
+            !isStaleShort &&
+            ((existingAddId != null && existingAddId.isNotEmpty) ||
+                existingIsManual);
+        final bool hasValidStoredCoords = GeofenceService.isValidCoordinate(
+          existingLat,
+          existingLng,
+        );
+        final bool shouldUpdateAddress =
+            forceOverrideAddress || !hasSavedTextAddress;
+        final bool shouldUpdateCoords =
+            forceOverrideAddress ||
+            !hasValidStoredCoords ||
+            (!hasSavedTextAddress && !hasExplicitAddress);
 
         final bool inServiceArea = _isLocationInKumbakonam(
           curPos.latitude,
           curPos.longitude,
         );
-        if (mounted) {
-          setState(() {
-            _customerLocation = LatLng(curPos.latitude, curPos.longitude);
-            _hasVerifiedCustomerCoords = GeofenceService.isValidCoordinate(
-              curPos.latitude,
-              curPos.longitude,
-            );
-            _riderLocation = LatLng(
-              curPos.latitude + 0.003,
-              curPos.longitude + 0.003,
-            );
-          });
-          if (!silent && !inServiceArea) {
-            _showGeofenceRestrictionDialog();
+
+        if (shouldUpdateCoords) {
+          await prefs.setDouble('customer_latitude', curPos.latitude);
+          await prefs.setDouble('customer_longitude', curPos.longitude);
+
+          if (mounted) {
+            setState(() {
+              _customerLocation = LatLng(curPos.latitude, curPos.longitude);
+              _hasVerifiedCustomerCoords = GeofenceService.isValidCoordinate(
+                curPos.latitude,
+                curPos.longitude,
+              );
+              _riderLocation = LatLng(
+                curPos.latitude + 0.003,
+                curPos.longitude + 0.003,
+              );
+            });
+            if (!silent && !inServiceArea) {
+              _showGeofenceRestrictionDialog();
+            }
           }
+        } else if (hasValidStoredCoords && mounted) {
+          // Ensure in-memory location matches the customer's chosen address coordinates
+          setState(() {
+            _customerLocation = LatLng(existingLat!, existingLng!);
+            _hasVerifiedCustomerCoords = true;
+            _riderLocation = LatLng(existingLat + 0.003, existingLng + 0.003);
+          });
+        }
+
+        // Preserve user-selected delivery address without reverse-geocoding live GPS
+        if (!shouldUpdateAddress) {
+          return;
         }
 
         String road = "";
@@ -2523,25 +2670,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fullA = '$fullA - $postcode';
         }
 
-        final existingShort = prefs.getString('customer_address_short');
-        final bool isStaleShort =
-            existingShort == null ||
-            existingShort.isEmpty ||
-            existingShort == 'Detecting...' ||
-            existingShort == 'Current Location' ||
-            existingShort.toLowerCase().contains('matthi') ||
-            existingShort.toLowerCase().contains('mathi') ||
-            existingShort.toLowerCase().contains('live gps');
-        final bool shouldUpdateAddress = forceOverrideAddress || isStaleShort;
+        final latestShort = prefs.getString('customer_address_short');
+        final latestAddId = prefs.getString('active_delivery_add_id');
+        final latestIsManual =
+            prefs.getBool('customer_address_is_manual') ?? false;
+        final bool isLatestStale =
+            latestShort == null ||
+            latestShort.trim().isEmpty ||
+            latestShort == 'Detecting...' ||
+            latestShort == 'Current Location' ||
+            latestShort.toLowerCase().contains('matthi') ||
+            latestShort.toLowerCase().contains('mathi') ||
+            latestShort.toLowerCase().contains('live gps');
+        final bool latestHasExplicit =
+            !isLatestStale &&
+            ((latestAddId != null && latestAddId.isNotEmpty) || latestIsManual);
+        final bool shouldSaveGeocoded =
+            forceOverrideAddress || (isLatestStale && !latestHasExplicit);
 
-        if (shouldUpdateAddress) {
+        if (shouldSaveGeocoded) {
           await prefs.setString('customer_address_short', shortA);
           await prefs.setString('customer_address_full', fullA);
           await prefs.setString('active_order_customer_address', fullA);
           await prefs.remove('active_delivery_add_id');
+          await prefs.setBool('customer_address_is_manual', false);
 
           if (mounted) {
             setState(() {
+              _activeDeliveryAddId = null;
+              _isManualAddress = false;
               _currentAddressShort = shortA;
               _currentAddressFull = fullA;
               _deliveryLocationController.text = fullA;
@@ -3094,6 +3251,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         _customLocationTextController.text
                                             .trim();
                                     if (val.isEmpty) return;
+                                    final geocoded =
+                                        await _forwardGeocodeAddress(val);
+                                    if (geocoded != null &&
+                                        !_isLocationInKumbakonam(
+                                          geocoded.latitude,
+                                          geocoded.longitude,
+                                        )) {
+                                      if (mounted) {
+                                        _showGeofenceRestrictionDialog();
+                                      }
+                                      return;
+                                    }
                                     final p =
                                         await SharedPreferences.getInstance();
                                     await p.setString(
@@ -3108,11 +3277,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       'active_order_customer_address',
                                       val,
                                     );
+                                    await p.remove('active_delivery_add_id');
+                                    await p.setBool(
+                                      'customer_address_is_manual',
+                                      true,
+                                    );
+                                    if (geocoded != null) {
+                                      await p.setDouble(
+                                        'customer_latitude',
+                                        geocoded.latitude,
+                                      );
+                                      await p.setDouble(
+                                        'customer_longitude',
+                                        geocoded.longitude,
+                                      );
+                                    } else {
+                                      await p.remove('customer_latitude');
+                                      await p.remove('customer_longitude');
+                                    }
                                     if (mounted) {
                                       setState(() {
+                                        _activeDeliveryAddId = null;
+                                        _isManualAddress = true;
                                         _currentAddressShort = val;
                                         _currentAddressFull = val;
                                         _deliveryLocationController.text = val;
+                                        if (geocoded != null) {
+                                          _customerLocation = geocoded;
+                                          _hasVerifiedCustomerCoords = true;
+                                          _riderLocation = LatLng(
+                                            geocoded.latitude + 0.003,
+                                            geocoded.longitude + 0.003,
+                                          );
+                                        } else {
+                                          _hasVerifiedCustomerCoords = false;
+                                        }
                                       });
                                     }
                                     if (modalCtx.mounted)
@@ -3311,6 +3510,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         final fullA =
                                             full.isNotEmpty ? full : shortA;
 
+                                        double? resolvedLat;
+                                        double? resolvedLng;
+                                        if (addr['latitude'] != null &&
+                                            addr['longitude'] != null) {
+                                          resolvedLat =
+                                              (addr['latitude'] as num)
+                                                  .toDouble();
+                                          resolvedLng =
+                                              (addr['longitude'] as num)
+                                                  .toDouble();
+                                        } else {
+                                          final geocoded =
+                                              await _forwardGeocodeAddress(
+                                                fullA,
+                                              );
+                                          if (geocoded != null) {
+                                            resolvedLat = geocoded.latitude;
+                                            resolvedLng = geocoded.longitude;
+                                          }
+                                        }
+
+                                        if (resolvedLat != null &&
+                                            resolvedLng != null &&
+                                            GeofenceService.isValidCoordinate(
+                                              resolvedLat,
+                                              resolvedLng,
+                                            ) &&
+                                            !_isLocationInKumbakonam(
+                                              resolvedLat,
+                                              resolvedLng,
+                                            )) {
+                                          if (mounted) {
+                                            _showGeofenceRestrictionDialog();
+                                          }
+                                          return;
+                                        }
+
                                         await p.setString(
                                           'customer_address_short',
                                           shortA,
@@ -3323,6 +3559,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           'active_order_customer_address',
                                           fullA,
                                         );
+                                        await p.setBool(
+                                          'customer_address_is_manual',
+                                          false,
+                                        );
                                         if (addId != null) {
                                           await p.setString(
                                             'active_delivery_add_id',
@@ -3330,56 +3570,46 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           );
                                         }
 
-                                        if (addr['latitude'] != null &&
-                                            addr['longitude'] != null) {
-                                          final lat =
-                                              (addr['latitude'] as num)
-                                                  .toDouble();
-                                          final lng =
-                                              (addr['longitude'] as num)
-                                                  .toDouble();
-                                          if (GeofenceService.isValidCoordinate(
-                                                lat,
-                                                lng,
-                                              ) &&
-                                              !_isLocationInKumbakonam(
-                                                lat,
-                                                lng,
-                                              )) {
-                                            if (mounted) {
-                                              _showGeofenceRestrictionDialog();
-                                            }
-                                            return;
-                                          }
+                                        if (resolvedLat != null &&
+                                            resolvedLng != null &&
+                                            GeofenceService.isValidCoordinate(
+                                              resolvedLat,
+                                              resolvedLng,
+                                            )) {
                                           await p.setDouble(
                                             'customer_latitude',
-                                            lat,
+                                            resolvedLat,
                                           );
                                           await p.setDouble(
                                             'customer_longitude',
-                                            lng,
+                                            resolvedLng,
                                           );
                                           if (mounted) {
                                             setState(() {
+                                              _activeDeliveryAddId = addId;
+                                              _isManualAddress = false;
                                               _customerLocation = LatLng(
-                                                lat,
-                                                lng,
+                                                resolvedLat!,
+                                                resolvedLng!,
                                               );
-                                              _hasVerifiedCustomerCoords =
-                                                  GeofenceService.isValidCoordinate(
-                                                    lat,
-                                                    lng,
-                                                  );
+                                              _hasVerifiedCustomerCoords = true;
                                               _riderLocation = LatLng(
-                                                lat + 0.003,
-                                                lng + 0.003,
+                                                resolvedLat + 0.003,
+                                                resolvedLng + 0.003,
                                               );
                                             });
                                           }
-                                        } else if (mounted) {
-                                          setState(() {
-                                            _hasVerifiedCustomerCoords = false;
-                                          });
+                                        } else {
+                                          await p.remove('customer_latitude');
+                                          await p.remove('customer_longitude');
+                                          if (mounted) {
+                                            setState(() {
+                                              _activeDeliveryAddId = addId;
+                                              _isManualAddress = false;
+                                              _hasVerifiedCustomerCoords =
+                                                  false;
+                                            });
+                                          }
                                         }
 
                                         if (userId != null && addId != null) {
@@ -3933,10 +4163,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _openOrderFormPopup({bool preservePrefilled = false}) {
-    if (!_isStoreOnline) {
-      _showStoreClosedPopup();
-      return;
-    }
+    // Regular orders remain open 24/7 regardless of the offer schedule window
     setState(() {
       _showOrderForm = true;
       if (!preservePrefilled || _itemController.text.trim().isEmpty) {
@@ -4382,19 +4609,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                 color: const Color(0xFF86EFAC),
                                               ),
                                             ),
-                                            child: const Row(
+                                            child: Row(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                CircleAvatar(
+                                                const CircleAvatar(
                                                   radius: 2.5,
                                                   backgroundColor: Color(
                                                     0xFF16A34A,
                                                   ),
                                                 ),
-                                                SizedBox(width: 4),
+                                                const SizedBox(width: 4),
                                                 Text(
-                                                  "Live GPS",
-                                                  style: TextStyle(
+                                                  _addressSourceBadgeLabel,
+                                                  style: const TextStyle(
                                                     fontSize: 9,
                                                     fontWeight: FontWeight.w700,
                                                     color: Color(0xFF15803D),
@@ -4789,6 +5016,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setString('active_order_customer_name', custName);
     await prefs.setString('active_order_customer_phone', custPhone);
     await prefs.setString('active_order_customer_address', custAddr);
+    await prefs.setDouble('active_order_customer_latitude', safeLat);
+    await prefs.setDouble('active_order_customer_longitude', safeLng);
     await prefs.setString('active_order_status', 'pending');
     await prefs.setBool('active_order_partner_accepted', false);
     await prefs.setBool('active_order_bill_sent', false);
@@ -4986,8 +5215,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   Flexible(
                     child: Text(
                       _isBeforeStartDate
-                          ? "Launching ${_formatScheduleDateShort(_scheduleStartDate)} at ${_format24to12(_scheduleStartTime)} • Tap to view countdown"
-                          : "Orders Open at ${_format24to12(_scheduleStartTime)} • Tap for countdown",
+                          ? "Offer launching ${_formatScheduleDateShort(_scheduleStartDate)} at ${_format24to12(_scheduleStartTime)} • Tap for countdown"
+                          : "Offer Opens at ${_format24to12(_scheduleStartTime)} • Tap for countdown",
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
@@ -5422,7 +5651,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           builder: (context, setPopupState) {
             _closedPopupSetState = setPopupState;
             final startFormatted = _format24to12(_scheduleStartTime);
-            final endFormatted = _format24to12(_scheduleEndTime);
+            final endFormatted = _scheduleEndTime.isNotEmpty
+                ? _format24to12(_scheduleEndTime)
+                : '';
             final daysLeft = _secondsUntilOpen ~/ 86400;
             final hoursLeft = (_secondsUntilOpen % 86400) ~/ 3600;
             final minsLeft = (_secondsUntilOpen % 3600) ~/ 60;
@@ -5544,8 +5775,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     const SizedBox(width: 8),
                                     Text(
                                       _isBeforeStartDate
-                                          ? "LAUNCHING SOON"
-                                          : "NEXT ORDERING SLOT",
+                                          ? "OFFER LAUNCHING SOON"
+                                          : "NEXT OFFER SLOT",
                                       style: const TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w900,
@@ -5597,8 +5828,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   children: [
                                     Text(
                                       _isBeforeStartDate
-                                          ? "OPENING DATE & SLOT"
-                                          : "TODAY'S ORDERING WINDOW",
+                                          ? "OFFER OPENING DATE & SLOT"
+                                          : "TODAY'S OFFER WINDOW",
                                       style: const TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.w800,
@@ -5634,9 +5865,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     ],
                                     const SizedBox(height: 10),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 7,
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: endFormatted.isNotEmpty ? 14 : 18,
+                                        vertical: endFormatted.isNotEmpty ? 7 : 10,
                                       ),
                                       decoration: BoxDecoration(
                                         color: Colors.white,
@@ -5648,18 +5879,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          const Icon(
+                                          Icon(
                                             Icons.access_time_rounded,
-                                            color: Color(0xFFF96E14),
-                                            size: 16,
+                                            color: const Color(0xFFF96E14),
+                                            size: endFormatted.isNotEmpty ? 16 : 20,
                                           ),
-                                          const SizedBox(width: 6),
+                                          const SizedBox(width: 8),
                                           Text(
-                                            "$startFormatted – $endFormatted",
-                                            style: const TextStyle(
-                                              fontSize: 14.5,
+                                            endFormatted.isNotEmpty
+                                                ? "$startFormatted – $endFormatted"
+                                                : "Opens at $startFormatted",
+                                            style: TextStyle(
+                                              fontSize: endFormatted.isNotEmpty ? 14.5 : 19,
                                               fontWeight: FontWeight.w900,
-                                              color: Color(0xFF0F172A),
+                                              color: const Color(0xFF0F172A),
                                             ),
                                           ),
                                         ],
@@ -5720,7 +5953,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     ),
                                   ),
                                   child: const Text(
-                                    "Currently Offline — Please Check Back Soon",
+                                    "Offer Currently Paused — Regular Orders Open 24/7",
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       fontSize: 12.5,
@@ -5731,38 +5964,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ),
                               const SizedBox(height: 18),
 
-                              // 4. Primary Refresh CTA Button
+                              // 4. Primary "Go to Home" CTA Button (Regular Home Page is open 24/7)
                               SizedBox(
                                 width: double.infinity,
                                 child: ElevatedButton.icon(
-                                  onPressed: () async {
-                                    await _checkAppScheduleStatus();
-                                    await _loadActiveOfferBanner();
-                                    if (_isStoreOnline && dialogCtx.mounted) {
+                                  onPressed: () {
+                                    if (mounted) {
+                                      setState(() {
+                                        _forceRegularHome = true;
+                                      });
+                                    }
+                                    if (dialogCtx.mounted) {
                                       Navigator.of(dialogCtx).pop();
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            '🎉 Store is now OPEN for orders!',
-                                          ),
-                                          backgroundColor: Color(0xFF16A34A),
-                                        ),
-                                      );
-                                    } else {
-                                      setPopupState(() {});
                                     }
                                   },
                                   icon: const Icon(
-                                    Icons.refresh_rounded,
-                                    size: 16,
+                                    Icons.home_rounded,
+                                    size: 18,
                                   ),
                                   label: const Text(
-                                    'Check Status Again',
+                                    'Go to Home',
                                     style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14,
                                     ),
                                   ),
                                   style: ElevatedButton.styleFrom(
@@ -6844,6 +7068,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 await prefs.setString(
                   'active_order_customer_address',
                   custAddr,
+                );
+                await prefs.setDouble(
+                  'active_order_customer_latitude',
+                  orderLat,
+                );
+                await prefs.setDouble(
+                  'active_order_customer_longitude',
+                  orderLng,
                 );
                 await prefs.setString('active_order_status', 'pending');
                 await prefs.setBool('active_order_partner_accepted', false);
@@ -8073,11 +8305,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 4. Regular Custom Order Submission Handler
   Future<void> _handleRegularOrderSubmit() async {
-    if (!_isStoreOnline) {
-      _showStoreClosedPopup();
-      return;
-    }
-
+    // Regular orders remain open 24/7 regardless of the offer schedule window
     final itemText = _itemController.text.trim();
     if (itemText.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -8304,6 +8532,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setString('active_order_customer_name', custName);
     await prefs.setString('active_order_customer_phone', custPhone);
     await prefs.setString('active_order_customer_address', custAddr);
+    await prefs.setDouble('active_order_customer_latitude', orderLat);
+    await prefs.setDouble('active_order_customer_longitude', orderLng);
     await prefs.setString('active_order_status', 'pending');
     await prefs.setBool('active_order_partner_accepted', false);
     await prefs.setBool('active_order_bill_sent', false);
@@ -8397,18 +8627,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(color: const Color(0xFF86EFAC)),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.gps_fixed_rounded,
                                 size: 9,
                                 color: Color(0xFF15803D),
                               ),
-                              SizedBox(width: 3),
+                              const SizedBox(width: 3),
                               Text(
-                                "Live GPS",
-                                style: TextStyle(
+                                _addressSourceBadgeLabel,
+                                style: const TextStyle(
                                   fontSize: 9,
                                   fontWeight: FontWeight.bold,
                                   color: Color(0xFF15803D),

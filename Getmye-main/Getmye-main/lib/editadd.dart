@@ -212,10 +212,21 @@ class _EditAddressPageState extends State<EditAddressPage> {
           await prefs.setString('customer_address_short', shortA);
           await prefs.setString('customer_address_full', fullA);
           await prefs.setString('active_order_customer_address', fullA);
+          await prefs.setBool('customer_address_is_manual', false);
           if (_latitude != null) await prefs.setDouble('customer_latitude', _latitude!);
           if (_longitude != null) await prefs.setDouble('customer_longitude', _longitude!);
-          if (isEdit && widget.address['add_id'] != null) {
-            await prefs.setString('active_delivery_add_id', widget.address['add_id'].toString());
+          try {
+            final resData = jsonDecode(response.body);
+            final savedAddId = resData['added']?['add_id']?.toString() ??
+                resData['updated']?['add_id']?.toString() ??
+                (isEdit ? widget.address['add_id']?.toString() : null);
+            if (savedAddId != null && savedAddId.isNotEmpty) {
+              await prefs.setString('active_delivery_add_id', savedAddId);
+            }
+          } catch (_) {
+            if (isEdit && widget.address['add_id'] != null) {
+              await prefs.setString('active_delivery_add_id', widget.address['add_id'].toString());
+            }
           }
         }
 

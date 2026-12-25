@@ -309,6 +309,7 @@ class _AddressScreenState extends State<AddressScreen> {
       await prefs.setDouble('customer_latitude', lat);
       await prefs.setDouble('customer_longitude', lng);
       await prefs.remove('active_delivery_add_id');
+      await prefs.setBool('customer_address_is_manual', false);
 
       // Also save to MongoDB if logged in
       if (userId != null && userId.isNotEmpty) {
@@ -410,26 +411,68 @@ class _AddressScreenState extends State<AddressScreen> {
     if (pincode.isNotEmpty && pincode.length >= 6) {
       fullA = "$fullA - $pincode";
     }
+    double? resolvedLat;
+    double? resolvedLng;
+    if (addr['latitude'] != null && addr['longitude'] != null) {
+      resolvedLat = (addr['latitude'] as num).toDouble();
+      resolvedLng = (addr['longitude'] as num).toDouble();
+    } else {
+      try {
+        final fullQuery = fullA.toLowerCase().contains('kumbakonam')
+            ? '$fullA, Tamil Nadu, India'
+            : '$fullA, Kumbakonam, Tamil Nadu, India';
+        final geoRes = await http
+            .get(
+              Uri.parse(
+                'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${Uri.encodeQueryComponent(fullQuery)}',
+              ),
+              headers: {'User-Agent': 'GetmyeApp/1.0 (contact@getmye.com)'},
+            )
+            .timeout(const Duration(seconds: 4));
+        if (geoRes.statusCode == 200) {
+          final data = jsonDecode(geoRes.body);
+          if (data is List && data.isNotEmpty) {
+            final lat = double.tryParse(data.first['lat']?.toString() ?? '');
+            final lng = double.tryParse(data.first['lon']?.toString() ?? '');
+            if (lat != null &&
+                lng != null &&
+                GeofenceService.isValidCoordinate(lat, lng)) {
+              resolvedLat = lat;
+              resolvedLng = lng;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (resolvedLat != null &&
+        resolvedLng != null &&
+        GeofenceService.isValidCoordinate(resolvedLat, resolvedLng) &&
+        !_isLocationInKumbakonam(resolvedLat, resolvedLng)) {
+      if (mounted) {
+        _showGeofenceRestrictionDialog();
+      }
+      return;
+    }
+
     final addId = addr['add_id']?.toString();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('customer_address_short', shortA);
     await prefs.setString('customer_address_full', fullA);
     await prefs.setString('active_order_customer_address', fullA);
+    await prefs.setBool('customer_address_is_manual', false);
     if (addId != null) {
       await prefs.setString('active_delivery_add_id', addId);
     }
 
-    if (addr['latitude'] != null && addr['longitude'] != null) {
-      final double aLat = (addr['latitude'] as num).toDouble();
-      final double aLng = (addr['longitude'] as num).toDouble();
-      if (!_isLocationInKumbakonam(aLat, aLng)) {
-        if (mounted) {
-          _showGeofenceRestrictionDialog();
-        }
-        return;
-      }
-      await prefs.setDouble('customer_latitude', aLat);
-      await prefs.setDouble('customer_longitude', aLng);
+    if (resolvedLat != null &&
+        resolvedLng != null &&
+        GeofenceService.isValidCoordinate(resolvedLat, resolvedLng)) {
+      await prefs.setDouble('customer_latitude', resolvedLat);
+      await prefs.setDouble('customer_longitude', resolvedLng);
+    } else {
+      await prefs.remove('customer_latitude');
+      await prefs.remove('customer_longitude');
     }
 
     final userId = prefs.getString('user_id');
@@ -1213,6 +1256,7 @@ class _EditAddressPageState extends State<EditAddressPage> {
           await prefs.setString('customer_address_short', shortA);
           await prefs.setString('customer_address_full', fullA);
           await prefs.setString('active_order_customer_address', fullA);
+          await prefs.setBool('customer_address_is_manual', false);
           if (_latitude != null) await prefs.setDouble('customer_latitude', _latitude!);
           if (_longitude != null) await prefs.setDouble('customer_longitude', _longitude!);
         }

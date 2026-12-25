@@ -105,6 +105,8 @@ Future<void> clearDeliveryPartnerActiveOrder({String? orderId}) async {
     await prefs.remove('active_order_customer_name');
     await prefs.remove('active_order_customer_phone');
     await prefs.remove('active_order_customer_address');
+    await prefs.remove('active_order_customer_latitude');
+    await prefs.remove('active_order_customer_longitude');
     await prefs.remove('active_order_item');
     await prefs.remove('active_order_budget');
     await prefs.remove('active_order_bill_sent');

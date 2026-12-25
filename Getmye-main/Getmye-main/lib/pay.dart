@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -267,14 +266,21 @@ class _PaymentPageState extends State<PaymentPage> {
     final savedMethod = prefs.getString('payment_method');
     final onlinePaid = prefs.getBool('is_online_paid') ?? false;
 
-    try {
-      final pos = await Geolocator.getLastKnownPosition();
-      if (pos != null && mounted) {
-        setState(() {
-          _customerLocation = LatLng(pos.latitude, pos.longitude);
-        });
-      }
-    } catch (_) {}
+    final savedCustLat =
+        prefs.getDouble('active_order_customer_latitude') ??
+        prefs.getDouble('customer_latitude');
+    final savedCustLng =
+        prefs.getDouble('active_order_customer_longitude') ??
+        prefs.getDouble('customer_longitude');
+    if (savedCustLat != null &&
+        savedCustLng != null &&
+        savedCustLat != 0.0 &&
+        savedCustLng != 0.0 &&
+        mounted) {
+      setState(() {
+        _customerLocation = LatLng(savedCustLat, savedCustLng);
+      });
+    }
 
     final String effectiveCurrentId = activeId ?? (orderId.isNotEmpty ? orderId : '');
     final savedBillImgs = effectiveCurrentId.isNotEmpty
@@ -362,6 +368,19 @@ class _PaymentPageState extends State<PaymentPage> {
                   : (prefs.getString('active_order_partner_phone') ?? ''));
 
           final dAddr = order['delivery_address'] ?? customerAddress;
+          final oLat = (order['customer_latitude'] as num?)?.toDouble();
+          final oLng = (order['customer_longitude'] as num?)?.toDouble();
+          if (oLat != null && oLng != null && oLat != 0.0 && oLng != 0.0) {
+            await prefs.setDouble('active_order_customer_latitude', oLat);
+            await prefs.setDouble('active_order_customer_longitude', oLng);
+            if (mounted &&
+                (_customerLocation.latitude != oLat ||
+                    _customerLocation.longitude != oLng)) {
+              setState(() {
+                _customerLocation = LatLng(oLat, oLng);
+              });
+            }
+          }
           final iName = order['item_name'] ?? itemName;
           int oQty = int.tryParse(order['quantity']?.toString() ?? '') ?? orderQuantity;
           final num gTot = order['grand_total'] ?? 0;

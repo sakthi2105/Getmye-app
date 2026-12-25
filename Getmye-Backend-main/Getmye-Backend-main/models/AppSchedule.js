@@ -21,11 +21,12 @@ const appScheduleSchema = new mongoose.Schema({
   },
   start_time: {
     type: String,
-    default: '12:30' // 24-hour format HH:mm
+    required: true,
+    default: '12:30' // Required 24-hour format HH:mm
   },
   end_time: {
     type: String,
-    default: '12:45' // 24-hour format HH:mm
+    default: '' // Optional 24-hour format HH:mm (empty = no auto close time)
   },
   manual_override: {
     type: String,

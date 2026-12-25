@@ -66,24 +66,25 @@ router.post('/create', async (req, res) => {
       return res.status(400).json({ error: 'user_id, delivery_address, and item_name are required' });
     }
 
+    const isWelcomeOffer = is_welcome_offer === true ||
+      order_type === 'welcome_offer' ||
+      (item_name && /welcome\s*offer|crushing\s*offer/i.test(item_name));
+
     const [isPublicStoreOpen, isTester] = await Promise.all([
       isPublicStoreOnline(),
       isTesterCustomer({ userId: user_id, phone: customer_phone })
     ]);
 
-    if (!isPublicStoreOpen && !isTester) {
+    // Operational window applies ONLY to offer orders; regular service stays open 24/7
+    if (isWelcomeOffer && !isPublicStoreOpen && !isTester) {
       return res.status(403).json({
         success: false,
-        error: 'STORE_CLOSED',
-        message: 'Orders are currently closed. Please check back when the store opens!'
+        error: 'OFFER_CLOSED',
+        message: 'Offer orders are currently closed. You can place a regular order anytime!'
       });
     }
 
-    const isTestOrder = !isPublicStoreOpen && isTester;
-
-    const isWelcomeOffer = is_welcome_offer === true ||
-      order_type === 'welcome_offer' ||
-      (item_name && /welcome\s*offer|crushing\s*offer/i.test(item_name));
+    const isTestOrder = isWelcomeOffer && !isPublicStoreOpen && isTester;
 
     // 0. Daily Offer Eligibility & Live Stock Check (resets daily at 12:00 AM IST; bypassed for closed-live test orders)
     if (isWelcomeOffer && !isTestOrder) {
