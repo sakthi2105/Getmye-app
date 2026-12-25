@@ -404,8 +404,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool get _shouldShowOfferPage {
     if (kDebugMode) {
-      // Local `flutter run` testing: show the offer page unless dismissed via "Go to Home"
-      return !_forceRegularHome;
+      // Local `flutter run` testing: show the offer page unless dismissed via "Go to Home",
+      // already claimed today, or confirmed sold out (stock == 0) by server.
+      return !_forceRegularHome &&
+          !_hasClaimedFirstOffer &&
+          (!_isOfferStockServerConfirmed || _remainingBiryaniCount > 0);
     }
     // Release/production users: show the offer page ONLY during admin-set time
     return _isStoreScheduleResolved &&
@@ -415,7 +418,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   bool get _shouldShowOfferSoldOutPopup {
-    if (kDebugMode) return false;
     final todayKey = _todayIstDateKey();
     return !showDeliveryDetails &&
         _isStoreScheduleResolved &&
@@ -430,9 +432,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _dismissOfferSoldOutPopup() {
     final todayKey = _todayIstDateKey();
-    if (_dismissedSoldOutIstDate == todayKey) return;
+    if (_dismissedSoldOutIstDate == todayKey && _forceRegularHome) return;
     setState(() {
       _dismissedSoldOutIstDate = todayKey;
+      _forceRegularHome = true;
     });
   }
 
@@ -5471,7 +5474,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: Column(
                         children: [
                           const Text(
-                            "Today's offer biriyani was sold.\nTry tomorrow!",
+                            "Today's orders were completed.\nTry tomorrow!",
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 19,
@@ -5656,7 +5659,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               Align(
                                 alignment: Alignment.topRight,
                                 child: InkWell(
-                                  onTap: () => Navigator.of(dialogCtx).pop(),
+                                  onTap: () {
+                                    if (mounted) {
+                                      setState(() {
+                                        _forceRegularHome = true;
+                                      });
+                                    }
+                                    if (dialogCtx.mounted) {
+                                      Navigator.of(dialogCtx).pop();
+                                    }
+                                  },
                                   borderRadius: BorderRadius.circular(20),
                                   child: Container(
                                     padding: const EdgeInsets.all(6),

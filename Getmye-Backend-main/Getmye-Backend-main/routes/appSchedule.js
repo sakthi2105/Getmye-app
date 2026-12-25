@@ -227,7 +227,7 @@ async function getOrCreateSchedule({ useCache = true } = {}) {
       start_date: '',
       end_date: '',
       start_time: '12:30',
-      end_time: '12:45',
+      end_time: '',
       manual_override: 'auto',
       offline_title: 'Orders Opening Soon',
       offline_message: "We are accepting today's orders strictly during our scheduled slot. Please check back when the timer reaches zero!"
