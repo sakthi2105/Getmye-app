@@ -309,6 +309,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool _isLocationDialogShowing = false;
   bool _isCheckingLocation = false;
+  bool _isFetchingLiveLocation = false;
+  DateTime? _lastLiveLocationFetchAt;
   bool _isSubmittingOrder = false;
   bool _isPaymentPageOpen = false;
   bool _showOrderForm = false;
@@ -971,7 +973,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       // Whenever customer returns to app from settings or background, check GPS & refresh exact location
-      _checkAndPromptLocationService();
+      if (!_isPaymentPageOpen) {
+        final bool shouldRunQuietly = showDeliveryDetails;
+        final bool fetchedVeryRecently =
+            _lastLiveLocationFetchAt != null &&
+            DateTime.now().difference(_lastLiveLocationFetchAt!).inSeconds < 10;
+        if (!fetchedVeryRecently || !_hasVerifiedCustomerCoords) {
+          _checkAndPromptLocationService(
+            silent: shouldRunQuietly,
+            forceOverrideAddress: !shouldRunQuietly,
+          );
+        }
+      }
       _loadActiveOfferBanner();
       _loadActiveSlidingBanners();
       _loadActiveQuickCravings();
@@ -985,14 +998,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  // 🛰️ Requirement: Check GPS ON/OFF & permissions every time user enters the app, and fetch exact location
-  Future<void> _checkAndPromptLocationService() async {
+  // 🛰️ Requirement: Check GPS ON/OFF & permissions every time user enters the app, and auto-fetch exact location
+  Future<void> _checkAndPromptLocationService({
+    bool silent = false,
+    bool forceOverrideAddress = true,
+  }) async {
     if (_isCheckingLocation) return;
     _isCheckingLocation = true;
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        if (mounted) {
+        if (mounted && !silent) {
           await _showTurnOnGPSDialog(
             title: "Turn On GPS Location",
             message:
@@ -1004,12 +1020,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
+      if (permission == LocationPermission.denied && !silent) {
         permission = await Geolocator.requestPermission();
       }
 
       if (permission == LocationPermission.deniedForever) {
-        if (mounted) {
+        if (mounted && !silent) {
           await _showTurnOnGPSDialog(
             title: "Location Permission Required",
             message:
@@ -1022,18 +1038,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       if (permission == LocationPermission.whileInUse ||
           permission == LocationPermission.always) {
-        // Location is enabled & permission granted: get live location
-        final prefs = await SharedPreferences.getInstance();
-        final savedShort = prefs.getString('customer_address_short');
-        final bool hasAddress =
-            savedShort != null &&
-            savedShort.isNotEmpty &&
-            savedShort != 'Detecting...' &&
-            savedShort != 'Current Location' &&
-            !savedShort.toLowerCase().contains('matthi') &&
-            !savedShort.toLowerCase().contains('mathi') &&
-            !savedShort.toLowerCase().contains('live gps');
-        await _requestLiveLocation(forceOverrideAddress: !hasAddress);
+        // Location is enabled & permission granted: auto-fetch live customer location on every app entry
+        await _requestLiveLocation(
+          silent: silent,
+          forceOverrideAddress: forceOverrideAddress,
+        );
       }
     } catch (e) {
       debugPrint("Customer location service check error: $e");
@@ -1394,14 +1403,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           assignedPartnerProfileImage = null;
         });
       }
-    }
-
-    // Only refresh live device GPS position if no valid address was previously saved
-    if (shortA == null ||
-        shortA.isEmpty ||
-        shortA == 'Detecting...' ||
-        shortA == 'Current Location') {
-      await _requestLiveLocation(silent: true, forceOverrideAddress: true);
     }
   }
 
@@ -2226,45 +2227,83 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     bool silent = false,
     bool forceOverrideAddress = true,
   }) async {
+    if (_isFetchingLiveLocation) return;
+    if (mounted) {
+      setState(() => _isFetchingLiveLocation = true);
+    } else {
+      _isFetchingLiveLocation = true;
+    }
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled && !silent && mounted) {
-        await _showTurnOnGPSDialog(
-          title: "Turn On GPS Location",
-          message: "Please turn ON device GPS to detect your live location.",
-        );
+      if (!serviceEnabled) {
+        if (!silent && mounted) {
+          await _showTurnOnGPSDialog(
+            title: "Turn On GPS Location",
+            message: "Please turn ON device GPS to detect your live location.",
+          );
+        }
         return;
       }
 
       LocationPermission permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
+        if (silent) return;
         permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.deniedForever) {
+        if (!silent && mounted) {
+          await _showTurnOnGPSDialog(
+            title: "Location Permission Required",
+            message:
+                "Location permission is disabled for Getmye. Please enable it in device settings to accurately detect your delivery address.",
+            isPermissionSettings: true,
+          );
+        }
+        return;
       }
 
       if (permission == LocationPermission.whileInUse ||
           permission == LocationPermission.always) {
+        Position? lastKnown;
         Position? position;
-        // 1. Fast instant fix from last known position
+        // 1. Fast instant fix from last known position (fallback if GPS times out)
         try {
-          position = await Geolocator.getLastKnownPosition();
+          lastKnown = await Geolocator.getLastKnownPosition();
+          position = lastKnown;
         } catch (_) {}
 
-        // 2. High-accuracy live fix
+        // 2. High-accuracy live GPS fix
         try {
           final livePos = await Geolocator.getCurrentPosition(
             desiredAccuracy: LocationAccuracy.high,
             timeLimit: const Duration(seconds: 8),
           );
           position = livePos;
-        } catch (_) {}
+        } catch (_) {
+          // 3. Fallback to medium/network accuracy for indoor or weak GPS lock
+          try {
+            final networkPos = await Geolocator.getCurrentPosition(
+              desiredAccuracy: LocationAccuracy.medium,
+              timeLimit: const Duration(seconds: 6),
+            );
+            position = networkPos;
+          } catch (_) {
+            position ??= lastKnown;
+          }
+        }
 
         if (position == null) return;
         final curPos = position;
+        _lastLiveLocationFetchAt = DateTime.now();
 
         final prefs = await SharedPreferences.getInstance();
         await prefs.setDouble('customer_latitude', curPos.latitude);
         await prefs.setDouble('customer_longitude', curPos.longitude);
 
+        final bool inServiceArea = _isLocationInKumbakonam(
+          curPos.latitude,
+          curPos.longitude,
+        );
         if (mounted) {
           setState(() {
             _customerLocation = LatLng(curPos.latitude, curPos.longitude);
@@ -2277,8 +2316,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               curPos.longitude + 0.003,
             );
           });
-          if (!silent &&
-              !_isLocationInKumbakonam(curPos.latitude, curPos.longitude)) {
+          if (!silent && !inServiceArea) {
             _showGeofenceRestrictionDialog();
           }
         }
@@ -2438,7 +2476,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             area.toLowerCase().contains('live gps'))
           area = '';
 
-        if (city.isEmpty) city = 'Kumbakonam';
+        if (city.isEmpty) {
+          if (inServiceArea) {
+            city = 'Kumbakonam';
+          } else if (district.isNotEmpty) {
+            city = district;
+          } else if (state.isNotEmpty) {
+            city = state;
+          } else {
+            city = 'Current Location';
+          }
+        }
 
         // 🌟 Swiggy-style Primary Header (Short Location)
         // Swiggy rule: Show the most specific identifier (Street / Landmark), NOT a cluttered concatenation
@@ -2490,6 +2538,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           await prefs.setString('customer_address_short', shortA);
           await prefs.setString('customer_address_full', fullA);
           await prefs.setString('active_order_customer_address', fullA);
+          await prefs.remove('active_delivery_add_id');
 
           if (mounted) {
             setState(() {
@@ -2502,6 +2551,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } catch (e) {
       debugPrint("Live location notice: $e");
+    } finally {
+      if (mounted) {
+        setState(() => _isFetchingLiveLocation = false);
+      } else {
+        _isFetchingLiveLocation = false;
+      }
     }
   }
 
@@ -3057,6 +3112,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       setState(() {
                                         _currentAddressShort = val;
                                         _currentAddressFull = val;
+                                        _deliveryLocationController.text = val;
                                       });
                                     }
                                     if (modalCtx.mounted)
@@ -3346,6 +3402,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           setState(() {
                                             _currentAddressShort = shortA;
                                             _currentAddressFull = fullA;
+                                            _deliveryLocationController.text =
+                                                fullA;
                                           });
                                         }
 
@@ -3768,11 +3826,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      color: Colors.white70,
-                      size: 20,
-                    ),
+                    if (_isFetchingLiveLocation)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 2),
+                        child: SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.white70,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        color: Colors.white70,
+                        size: 20,
+                      ),
                   ],
                 ),
                 Text(

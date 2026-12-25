@@ -525,12 +525,14 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                             const Icon(Icons.inventory_2_outlined, size: 36, color: AdminColors.textMuted),
                             const SizedBox(height: 10),
                             Text(
-                              selectedSide == 'today' ? "No Orders Placed Today" : 'No Orders Found',
+                              selectedSide == 'today' && selectedFilter == 'all' && searchQuery.trim().isEmpty
+                                  ? "No Orders Placed Today"
+                                  : 'No Orders Found',
                               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              selectedSide == 'today'
+                              selectedSide == 'today' && selectedFilter == 'all' && searchQuery.trim().isEmpty
                                   ? 'New orders received today will automatically appear here.'
                                   : 'No customer orders match this filter or search criteria.',
                               style: const TextStyle(fontSize: 12, color: AdminColors.textSecondary),

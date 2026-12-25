@@ -1631,7 +1631,9 @@ router.get('/admin/all', async (req, res) => {
 
     if (status && status !== 'all') {
       if (status === 'remaining' || status === 'active_pending') {
-        filter.status = { $in: ['pending', 'accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] };
+        filter.status = { $in: ['pending', 'accepted', 'queued_accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] };
+      } else if (status === 'accepted') {
+        filter.status = { $in: ['accepted', 'queued_accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] };
       } else {
         filter.status = status;
       }
