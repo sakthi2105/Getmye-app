@@ -707,13 +707,33 @@ async function checkAndReassignExpiredOrders() {
             const cancelReasonCode = stats.zero_online
               ? 'zero_online'
               : (stats.all_busy ? 'all_busy' : 'no_partner_available');
-            console.log(`🛑 [Order Dispatch] Order ${order.order_id}: No available partners (${cancelReasonCode}). Auto-cancelling...`);
-            order.status = 'cancelled';
-            order.cancel_reason = cancelReasonCode;
-            order.current_assigned_partner_id = null;
-            order.assignment_expires_at = null;
-            order.cancelled_at = now;
-            order.cancelled_by = 'system_no_partner';
+
+            // Atomically cancel only if still pending & unassigned so a concurrent partner accept is never overwritten
+            const cancelledOrderDoc = await Order.findOneAndUpdate(
+              { _id: order._id, status: 'pending', partner_id: null },
+              {
+                $set: {
+                  status: 'cancelled',
+                  cancel_reason: cancelReasonCode,
+                  current_assigned_partner_id: null,
+                  assignment_expires_at: null,
+                  cancelled_at: now,
+                  cancelled_by: 'system_no_partner',
+                  declined_partners: order.declined_partners || [],
+                  timed_out_partners: order.timed_out_partners || [],
+                  assignment_history: order.assignment_history || []
+                }
+              },
+              { returnDocument: 'after' }
+            );
+
+            if (!cancelledOrderDoc) {
+              console.log(`🛡️ [Order Dispatch] Order ${order.order_id} was already accepted before auto-cancel (${cancelReasonCode}); skipping cancel.`);
+              continue;
+            }
+
+            console.log(`🛑 [Order Dispatch] Order ${order.order_id}: No available partners (${cancelReasonCode}). Auto-cancelled.`);
+            order = cancelledOrderDoc;
 
             // Save DB notification for customer so "No Delivery Partner Available" is always delivered
             if (order.user_id) {
@@ -777,7 +797,9 @@ async function checkAndReassignExpiredOrders() {
             }
           }
         }
-        await order.save();
+        if (order.status !== 'cancelled') {
+          await order.save();
+        }
         reassignedCount++;
 
         if (timedOutPartnerId && (!nextPartner || !partnerIdsMatch(timedOutPartnerId, nextPartner.partner_id))) {

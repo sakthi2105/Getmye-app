@@ -1010,7 +1010,10 @@ class AppNotificationService {
       final itemName = order['item_name']?.toString() ?? 'Food Order';
       final custName = order['customer_name']?.toString() ?? 'Customer';
       final address = order['delivery_address']?.toString() ?? '';
-      final budget = (order['budget'] as num?)?.toDouble() ?? 150.0;
+      final isOffer = order['is_welcome_offer'] == true ||
+          (order['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+          (order['order_type'] ?? '').toString().toLowerCase() == 'offer';
+      final budget = (order['budget'] as num?)?.toDouble() ?? (isOffer ? 0.0 : 150.0);
 
       AlarmService.startAlarm(
         orderId: orderId,

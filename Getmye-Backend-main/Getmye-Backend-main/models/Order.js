@@ -282,6 +282,10 @@ const OrderSchema = new mongoose.Schema({
   offer_stock_decremented: {
     type: Boolean,
     default: false
+  },
+  client_request_id: {
+    type: String,
+    default: undefined
   }
 }, {
   collection: 'orders',
@@ -296,5 +300,6 @@ OrderSchema.index({ status: 1, assignment_expires_at: 1 });
 OrderSchema.index({ status: 1, created_at: -1 });
 OrderSchema.index({ status: 1, cancelled_at: -1 });
 OrderSchema.index({ created_at: -1 });
+OrderSchema.index({ client_request_id: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Order', OrderSchema);

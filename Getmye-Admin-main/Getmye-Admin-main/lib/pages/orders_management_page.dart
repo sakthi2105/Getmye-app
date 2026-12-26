@@ -28,9 +28,12 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   bool isLoading = true;
   String selectedSide = 'today'; // 'today', 'week', 'month', 'total'
   String selectedFilter = 'all';
+  String selectedDeliveredType = 'all'; // 'all', 'regular', 'offer'
   String searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _expandedOrderIds = {};
+  int _regularVisibleLimit = 25;
+  int _offerVisibleLimit = 25;
 
   int get todayOrdersCount => _todayOrdersCount;
   int get todayRemainingCount => _todayRemainingCount;
@@ -51,6 +54,21 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
 
   String _orderStatus(dynamic ord) {
     return (ord is Map ? (ord['status'] ?? '') : '').toString().toLowerCase();
+  }
+
+  bool _isOfferOrder(dynamic ord) {
+    if (ord is! Map) return false;
+    final isWelcome = ord['is_welcome_offer'];
+    if (isWelcome == true || isWelcome?.toString().toLowerCase() == 'true') {
+      return true;
+    }
+    final orderType = (ord['order_type'] ?? '').toString().toLowerCase();
+    if (orderType == 'welcome_offer') return true;
+    final itemName = (ord['item_name'] ?? '').toString().toLowerCase();
+    if (RegExp(r'welcome\s*offer|crushing\s*offer').hasMatch(itemName)) {
+      return true;
+    }
+    return false;
   }
 
   bool _isPartnerAccepted(dynamic ord) {
@@ -88,7 +106,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     setState(() {
       selectedSide = tf;
       selectedFilter = 'all';
+      selectedDeliveredType = 'all';
       _visibleLimit = 25;
+      _regularVisibleLimit = 25;
+      _offerVisibleLimit = 25;
     });
     fetchOrders();
   }
@@ -277,7 +298,36 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     }
   }
 
+  bool _matchesSearch(dynamic ord) {
+    if (searchQuery.trim().isEmpty) return true;
+    final q = searchQuery.toLowerCase().trim();
+    final id = (ord['order_id'] ?? '').toString().toLowerCase();
+    final customer = (ord['customer_name'] ?? '').toString().toLowerCase();
+    final phone = (ord['customer_phone'] ?? '').toString().toLowerCase();
+    final item = (ord['item_name'] ?? '').toString().toLowerCase();
+    final partner = (ord['partner_name'] ?? '').toString().toLowerCase();
+    return id.contains(q) || customer.contains(q) || phone.contains(q) || item.contains(q) || partner.contains(q);
+  }
+
+  List<dynamic> get deliveredOrders {
+    return orders.where((ord) => _orderStatus(ord) == 'delivered' && _matchesSearch(ord)).toList();
+  }
+
+  List<dynamic> get regularDeliveredOrders {
+    return deliveredOrders.where((ord) => !_isOfferOrder(ord)).toList();
+  }
+
+  List<dynamic> get offerDeliveredOrders {
+    return deliveredOrders.where((ord) => _isOfferOrder(ord)).toList();
+  }
+
   List<dynamic> get filteredOrders {
+    if (selectedFilter == 'delivered') {
+      if (selectedDeliveredType == 'regular') return regularDeliveredOrders;
+      if (selectedDeliveredType == 'offer') return offerDeliveredOrders;
+      return deliveredOrders;
+    }
+
     final statusFiltered = orders.where((ord) {
       if (selectedFilter == 'all') return true;
       final status = _orderStatus(ord);
@@ -287,16 +337,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
       return status == selectedFilter;
     });
 
-    if (searchQuery.trim().isEmpty) return statusFiltered.toList();
-    final q = searchQuery.toLowerCase().trim();
-    return statusFiltered.where((ord) {
-      final id = (ord['order_id'] ?? '').toString().toLowerCase();
-      final customer = (ord['customer_name'] ?? '').toString().toLowerCase();
-      final phone = (ord['customer_phone'] ?? '').toString().toLowerCase();
-      final item = (ord['item_name'] ?? '').toString().toLowerCase();
-      final partner = (ord['partner_name'] ?? '').toString().toLowerCase();
-      return id.contains(q) || customer.contains(q) || phone.contains(q) || item.contains(q) || partner.contains(q);
-    }).toList();
+    return statusFiltered.where(_matchesSearch).toList();
   }
 
   String _formatDate(dynamic timestamp) {
@@ -586,12 +627,16 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                               const SizedBox(width: 8),
                               _buildFilterChip('accepted', 'Accepted / In Transit'),
                               const SizedBox(width: 8),
-                              _buildFilterChip('delivered', 'Delivered'),
+                              _buildFilterChip('delivered', '✅ Delivered (${orders.where((o) => _orderStatus(o) == 'delivered').length})'),
                               const SizedBox(width: 8),
                               _buildFilterChip('cancelled', 'Cancelled'),
                             ],
                     ),
                   ),
+                  if (selectedFilter == 'delivered') ...[
+                    const SizedBox(height: 12),
+                    _buildDeliveredSplitBar(),
+                  ],
                   const SizedBox(height: 16),
 
                   // Header with Count
@@ -692,7 +737,33 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                         ),
                       ),
                     )
-                  else ...[
+                  else if (selectedFilter == 'delivered' && selectedDeliveredType == 'all') ...[
+                    _buildDeliveredSeparatedSection(
+                      title: 'Regular Home Page Orders',
+                      subtitle: 'Orders placed from the regular home page',
+                      icon: Icons.home_rounded,
+                      accentColor: const Color(0xFF2563EB),
+                      bgColor: const Color(0xFFEFF6FF),
+                      borderColor: const Color(0xFFBFDBFE),
+                      sectionOrders: regularDeliveredOrders,
+                      visibleLimit: _regularVisibleLimit,
+                      onLoadMore: () => setState(() => _regularVisibleLimit += 25),
+                      emptyText: 'No regular home page orders delivered in this period.',
+                    ),
+                    const SizedBox(height: 20),
+                    _buildDeliveredSeparatedSection(
+                      title: '0₹ Offer Page Orders',
+                      subtitle: 'Orders placed from the 0₹ welcome/crushing offer page',
+                      icon: Icons.local_offer_rounded,
+                      accentColor: const Color(0xFFB45309),
+                      bgColor: const Color(0xFFFEF3C7),
+                      borderColor: const Color(0xFFFCD34D),
+                      sectionOrders: offerDeliveredOrders,
+                      visibleLimit: _offerVisibleLimit,
+                      onLoadMore: () => setState(() => _offerVisibleLimit += 25),
+                      emptyText: 'No 0₹ offer page orders delivered in this period.',
+                    ),
+                  ] else ...[
                     ListView.separated(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
@@ -790,7 +861,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
         if (val) {
           setState(() {
             selectedFilter = filter;
+            selectedDeliveredType = 'all';
             _visibleLimit = 25;
+            _regularVisibleLimit = 25;
+            _offerVisibleLimit = 25;
           });
         }
       },
@@ -803,6 +877,231 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
       ),
       side: BorderSide(color: isSelected ? AdminColors.primary : AdminColors.border),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    );
+  }
+
+  Widget _buildDeliveredSplitBar() {
+    final totalCount = deliveredOrders.length;
+    final regularCount = regularDeliveredOrders.length;
+    final offerCount = offerDeliveredOrders.length;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AdminColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Delivered Order Source',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: AdminColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildDeliveredTypeChip(
+                  type: 'all',
+                  label: 'All Separated ($totalCount)',
+                  icon: Icons.view_agenda_rounded,
+                  activeColor: AdminColors.primaryDark,
+                  activeBg: AdminColors.primaryLight,
+                ),
+                const SizedBox(width: 8),
+                _buildDeliveredTypeChip(
+                  type: 'regular',
+                  label: 'Regular Home Page ($regularCount)',
+                  icon: Icons.home_rounded,
+                  activeColor: const Color(0xFF2563EB),
+                  activeBg: const Color(0xFFEFF6FF),
+                ),
+                const SizedBox(width: 8),
+                _buildDeliveredTypeChip(
+                  type: 'offer',
+                  label: '0₹ Offer Page ($offerCount)',
+                  icon: Icons.local_offer_rounded,
+                  activeColor: const Color(0xFFB45309),
+                  activeBg: const Color(0xFFFEF3C7),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeliveredTypeChip({
+    required String type,
+    required String label,
+    required IconData icon,
+    required Color activeColor,
+    required Color activeBg,
+  }) {
+    final isSelected = selectedDeliveredType == type;
+    return InkWell(
+      onTap: () {
+        if (selectedDeliveredType != type) {
+          setState(() {
+            selectedDeliveredType = type;
+            _visibleLimit = 25;
+          });
+        }
+      },
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected ? activeBg : const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected ? activeColor : AdminColors.border,
+            width: isSelected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: isSelected ? activeColor : AdminColors.textSecondary),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: isSelected ? activeColor : AdminColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDeliveredSeparatedSection({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color accentColor,
+    required Color bgColor,
+    required Color borderColor,
+    required List<dynamic> sectionOrders,
+    required int visibleLimit,
+    required VoidCallback onLoadMore,
+    required String emptyText,
+  }) {
+    final displayCount = sectionOrders.length > visibleLimit ? visibleLimit : sectionOrders.length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: borderColor),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 18, color: accentColor),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: accentColor,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AdminColors.textSecondary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: borderColor),
+                ),
+                child: Text(
+                  '${sectionOrders.length}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w900,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (sectionOrders.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AdminColors.border),
+            ),
+            child: Text(
+              emptyText,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12.5, color: AdminColors.textSecondary),
+            ),
+          )
+        else ...[
+          ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: displayCount,
+            separatorBuilder: (_, __) => const SizedBox(height: 12),
+            itemBuilder: (context, index) => _buildOrderCard(sectionOrders[index]),
+          ),
+          if (sectionOrders.length > visibleLimit) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: OutlinedButton.icon(
+                onPressed: onLoadMore,
+                icon: const Icon(Icons.expand_more_rounded),
+                label: Text(
+                  'Load More $title (${sectionOrders.length - visibleLimit} remaining)',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ],
     );
   }
 
@@ -884,6 +1183,22 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _isOfferOrder(ord) ? const Color(0xFFFEF3C7) : const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _isOfferOrder(ord) ? '0₹ OFFER' : 'HOME PAGE',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: _isOfferOrder(ord) ? const Color(0xFFB45309) : const Color(0xFF2563EB),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(12)),
@@ -1295,7 +1610,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
           setState(() {
             selectedSide = id;
             selectedFilter = 'all';
+            selectedDeliveredType = 'all';
             _visibleLimit = 25;
+            _regularVisibleLimit = 25;
+            _offerVisibleLimit = 25;
           });
           fetchOrders();
         }

@@ -1117,7 +1117,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           final itemName = firstOrder['item_name']?.toString() ?? 'Food Order';
           final custName = firstOrder['customer_name']?.toString() ?? 'Customer';
           final addr = firstOrder['delivery_address']?.toString() ?? '';
-          final budget = (firstOrder['budget'] as num?)?.toDouble() ?? 150.0;
+          final isOffer = firstOrder['is_welcome_offer'] == true ||
+              (firstOrder['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+              (firstOrder['order_type'] ?? '').toString().toLowerCase() == 'offer';
+          final budget = (firstOrder['budget'] as num?)?.toDouble() ?? (isOffer ? 0.0 : 150.0);
 
           int firstOrderQty = int.tryParse(firstOrder['quantity']?.toString() ?? '') ?? 1;
           if (firstOrderQty <= 1 && firstOrder['items'] is List && (firstOrder['items'] as List).isNotEmpty) {
@@ -1178,7 +1181,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     final orderId = order['order_id']?.toString() ?? '';
     _currentIncomingModalOrderId = orderId;
     final itemName = order['item_name']?.toString() ?? 'Food Order';
-    final budget = order['budget']?.toString() ?? '150';
+    final isOffer = order['is_welcome_offer'] == true ||
+        (order['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+        (order['order_type'] ?? '').toString().toLowerCase() == 'offer';
+    final budget = order['budget']?.toString() ?? (isOffer ? '0' : '150');
     final customerName = order['customer_name']?.toString() ?? 'Customer';
     final customerPhone = order['customer_phone']?.toString() ?? '';
     final address = order['delivery_address']?.toString() ?? 'Customer Delivery Location';
@@ -1189,7 +1195,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         orderQuantity = int.tryParse(f['quantity'].toString()) ?? orderQuantity;
       }
     }
-    final double parsedBudget = double.tryParse(budget) ?? 150.0;
+    final double parsedBudget = double.tryParse(budget) ?? (isOffer ? 0.0 : 150.0);
     if (orderQuantity <= 1 && parsedBudget > 65 && (parsedBudget.toInt() % 65 == 0) && itemName.toLowerCase().contains('65')) {
       orderQuantity = (parsedBudget / 65).round();
     }
@@ -1677,6 +1683,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               }
                             } else {
                               acceptSuccess = false;
+                              String failMsg = "Order is no longer available or was cancelled by customer.";
                               try {
                                 final resData = jsonDecode(acceptRes.body);
                                 final isCancelled = resData['cancelled'] == true ||
@@ -1701,12 +1708,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                   _checkPendingOrders();
                                   return;
                                 }
+                                final errCode = (resData['error'] ?? '').toString();
+                                if (errCode == 'ORDER_NOT_AVAILABLE') {
+                                  failMsg = "Order timed out or was assigned to another partner.";
+                                } else if (resData['message'] != null && resData['message'].toString().trim().isNotEmpty) {
+                                  failMsg = resData['message'].toString();
+                                }
                               } catch (_) {}
 
                               if (mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text("Order is no longer available or was cancelled by customer."),
+                                  SnackBar(
+                                    content: Text(failMsg),
                                     backgroundColor: Color(0xFFDC2626),
                                   ),
                                 );
@@ -3548,8 +3561,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     final customerPhone = o['customer_phone']?.toString() ?? '';
     final address = o['delivery_address']?.toString() ?? 'Customer Delivery Location';
     final itemName = o['item_name']?.toString() ?? 'Food Item';
-    final budgetStr = o['budget']?.toString() ?? '150';
-    final budget = double.tryParse(budgetStr) ?? 150.0;
+    final isOffer = o['is_welcome_offer'] == true ||
+        (o['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+        (o['order_type'] ?? '').toString().toLowerCase() == 'offer';
+    final budgetStr = o['budget']?.toString() ?? (isOffer ? '0' : '150');
+    final budget = double.tryParse(budgetStr) ?? (isOffer ? 0.0 : 150.0);
     final status = o['status']?.toString() ?? 'Accepted';
     final double? custLat = (o['customer_latitude'] as num?)?.toDouble();
     final double? custLng = (o['customer_longitude'] as num?)?.toDouble();

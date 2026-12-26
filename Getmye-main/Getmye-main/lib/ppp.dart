@@ -4816,6 +4816,110 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  /// Sends an order-create request with a single stable client_request_id,
+  /// retrying up to 2 times (1.5s, 2.5s) on transient 502/503/504/network/timeout errors,
+  /// and returning a safe friendly error instead of throwing FormatException on HTML/text 502 bodies.
+  Future<({bool success, Map<String, dynamic>? data, String? errorMessage, bool isGeofenceErr})>
+      _postOrderCreateWithRetry(Map<String, dynamic> basePayload) async {
+    final clientReqId =
+        'REQ-${DateTime.now().millisecondsSinceEpoch}-${1000 + Random().nextInt(9000)}';
+    final payload = Map<String, dynamic>.from(basePayload)
+      ..['client_request_id'] = clientReqId;
+    final encodedBody = jsonEncode(payload);
+
+    const retryDelaysMs = [1500, 2500];
+    const transientStatuses = {502, 503, 504, 520, 521, 522, 524};
+    const friendlyBusyMsg =
+        'Server is busy right now. Please try again in a few seconds.';
+
+    for (int attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      try {
+        final res = await http
+            .post(
+              ApiConfig.orderCreate,
+              headers: {'Content-Type': 'application/json'},
+              body: encodedBody,
+            )
+            .timeout(const Duration(seconds: 15));
+
+        Map<String, dynamic>? parsed;
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map<String, dynamic>) {
+            parsed = decoded;
+          } else if (decoded is Map) {
+            parsed = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {
+          parsed = null;
+        }
+
+        if ((res.statusCode == 200 || res.statusCode == 201) && parsed != null) {
+          return (
+            success: true,
+            data: parsed,
+            errorMessage: null,
+            isGeofenceErr: false,
+          );
+        }
+
+        final isTransient =
+            transientStatuses.contains(res.statusCode) || parsed == null;
+        if (isTransient) {
+          if (attempt < retryDelaysMs.length) {
+            await Future.delayed(Duration(milliseconds: retryDelaysMs[attempt]));
+            continue;
+          }
+          return (
+            success: false,
+            data: null,
+            errorMessage: friendlyBusyMsg,
+            isGeofenceErr: false,
+          );
+        }
+
+        // Business / validation error (e.g. OFFER_OUT_OF_STOCK, OFFER_ALREADY_CLAIMED_TODAY, GEOFENCE_RESTRICTION):
+        // Do NOT retry; return the server's message immediately.
+        final isGeofenceErr =
+            parsed['error'] == 'GEOFENCE_RESTRICTION' ||
+            (parsed['message'] != null &&
+                parsed['message'].toString().contains(
+                      'unavailable in your location',
+                    ));
+        final errMsg =
+            (parsed['message'] ??
+                    parsed['error'] ??
+                    'Failed to create order on server')
+                .toString();
+        return (
+          success: false,
+          data: parsed,
+          errorMessage: errMsg,
+          isGeofenceErr: isGeofenceErr,
+        );
+      } catch (e) {
+        debugPrint("Order creation attempt ${attempt + 1} error: $e");
+        if (attempt < retryDelaysMs.length) {
+          await Future.delayed(Duration(milliseconds: retryDelaysMs[attempt]));
+          continue;
+        }
+        return (
+          success: false,
+          data: null,
+          errorMessage: friendlyBusyMsg,
+          isGeofenceErr: false,
+        );
+      }
+    }
+
+    return (
+      success: false,
+      data: null,
+      errorMessage: friendlyBusyMsg,
+      isGeofenceErr: false,
+    );
+  }
+
   Future<void> _executeConfirmFirstTimeOfferOrder({
     required String offerTitle,
     required double offerPrice,
@@ -4857,29 +4961,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     _isSubmittingOrder = true;
     try {
-      final res = await http
-          .post(
-            ApiConfig.orderCreate,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'user_id': userId,
-              'customer_name': custName,
-              'customer_phone': custPhone,
-              'delivery_address': custAddr,
-              'item_name': offerTitle,
-              'quantity': 1,
-              'budget': offerPrice,
-              'cod_otp': customerFixedOtp,
-              'customer_latitude': safeLat,
-              'customer_longitude': safeLng,
-              'is_welcome_offer': true,
-              'order_type': 'welcome_offer',
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final result = await _postOrderCreateWithRetry({
+        'user_id': userId,
+        'customer_name': custName,
+        'customer_phone': custPhone,
+        'delivery_address': custAddr,
+        'item_name': offerTitle,
+        'quantity': 1,
+        'budget': offerPrice,
+        'cod_otp': customerFixedOtp,
+        'customer_latitude': safeLat,
+        'customer_longitude': safeLng,
+        'is_welcome_offer': true,
+        'order_type': 'welcome_offer',
+      });
 
-      if (res.statusCode == 200 || res.statusCode == 201) {
-        final data = jsonDecode(res.body);
+      if (result.success && result.data != null) {
+        final data = result.data!;
         if (data['order'] != null) {
           if (data['order']['order_id'] != null) {
             newOrderId = data['order']['order_id'];
@@ -4890,29 +4988,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
         }
       } else {
-        final data = jsonDecode(res.body);
-        final isGeofenceErr =
-            data['error'] == 'GEOFENCE_RESTRICTION' ||
-            (data['message'] != null &&
-                data['message'].toString().contains(
-                  'unavailable in your location',
-                ));
         if (mounted) {
           if (sheetContext.mounted && Navigator.canPop(sheetContext)) {
             Navigator.pop(sheetContext);
           }
-          if (isGeofenceErr) {
+          if (result.isGeofenceErr) {
             _showGeofenceRestrictionDialog(
-              message: data['message']?.toString(),
+              message: result.data?['message']?.toString(),
             );
           } else {
-            final errMsg =
-                data['message'] ??
-                data['error'] ??
-                'Failed to create order on server';
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text(errMsg),
+                content: Text(
+                  result.errorMessage ??
+                      'Server is busy right now. Please try again in a few seconds.',
+                ),
                 backgroundColor: AppColors.danger,
                 behavior: SnackBarBehavior.floating,
               ),
@@ -4921,21 +5011,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         return;
       }
-    } catch (e) {
-      debugPrint("Backend order creation error: $e");
-      if (mounted) {
-        if (sheetContext.mounted && Navigator.canPop(sheetContext)) {
-          Navigator.pop(sheetContext);
-        }
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Cannot connect to server: $e'),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-      return;
     } finally {
       _isSubmittingOrder = false;
     }
@@ -8380,30 +8455,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         shopPref.isNotEmpty ? "$itemText (Shop: $shopPref)" : itemText;
 
     try {
-      final res = await http
-          .post(
-            ApiConfig.orderCreate,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'user_id': userId,
-              'customer_name': custName,
-              'customer_phone': custPhone,
-              'delivery_address': custAddr,
-              'item_name': effectiveItemName,
-              'preferred_shop': shopPref,
-              'quantity': 1,
-              'budget': budgetVal,
-              'cod_otp': customerFixedOtp,
-              'customer_latitude': orderLat,
-              'customer_longitude': orderLng,
-              'is_welcome_offer': false,
-              'order_type': 'regular',
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+      final result = await _postOrderCreateWithRetry({
+        'user_id': userId,
+        'customer_name': custName,
+        'customer_phone': custPhone,
+        'delivery_address': custAddr,
+        'item_name': effectiveItemName,
+        'preferred_shop': shopPref,
+        'quantity': 1,
+        'budget': budgetVal,
+        'cod_otp': customerFixedOtp,
+        'customer_latitude': orderLat,
+        'customer_longitude': orderLng,
+        'is_welcome_offer': false,
+        'order_type': 'regular',
+      });
 
-      if (res.statusCode == 200 || res.statusCode == 201) {
-        final data = jsonDecode(res.body);
+      if (result.success && result.data != null) {
+        final data = result.data!;
         if (data['order'] != null) {
           if (data['order']['order_id'] != null) {
             newOrderId = data['order']['order_id'];
@@ -8414,30 +8483,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
         }
       } else {
-        final data = jsonDecode(res.body);
-        final isGeofenceErr =
-            data['error'] == 'GEOFENCE_RESTRICTION' ||
-            (data['message'] != null &&
-                data['message'].toString().contains(
-                  'unavailable in your location',
-                ));
         if (mounted) {
           setState(() {
             isSearchingRider = false;
             showDeliveryDetails = false;
           });
-          if (isGeofenceErr) {
+          if (result.isGeofenceErr) {
             _showGeofenceRestrictionDialog(
-              message: data['message']?.toString(),
+              message: result.data?['message']?.toString(),
             );
           } else {
-            final errMsg =
-                data['message'] ??
-                data['error'] ??
-                'Failed to create order on server';
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text(errMsg),
+                content: Text(
+                  result.errorMessage ??
+                      'Server is busy right now. Please try again in a few seconds.',
+                ),
                 backgroundColor: AppColors.danger,
                 behavior: SnackBarBehavior.floating,
               ),
@@ -8446,22 +8507,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         return;
       }
-    } catch (e) {
-      debugPrint("Backend order creation error: $e");
-      if (mounted) {
-        setState(() {
-          isSearchingRider = false;
-          showDeliveryDetails = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Cannot connect to server: $e'),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-      return;
     } finally {
       _isSubmittingOrder = false;
     }
@@ -9279,6 +9324,81 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final bool wasOfferOrder =
         (prefs.getBool('active_order_is_welcome_offer') ?? false) ||
         !_hasClaimedFirstOffer;
+    // 1. Ask backend to cancel ONLY if still pending; abort if a partner already accepted
+    bool alreadyAcceptedByPartner = false;
+    Map<String, dynamic>? acceptedOrderData;
+    try {
+      final cancelRes = await http
+          .post(
+            ApiConfig.orderCancel,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'order_id': orderId,
+              'cancel_reason': message,
+              'cancelled_by': 'system_no_partner',
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
+
+      if (cancelRes.statusCode == 200 || cancelRes.statusCode == 409) {
+        final decoded = jsonDecode(cancelRes.body);
+        if (decoded is Map<String, dynamic>) {
+          final ord = decoded['order'];
+          final ordStatus = (ord is Map ? (ord['status'] ?? '') : '').toString().toLowerCase();
+          final hasPartner = ord is Map &&
+              (ord['partner_id'] ?? '').toString().trim().isNotEmpty &&
+              (ord['partner_id'] ?? '').toString().trim().toLowerCase() != 'null';
+          const activeStatuses = {
+            'accepted',
+            'queued_accepted',
+            'purchasing_food',
+            'bill_sent',
+            'picked_up',
+            'in_transit',
+          };
+          if (decoded['already_accepted'] == true ||
+              decoded['error'] == 'ORDER_ALREADY_ACCEPTED' ||
+              activeStatuses.contains(ordStatus) ||
+              (hasPartner && ordStatus != 'cancelled')) {
+            alreadyAcceptedByPartner = true;
+            if (ord is Map<String, dynamic>) {
+              acceptedOrderData = ord;
+            } else if (ord is Map) {
+              acceptedOrderData = Map<String, dynamic>.from(ord);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint("Auto cancel check error: $e");
+    }
+
+    if (alreadyAcceptedByPartner) {
+      debugPrint("🛡️ Order $orderId already accepted by partner; syncing tracking UI instead of cancelling.");
+      await prefs.setBool('has_active_order', true);
+      await prefs.setString('active_order_id', orderId);
+      await prefs.setBool('active_order_partner_accepted', true);
+      if (acceptedOrderData != null) {
+        final st = (acceptedOrderData['status'] ?? 'accepted').toString().toLowerCase();
+        await prefs.setString('active_order_status', st);
+        final pName = (acceptedOrderData['partner_name'] ?? '').toString();
+        final pPhone = (acceptedOrderData['partner_phone'] ?? '').toString();
+        final pId = (acceptedOrderData['partner_id'] ?? '').toString();
+        if (pName.isNotEmpty) await prefs.setString('active_order_partner_name', pName);
+        if (pPhone.isNotEmpty) await prefs.setString('active_order_partner_phone', pPhone);
+        if (pId.isNotEmpty) await prefs.setString('active_order_partner_id', pId);
+      }
+      if (mounted) {
+        setState(() {
+          isSearchingRider = false;
+          hasRiderAccepted = true;
+          showDeliveryDetails = true;
+        });
+      }
+      _startOrderPolling(orderId);
+      return;
+    }
+
     if (wasOfferOrder) {
       await prefs.setBool('has_claimed_first_offer', false);
       if (mounted) {
@@ -9288,7 +9408,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
 
-    // 1. Save waiting state & clear active order state locally first so notification polling starts immediately
+    // 2. Save waiting state & clear active order state locally so notification polling starts immediately
     await _saveWaitingPartnerState(
       prefs,
       orderId: orderId,
@@ -9299,47 +9419,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setBool('active_order_partner_accepted', false);
     await prefs.remove('active_order_id');
 
-    // 2. Cancel active order & register waiting customer in backend in parallel (no sequential delay)
-    await Future.wait([
-      http
-          .post(
-            ApiConfig.orderCancel,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'order_id': orderId,
-              'cancel_reason': message,
-              'cancelled_by': 'system_no_partner',
-            }),
-          )
-          .timeout(const Duration(seconds: 4))
-          .catchError((e) {
-            debugPrint("Auto cancel error: $e");
-            return http.Response('', 500);
+    // 3. Register waiting customer in backend
+    await http
+        .post(
+          ApiConfig.orderWaitingCustomer,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'user_id': uId,
+            'customer_name': cName,
+            'customer_phone': cPhone,
+            'reason': reason,
+            'order_id': orderId,
+            'item_name': wItem,
+            'quantity': int.tryParse(wQty) ?? 1,
+            'budget': double.tryParse(wBudget) ?? 0,
+            'delivery_address': wAddr,
+            'order_type': wasOfferOrder ? 'welcome_offer' : 'regular',
+            'is_welcome_offer': wasOfferOrder,
           }),
-      http
-          .post(
-            ApiConfig.orderWaitingCustomer,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'user_id': uId,
-              'customer_name': cName,
-              'customer_phone': cPhone,
-              'reason': reason,
-              'order_id': orderId,
-              'item_name': wItem,
-              'quantity': int.tryParse(wQty) ?? 1,
-              'budget': double.tryParse(wBudget) ?? 0,
-              'delivery_address': wAddr,
-              'order_type': wasOfferOrder ? 'welcome_offer' : 'regular',
-              'is_welcome_offer': wasOfferOrder,
-            }),
-          )
-          .timeout(const Duration(seconds: 4))
-          .catchError((e) {
-            debugPrint("Register waiting customer error: $e");
-            return http.Response('', 500);
-          }),
-    ]);
+        )
+        .timeout(const Duration(seconds: 4))
+        .catchError((e) {
+          debugPrint("Register waiting customer error: $e");
+          return http.Response('', 500);
+        });
 
     _checkFirstTimeOfferStatus(forceServerCheck: true);
 

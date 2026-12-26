@@ -139,12 +139,50 @@ Future<void> clearDeliveryPartnerActiveOrder({String? orderId}) async {
   } catch (_) {}
 }
 
-/// Shared helper to immediately clear partner active order and show cancellation dialog.
+/// Shared helper to immediately clear partner active order, log cancellation in history, and show dialog.
 Future<void> _showPartnerOrderCancelledDialog(
   BuildContext context, {
   required String orderId,
   required String reason,
 }) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final pId = prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '';
+    final cName = prefs.getString('active_order_customer_name') ?? 'Customer';
+    final cPhone = prefs.getString('active_order_customer_phone') ?? '';
+    final cAddr = prefs.getString('active_order_customer_address') ?? 'Customer Delivery Location';
+    final gTotal = prefs.getDouble('active_order_grand_total') ?? 0.0;
+    final cancelledEntry = {
+      'order_id': orderId,
+      'item_name': 'Order #$orderId',
+      'budget': gTotal,
+      'grand_total': gTotal,
+      'delivery_address': cAddr,
+      'customer_name': cName,
+      'customer_phone': cPhone,
+      'status': 'cancelled',
+      'cancel_reason': reason,
+      'cancelled_at': DateTime.now().toIso8601String(),
+    };
+    final keys = <String>[
+      'today_completed_deliveries',
+      if (pId.isNotEmpty) '${pId}_today_completed_deliveries',
+    ];
+    for (final k in keys) {
+      final raw = prefs.getString(k);
+      List list = [];
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          list = jsonDecode(raw);
+        } catch (_) {}
+      }
+      if (!list.any((e) => e is Map && e['order_id']?.toString() == orderId)) {
+        list.insert(0, cancelledEntry);
+        await prefs.setString(k, jsonEncode(list));
+      }
+    }
+  } catch (_) {}
+
   await clearDeliveryPartnerActiveOrder(orderId: orderId);
   AppNotificationService.showOrderCancelledNotification(
     orderId: orderId,
@@ -199,6 +237,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
   final List<DeliveryOrder> _orders = [];
   final Set<String> _declinedOrderIds = {};
   final Set<String> _acceptedOrderIds = {};
+  final Set<String> _acceptingOrderIds = {};
   final Set<String> _notifiedCancelledOrderIds = {};
   Timer? _pollingTimer;
   StreamSubscription<Map<String, dynamic>>? _socketNewOrderSub;
@@ -342,6 +381,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           final localStatus = prefs.getString('order_${oId}_status');
           final isDeliveredLocal = prefs.getBool('order_${oId}_completed') ?? false;
 
+          final bool isOfferOrder = (o['is_welcome_offer'] == true) ||
+              ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'welcome_offer') ||
+              ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'offer');
           // 1. Handle Customer Order Cancellation
           if (status == 'cancelled' || localStatus == 'cancelled') {
             final cReason = o['cancel_reason']?.toString() ?? 'Cancelled by customer';
@@ -404,8 +446,8 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               localList.insert(0, {
                 'order_id': oId,
                 'item_name': o['item_name'] ?? 'Food Item',
-                'budget': o['budget'] ?? 150,
-                'grand_total': o['grand_total'] ?? o['budget'] ?? 150,
+                'budget': o['budget'] ?? (isOfferOrder ? 0 : 150),
+                'grand_total': o['grand_total'] ?? o['budget'] ?? (isOfferOrder ? 0 : 150),
                 'delivery_address': o['delivery_address'] ?? 'Customer Delivery Location',
                 'customer_name': o['customer_name'] ?? 'Customer',
                 'customer_phone': o['customer_phone'] ?? '',
@@ -433,7 +475,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           final cPhone = o['customer_phone'] ?? '+91 98765 43210';
           final dAddr = o['delivery_address'] ?? 'Customer Delivery Location';
           final iName = o['item_name'] ?? 'Food Item';
-          final bVal = (o['budget'] as num?)?.toDouble() ?? 150.0;
+          final bVal = (o['budget'] as num?)?.toDouble() ?? (isOfferOrder ? 0.0 : 150.0);
           final isQueuedOrder = status == 'queued_accepted';
           final isAccepted = !isQueuedOrder &&
               status != 'pending' &&
@@ -525,9 +567,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               customerLatitude: (o['customer_latitude'] as num?)?.toDouble(),
               customerLongitude: (o['customer_longitude'] as num?)?.toDouble(),
               currentAssignedPartnerId: o['current_assigned_partner_id']?.toString(),
-              isWelcomeOffer: (o['is_welcome_offer'] == true) ||
-                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'welcome_offer') ||
-                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'offer'),
+              isWelcomeOffer: isOfferOrder,
             ),
           );
         }
@@ -1199,7 +1239,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                   customerName: order.customerName,
                                                   customerPhone: order.customerPhone,
                                                   itemName: order.items.isNotEmpty ? order.items.first.name : 'Food Order',
-                                                  budget: order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150',
+                                                  budget: order.isWelcomeOffer
+                                                      ? '0'
+                                                      : (order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150'),
                                                 ),
                                               );
                                               if (!context.mounted || acceptedByCustomer != true) {
@@ -1249,21 +1291,27 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                           foregroundColor: Colors.white,
                                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                         ),
-                                        icon: const Icon(Icons.check_circle_rounded, size: 18),
-                                        label: const Text("Accept", style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-                                        onPressed: () async {
+                                        icon: _acceptingOrderIds.contains(order.orderId)
+                                            ? const SizedBox(
+                                                width: 16,
+                                                height: 16,
+                                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                              )
+                                            : const Icon(Icons.check_circle_rounded, size: 18),
+                                        label: Text(
+                                          _acceptingOrderIds.contains(order.orderId) ? "Accepting..." : "Accept",
+                                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                        ),
+                                        onPressed: _acceptingOrderIds.contains(order.orderId)
+                                            ? null
+                                            : () async {
                                           AlarmService.silenceOrder(order.orderId);
                                           AlarmService.stopAlarm();
                                           AppNotificationService.cancelNotification(999);
-                                          _declinedOrderIds.remove(order.orderId);
-                                          _acceptedOrderIds.add(order.orderId);
-                                           _notifiedCancelledOrderIds.add(order.orderId);
                                           setState(() {
-                                            order.status = "Accepted";
+                                            _acceptingOrderIds.add(order.orderId);
                                           });
-                                          AlarmService.stopAlarm();
                                           final prefs = await SharedPreferences.getInstance();
-                                          await prefs.setString('order_${order.orderId}_status', 'accepted');
                                           final savedDeclined = prefs.getStringList('partner_declined_order_ids') ?? [];
                                           if (savedDeclined.contains(order.orderId)) {
                                             savedDeclined.remove(order.orderId);
@@ -1279,6 +1327,8 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                           bool acceptSuccess = false;
                                           bool isQueuedBatchOrder = false;
                                           String? cancelReason;
+                                          String? errorCode;
+                                          String? serverMessage;
                                           bool isOfferOrder = order.isWelcomeOffer;
                                           try {
                                             final acceptRes = await http.post(
@@ -1310,17 +1360,27 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                             } else {
                                               try {
                                                 final resData = jsonDecode(acceptRes.body);
-                                                if (resData['cancelled'] == true || resData['error'] == 'ORDER_CANCELLED') {
-                                                  cancelReason = (resData['cancel_reason'] ?? resData['message'] ?? 'Customer cancelled the order').toString();
+                                                errorCode = resData['error']?.toString();
+                                                serverMessage = resData['message']?.toString();
+                                                if (resData['cancelled'] == true || errorCode == 'ORDER_CANCELLED') {
+                                                  cancelReason = (resData['cancel_reason'] ?? serverMessage ?? 'Customer cancelled the order').toString();
                                                 }
                                               } catch (_) {}
                                             }
                                           } catch (e) {
                                             debugPrint("Error accepting order on backend: $e");
                                             acceptSuccess = false;
+                                          } finally {
+                                            if (mounted) {
+                                              setState(() {
+                                                _acceptingOrderIds.remove(order.orderId);
+                                              });
+                                            }
                                           }
 
                                           if (!acceptSuccess) {
+                                            _acceptedOrderIds.remove(order.orderId);
+                                            await prefs.remove('order_${order.orderId}_status');
                                             if (!context.mounted) return;
                                             if (cancelReason != null) {
                                               showDialog(
@@ -1347,15 +1407,35 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 ),
                                               );
                                             } else {
+                                              final missMsg = errorCode == 'ORDER_NOT_AVAILABLE'
+                                                  ? "Order timed out or was assigned to another partner."
+                                                  : (serverMessage != null && serverMessage.trim().isNotEmpty
+                                                      ? serverMessage
+                                                      : "Order is no longer available.");
                                               ScaffoldMessenger.of(context).showSnackBar(
-                                                const SnackBar(
-                                                  content: Text("Order is no longer available or was cancelled."),
-                                                  backgroundColor: Color(0xFFDC2626),
+                                                SnackBar(
+                                                  content: Text(missMsg),
+                                                  backgroundColor: const Color(0xFFDC2626),
                                                 ),
                                               );
                                             }
+                                            _fetchPendingOrders();
                                             return;
                                           }
+
+                                          _declinedOrderIds.remove(order.orderId);
+                                          _acceptedOrderIds.add(order.orderId);
+                                          _notifiedCancelledOrderIds.add(order.orderId);
+                                          await prefs.setString(
+                                            'order_${order.orderId}_status',
+                                            isQueuedBatchOrder ? 'queued_accepted' : 'accepted',
+                                          );
+                                          if (mounted) {
+                                            setState(() {
+                                              order.status = isQueuedBatchOrder ? "Queued" : "Accepted";
+                                            });
+                                          }
+                                          _fetchPendingOrders();
 
                                           if (isQueuedBatchOrder) {
                                             await prefs.setString('order_${order.orderId}_status', 'queued_accepted');
@@ -1434,7 +1514,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 customerName: order.customerName,
                                                 customerPhone: order.customerPhone,
                                                 itemName: order.items.isNotEmpty ? order.items.first.name : 'Food Order',
-                                                budget: order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150',
+                                                budget: order.isWelcomeOffer
+                                                    ? '0'
+                                                    : (order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150'),
                                               ),
                                             );
 
@@ -1731,8 +1813,10 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     }
   }
 
-  double get _subtotal => _items.fold(0.0, (sum, item) => sum + item.total);
-  double get _grandTotal => _subtotal + _deliveryFee;
+  double get _subtotal => _order.isWelcomeOffer
+      ? 0.0
+      : _items.fold(0.0, (sum, item) => sum + item.total);
+  double get _grandTotal => _order.isWelcomeOffer ? 0.0 : (_subtotal + _deliveryFee);
 
   Future<void> _loadSavedBillImage() async {
     try {

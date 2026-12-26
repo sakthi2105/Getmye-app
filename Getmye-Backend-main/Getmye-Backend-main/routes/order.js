@@ -60,15 +60,33 @@ router.post('/create', async (req, res) => {
       customer_latitude,
       customer_longitude,
       is_welcome_offer,
-      order_type
+      order_type,
+      client_request_id
     } = req.body;
     if (!user_id || !delivery_address || !item_name) {
       return res.status(400).json({ error: 'user_id, delivery_address, and item_name are required' });
     }
 
-    const isWelcomeOffer = is_welcome_offer === true ||
-      order_type === 'welcome_offer' ||
-      (item_name && /welcome\s*offer|crushing\s*offer/i.test(item_name));
+    const cleanClientReqId = client_request_id ? client_request_id.toString().trim() : '';
+    if (cleanClientReqId) {
+      const existingByReqId = await Order.findOne({ client_request_id: cleanClientReqId }).lean();
+      if (existingByReqId) {
+        console.log(`🛡️ [Idempotency] Duplicate order create prevented for client_request_id=${cleanClientReqId} -> ${existingByReqId.order_id}`);
+        return res.status(200).json({
+          success: true,
+          duplicate_prevented: true,
+          message: 'Order already created',
+          assigned_partner_id: existingByReqId.current_assigned_partner_id || existingByReqId.partner_id || null,
+          order: existingByReqId
+        });
+      }
+    }
+
+    const explicitRegular = order_type === 'regular' || is_welcome_offer === false;
+    const isWelcomeOffer = !explicitRegular && (
+      is_welcome_offer === true ||
+      order_type === 'welcome_offer'
+    );
 
     const [isPublicStoreOpen, isTester] = await Promise.all([
       isPublicStoreOnline(),
@@ -156,6 +174,7 @@ router.post('/create', async (req, res) => {
       is_welcome_offer: isWelcomeOffer,
       is_test_order: isTestOrder,
       order_type: isWelcomeOffer ? 'welcome_offer' : (order_type || 'regular'),
+      ...(cleanClientReqId ? { client_request_id: cleanClientReqId } : {}),
       status: 'pending',
       items: [
         {
@@ -206,6 +225,21 @@ router.post('/create', async (req, res) => {
       order: newOrder
     });
   } catch (err) {
+    if (err && err.code === 11000 && req.body && req.body.client_request_id) {
+      try {
+        const cleanId = req.body.client_request_id.toString().trim();
+        const existingDup = await Order.findOne({ client_request_id: cleanId }).lean();
+        if (existingDup) {
+          return res.status(200).json({
+            success: true,
+            duplicate_prevented: true,
+            message: 'Order already created',
+            assigned_partner_id: existingDup.current_assigned_partner_id || existingDup.partner_id || null,
+            order: existingDup
+          });
+        }
+      } catch (_) {}
+    }
     console.error('Error creating order:', err);
     res.status(500).json({ error: 'Failed to create order', details: err.message });
   }
@@ -1513,6 +1547,21 @@ router.post('/cancel', async (req, res) => {
     }
     if (existing.status === 'cancelled') {
       return res.json({ success: true, message: 'Order is already cancelled', order: existing });
+    }
+
+    // Protect already-accepted/in-progress orders from system_no_partner auto-cancel race conditions
+    const isSystemNoPartnerCancel =
+      cancelled_by === 'system_no_partner' ||
+      ['all_busy', 'zero_online', 'no_partner_available'].includes((cancel_reason || '').toString().trim().toLowerCase());
+    if (isSystemNoPartnerCancel && (existing.status !== 'pending' || Boolean(existing.partner_id))) {
+      console.log(`🛡️ Blocked system_no_partner auto-cancel for already accepted Order ${existing.order_id} (status=${existing.status}, partner=${existing.partner_id})`);
+      return res.status(200).json({
+        success: false,
+        already_accepted: true,
+        error: 'ORDER_ALREADY_ACCEPTED',
+        message: 'Order has already been accepted by a delivery partner.',
+        order: existing
+      });
     }
 
     // Backend validation: Delivery partner can cancel immediately during normal-order price acknowledgement (pre-bill),
