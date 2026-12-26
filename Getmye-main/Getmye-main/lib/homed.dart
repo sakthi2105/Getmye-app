@@ -80,6 +80,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
   Map<String, dynamic>? queuedDeliveryOrder;
   List<Map<String, dynamic>> queuedDeliveryOrders = [];
   static const int _maxActiveOrdersPerPartner = 3;
+  static const int _nextOrderAcceptCooldownSeconds = 60;
+  int _nextOrderCooldownUntilMs = 0;
   bool _isShowingGPSDialog = false;
 
   @override
@@ -150,6 +152,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         _showIncomingOrderModal(order);
       }
     });
+    SharedPreferences.getInstance().then((p) {
+      _nextOrderCooldownUntilMs = p.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+    });
 
     // 🛰️ Real-time OS Location / GPS toggles listener:
     // If delivery partner turns off device GPS at any time, immediately auto-switch to OFFLINE!
@@ -204,6 +209,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     final int activeCount =
         (activeDeliveryOrder != null ? 1 : 0) + queuedDeliveryOrders.length;
     if (activeCount >= _maxActiveOrdersPerPartner) return false;
+    if (activeCount > 0 &&
+        DateTime.now().millisecondsSinceEpoch < _nextOrderCooldownUntilMs) {
+      return false;
+    }
     if (activeDeliveryOrder == null) return true;
     final curSt = (activeDeliveryOrder?['status']?.toString() ?? '').toLowerCase().trim();
     final billConfirmed = activeDeliveryOrder?['bill_confirmed'] == true;
@@ -425,6 +434,15 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     // Check device GPS status on a 10s fallback cadence (real-time GPS toggles are handled by _locationServiceStatusSubscription)
     _pendingOrdersTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) async {
       _pollCount++;
+      if (isOnline &&
+          _nextOrderCooldownUntilMs > 0 &&
+          DateTime.now().millisecondsSinceEpoch >= _nextOrderCooldownUntilMs) {
+        _nextOrderCooldownUntilMs = 0;
+        SharedPreferences.getInstance().then((p) {
+          p.remove('partner_next_order_cooldown_until_ms');
+        });
+        _checkPendingOrders(forceResync: true);
+      }
       if (isOnline && _pollCount % 10 == 0) {
         final hasLocation = await _isDeviceLocationAvailable();
         if (!hasLocation) {
@@ -553,10 +571,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         orderId: oid,
         reason: reason.isNotEmpty ? reason : 'Order was cancelled by customer',
       );
-      if (mounted) {
+      if (mounted && (!matchesOngoing || (ModalRoute.of(context)?.isCurrent ?? true))) {
         _showCancellationNoticeDialog(
           oid,
           reason.isNotEmpty ? reason : 'Order was cancelled by customer',
+          returnToHome: matchesOngoing,
         );
       }
     }
@@ -1033,6 +1052,28 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         }
         await prefs.setInt('partner_active_order_count', activeCountFromList);
 
+        final int cooldownRemainingSeconds =
+            (data['cooldown_remaining_seconds'] as num?)?.toInt() ?? 0;
+        final String nextAvailableIso =
+            (data['next_order_available_at'] ?? '').toString().trim();
+        final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (cooldownRemainingSeconds > 0 && activeCountFromList > 0) {
+          final parsedNext = DateTime.tryParse(nextAvailableIso)?.millisecondsSinceEpoch;
+          _nextOrderCooldownUntilMs =
+              parsedNext ?? (nowMs + cooldownRemainingSeconds * 1000);
+          await prefs.setInt(
+            'partner_next_order_cooldown_until_ms',
+            _nextOrderCooldownUntilMs,
+          );
+        } else if (cooldownRemainingSeconds <= 0 &&
+            (activeCountFromList == 0 || nowMs >= _nextOrderCooldownUntilMs)) {
+          _nextOrderCooldownUntilMs = 0;
+          await prefs.remove('partner_next_order_cooldown_until_ms');
+        }
+        final bool inAcceptCooldown =
+            activeCountFromList > 0 &&
+            (cooldownRemainingSeconds > 0 || nowMs < _nextOrderCooldownUntilMs);
+
         final bool backendCanAccept = data['can_accept_new_order'] != false;
         final String curActiveStatus =
             (activeDeliveryOrder?['status']?.toString() ?? '').toLowerCase();
@@ -1041,6 +1082,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
             backendCanAccept &&
             activeCountFromList < _maxActiveOrdersPerPartner &&
             !hasLateStageFromList &&
+            !inAcceptCooldown &&
             (activeDeliveryOrder == null ||
                 (!curBillConfirmed &&
                     (curActiveStatus == 'accepted' ||
@@ -1117,7 +1159,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           final itemName = firstOrder['item_name']?.toString() ?? 'Food Order';
           final custName = firstOrder['customer_name']?.toString() ?? 'Customer';
           final addr = firstOrder['delivery_address']?.toString() ?? '';
-          final budget = (firstOrder['budget'] as num?)?.toDouble() ?? 150.0;
+          final isOffer = firstOrder['is_welcome_offer'] == true ||
+              (firstOrder['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+              (firstOrder['order_type'] ?? '').toString().toLowerCase() == 'offer';
+          final budget = (firstOrder['budget'] as num?)?.toDouble() ?? (isOffer ? 0.0 : 150.0);
 
           int firstOrderQty = int.tryParse(firstOrder['quantity']?.toString() ?? '') ?? 1;
           if (firstOrderQty <= 1 && firstOrder['items'] is List && (firstOrder['items'] as List).isNotEmpty) {
@@ -1182,7 +1227,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     _currentIncomingModalOrderId = orderId;
     final bool isOfferOrderModal = _isOfferOrderMap(order);
     final itemName = order['item_name']?.toString() ?? 'Food Order';
-    final budget = order['budget']?.toString() ?? '150';
+    final isOffer = order['is_welcome_offer'] == true ||
+        (order['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+        (order['order_type'] ?? '').toString().toLowerCase() == 'offer';
+    final budget = order['budget']?.toString() ?? (isOffer ? '0' : '150');
     final customerName = order['customer_name']?.toString() ?? 'Customer';
     final customerPhone = order['customer_phone']?.toString() ?? '';
     final address = order['delivery_address']?.toString() ?? 'Customer Delivery Location';
@@ -1193,7 +1241,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         orderQuantity = int.tryParse(f['quantity'].toString()) ?? orderQuantity;
       }
     }
-    final double parsedBudget = double.tryParse(budget) ?? 150.0;
+    final double parsedBudget = double.tryParse(budget) ?? (isOffer ? 0.0 : 150.0);
     if (orderQuantity <= 1 && parsedBudget > 65 && (parsedBudget.toInt() % 65 == 0) && itemName.toLowerCase().contains('65')) {
       orderQuantity = (parsedBudget / 65).round();
     }
@@ -1710,6 +1758,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           bool isQueuedBatchOrder = false;
                           Map<String, dynamic>? acceptedOrderMap;
                           bool isOfferOrder = _isOfferOrderMap(order);
+                          int? nextCooldownUntilMs;
                           try {
                             final acceptRes = await http.post(
                               ApiConfig.orderAccept,
@@ -1725,6 +1774,13 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             if (acceptRes.statusCode == 200) {
                               acceptSuccess = true;
                               final resData = jsonDecode(acceptRes.body);
+                              final nextIso = (resData['next_order_available_at'] ?? '').toString().trim();
+                              final cooldownSec =
+                                  (resData['next_order_cooldown_seconds'] as num?)?.toInt() ??
+                                  _nextOrderAcceptCooldownSeconds;
+                              nextCooldownUntilMs =
+                                  DateTime.tryParse(nextIso)?.millisecondsSinceEpoch ??
+                                  (DateTime.now().millisecondsSinceEpoch + cooldownSec * 1000);
                               if (resData['order'] != null && resData['order'] is Map) {
                                 final oObj = Map<String, dynamic>.from(resData['order']);
                                 acceptedOrderMap = oObj;
@@ -1743,6 +1799,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               }
                             } else {
                               acceptSuccess = false;
+                              String failMsg = "Order is no longer available or was cancelled by customer.";
                               try {
                                 final resData = jsonDecode(acceptRes.body);
                                 final isCancelled = resData['cancelled'] == true ||
@@ -1767,12 +1824,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                   _checkPendingOrders();
                                   return;
                                 }
+                                final errCode = (resData['error'] ?? '').toString();
+                                if (errCode == 'ORDER_NOT_AVAILABLE') {
+                                  failMsg = "Order timed out or was assigned to another partner.";
+                                } else if (resData['message'] != null && resData['message'].toString().trim().isNotEmpty) {
+                                  failMsg = resData['message'].toString();
+                                }
                               } catch (_) {}
 
                               if (mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text("Order is no longer available or was cancelled by customer."),
+                                  SnackBar(
+                                    content: Text(failMsg),
                                     backgroundColor: Color(0xFFDC2626),
                                   ),
                                 );
@@ -1793,6 +1856,15 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             _checkPendingOrders();
                             return;
                           }
+
+                          _nextOrderCooldownUntilMs =
+                              nextCooldownUntilMs ??
+                              (DateTime.now().millisecondsSinceEpoch +
+                                  _nextOrderAcceptCooldownSeconds * 1000);
+                          await prefs.setInt(
+                            'partner_next_order_cooldown_until_ms',
+                            _nextOrderCooldownUntilMs,
+                          );
 
                           SocketService.instance.joinOrder(orderId);
 
@@ -3072,59 +3144,83 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                 final qOrder = entry.value;
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFFEEF2FF), Color(0xFFE0E7FF)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
+                  child: InkWell(
+                    onTap: () => _openQueuedOrderBillViewPage(qOrder),
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFFEEF2FF), Color(0xFFE0E7FF)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
                       ),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF4F46E5),
-                            borderRadius: BorderRadius.circular(12),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF4F46E5),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(Icons.layers_rounded, color: Colors.white, size: 22),
                           ),
-                          child: const Icon(Icons.layers_rounded, color: Colors.white, size: 22),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                queuedDeliveryOrders.length > 1
-                                    ? "Queued #${qIdx + 1}: #${qOrder['order_id'] ?? ''}"
-                                    : "Queued Next: #${qOrder['order_id'] ?? ''}",
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 14,
-                                  color: Color(0xFF312E81),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  queuedDeliveryOrders.length > 1
+                                      ? "Queued #${qIdx + 1}: #${qOrder['order_id'] ?? ''}"
+                                      : "Queued Next: #${qOrder['order_id'] ?? ''}",
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 14,
+                                    color: Color(0xFF312E81),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  "${qOrder['item_name'] ?? 'Order'} • Starts after previous delivery",
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFF4338CA),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          InkWell(
+                            onTap: () => _openQueuedOrderBillViewPage(qOrder),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF4F46E5),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                "View",
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                "${qOrder['item_name'] ?? 'Order'} • Starts after previous delivery",
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  color: Color(0xFF4338CA),
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -3516,8 +3612,13 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     );
   }
 
-  void _showCancellationNoticeDialog(String orderId, String reason) {
+  void _showCancellationNoticeDialog(
+    String orderId,
+    String reason, {
+    bool returnToHome = false,
+  }) {
     if (_isShowingCancellationDialog || !mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     _isShowingCancellationDialog = true;
     showDialog(
       context: context,
@@ -3594,7 +3695,14 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
               onPressed: () {
                 _isShowingCancellationDialog = false;
                 Navigator.pop(ctx);
-                _loadPartnerData();
+                if (returnToHome && mounted) {
+                  Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
+                    (route) => false,
+                  );
+                } else {
+                  _loadPartnerData();
+                }
               },
               child: const Text("OK, Got It", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             ),
@@ -3614,8 +3722,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     final customerPhone = o['customer_phone']?.toString() ?? '';
     final address = o['delivery_address']?.toString() ?? 'Customer Delivery Location';
     final itemName = o['item_name']?.toString() ?? 'Food Item';
-    final budgetStr = o['budget']?.toString() ?? '150';
-    final budget = double.tryParse(budgetStr) ?? 150.0;
+    final isOffer = o['is_welcome_offer'] == true ||
+        (o['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
+        (o['order_type'] ?? '').toString().toLowerCase() == 'offer';
+    final budgetStr = o['budget']?.toString() ?? (isOffer ? '0' : '150');
+    final budget = double.tryParse(budgetStr) ?? (isOffer ? 0.0 : 150.0);
     final status = o['status']?.toString() ?? 'Accepted';
     final double? custLat = (o['customer_latitude'] as num?)?.toDouble();
     final double? custLng = (o['customer_longitude'] as num?)?.toDouble();
@@ -3721,6 +3832,24 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       }
       _openOngoingDeliveryPage(order);
     });
+  }
+
+  Future<void> _openQueuedOrderBillViewPage(Map<String, dynamic> o) async {
+    if (!mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final deliveryOrder = _createDeliveryOrderFromMap(o);
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DeliveryBillPostPage(
+          order: deliveryOrder,
+          isQueuedViewOnly: true,
+        ),
+      ),
+    );
+    if (mounted) {
+      _loadPartnerData();
+    }
   }
 
   Future<void> _openOngoingDeliveryPage(Map<String, dynamic> o) async {

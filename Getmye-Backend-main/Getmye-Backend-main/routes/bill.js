@@ -117,7 +117,14 @@ router.post('/submit', upload.array('bill_images', 10), async (req, res) => {
       ? Number(existingOrder.tip_amount)
       : 0;
     const effectiveTip = hasValidReqTip ? parsedTip : existingTip;
-    const finalItemTotal = Number(item_total) || 0;
+    const isOfferOrder = Boolean(
+      existingOrder &&
+      (existingOrder.is_welcome_offer === true ||
+        (existingOrder.order_type || '').toString().toLowerCase() === 'welcome_offer')
+    );
+    const finalItemTotal = isOfferOrder
+      ? (Number(existingOrder.budget) || 0)
+      : (Number(item_total) || 0);
 
     // ✅ DELIVERY FEE: Delivery charges removed (FREE / ₹0)
     const finalDelFee = 0;
@@ -288,8 +295,14 @@ router.post('/tip', async (req, res) => {
 
     const order = await Order.findOne({ order_id });
     if (order) {
-      if (!foodPrice && order.item_total) foodPrice = order.item_total;
-      if (!foodPrice && order.budget) foodPrice = order.budget;
+      const isOfferOrder = order.is_welcome_offer === true ||
+        (order.order_type || '').toString().toLowerCase() === 'welcome_offer';
+      if (isOfferOrder) {
+        foodPrice = Number(order.budget) || 0;
+      } else {
+        if (!foodPrice && order.item_total) foodPrice = order.item_total;
+        if (!foodPrice && order.budget) foodPrice = order.budget;
+      }
 
       order.tip_amount = tip;
       order.item_total = foodPrice;

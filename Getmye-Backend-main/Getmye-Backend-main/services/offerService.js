@@ -49,10 +49,12 @@ function getISTDayWindow(now = new Date()) {
  */
 function isWelcomeOfferOrderDoc(orderDoc) {
   if (!orderDoc) return false;
+  if (orderDoc.is_welcome_offer === false || orderDoc.order_type === 'regular') {
+    return false;
+  }
   return (
-    orderDoc.is_welcome_offer === true ||
-    orderDoc.order_type === 'welcome_offer' ||
-    (typeof orderDoc.item_name === 'string' && /welcome\s*offer|crushing\s*offer/i.test(orderDoc.item_name))
+    orderDoc.is_welcome_offer === true &&
+    orderDoc.order_type === 'welcome_offer'
   );
 }
 
@@ -198,11 +200,8 @@ async function decrementOfferStockForAcceptedOrder(OrderModel, orderId) {
       order_id: orderId,
       status: { $in: OFFER_STOCK_DECREMENT_STATUSES },
       offer_stock_decremented: { $ne: true },
-      $or: [
-        { is_welcome_offer: true },
-        { order_type: 'welcome_offer' },
-        { item_name: /welcome\s*offer|crushing\s*offer/i }
-      ]
+      is_welcome_offer: true,
+      order_type: 'welcome_offer'
     },
     { $set: { offer_stock_decremented: true } },
     { returnDocument: 'before' }

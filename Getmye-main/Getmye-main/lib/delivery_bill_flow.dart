@@ -139,12 +139,50 @@ Future<void> clearDeliveryPartnerActiveOrder({String? orderId}) async {
   } catch (_) {}
 }
 
-/// Shared helper to immediately clear partner active order and show cancellation dialog.
+/// Shared helper to immediately clear partner active order, log cancellation in history, and show dialog.
 Future<void> _showPartnerOrderCancelledDialog(
   BuildContext context, {
   required String orderId,
   required String reason,
 }) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final pId = prefs.getString('d_id') ?? prefs.getString('partner_id') ?? prefs.getString('active_order_partner_id') ?? '';
+    final cName = prefs.getString('active_order_customer_name') ?? 'Customer';
+    final cPhone = prefs.getString('active_order_customer_phone') ?? '';
+    final cAddr = prefs.getString('active_order_customer_address') ?? 'Customer Delivery Location';
+    final gTotal = prefs.getDouble('active_order_grand_total') ?? 0.0;
+    final cancelledEntry = {
+      'order_id': orderId,
+      'item_name': 'Order #$orderId',
+      'budget': gTotal,
+      'grand_total': gTotal,
+      'delivery_address': cAddr,
+      'customer_name': cName,
+      'customer_phone': cPhone,
+      'status': 'cancelled',
+      'cancel_reason': reason,
+      'cancelled_at': DateTime.now().toIso8601String(),
+    };
+    final keys = <String>[
+      'today_completed_deliveries',
+      if (pId.isNotEmpty) '${pId}_today_completed_deliveries',
+    ];
+    for (final k in keys) {
+      final raw = prefs.getString(k);
+      List list = [];
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          list = jsonDecode(raw);
+        } catch (_) {}
+      }
+      if (!list.any((e) => e is Map && e['order_id']?.toString() == orderId)) {
+        list.insert(0, cancelledEntry);
+        await prefs.setString(k, jsonEncode(list));
+      }
+    }
+  } catch (_) {}
+
   await clearDeliveryPartnerActiveOrder(orderId: orderId);
   AppNotificationService.showOrderCancelledNotification(
     orderId: orderId,
@@ -199,6 +237,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
   final List<DeliveryOrder> _orders = [];
   final Set<String> _declinedOrderIds = {};
   final Set<String> _acceptedOrderIds = {};
+  final Set<String> _acceptingOrderIds = {};
   final Set<String> _notifiedCancelledOrderIds = {};
   Timer? _pollingTimer;
   StreamSubscription<Map<String, dynamic>>? _socketNewOrderSub;
@@ -330,11 +369,32 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
         } else {
           await prefs.remove('partner_queued_order_id');
         }
+        final int cooldownRemainingSeconds =
+            (data['cooldown_remaining_seconds'] as num?)?.toInt() ?? 0;
+        final String nextAvailableIso =
+            (data['next_order_available_at'] ?? '').toString().trim();
+        final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (cooldownRemainingSeconds > 0 && activeOrderCount > 0) {
+          final parsedNext = DateTime.tryParse(nextAvailableIso)?.millisecondsSinceEpoch;
+          await prefs.setInt(
+            'partner_next_order_cooldown_until_ms',
+            parsedNext ?? (nowMs + cooldownRemainingSeconds * 1000),
+          );
+        } else {
+          await prefs.remove('partner_next_order_cooldown_until_ms');
+        }
+        final int cooldownUntilMs =
+            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+        final bool inAcceptCooldown =
+            activeOrderCount > 0 &&
+            (cooldownRemainingSeconds > 0 || nowMs < cooldownUntilMs);
+
         final bool backendCanAccept = data['can_accept_new_order'] != false;
         final bool canAcceptNewOrder =
             backendCanAccept &&
             activeOrderCount < 3 &&
-            !hasLateStageOrder;
+            !hasLateStageOrder &&
+            !inAcceptCooldown;
 
         for (var o in ordersList) {
           final oId = o['order_id'] ?? '';
@@ -342,6 +402,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           final localStatus = prefs.getString('order_${oId}_status');
           final isDeliveredLocal = prefs.getBool('order_${oId}_completed') ?? false;
 
+          final bool isOfferOrder = (o['is_welcome_offer'] == true) ||
+              ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'welcome_offer') ||
+              ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'offer');
           // 1. Handle Customer Order Cancellation
           if (status == 'cancelled' || localStatus == 'cancelled') {
             final cReason = o['cancel_reason']?.toString() ?? 'Cancelled by customer';
@@ -404,8 +467,8 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               localList.insert(0, {
                 'order_id': oId,
                 'item_name': o['item_name'] ?? 'Food Item',
-                'budget': o['budget'] ?? 150,
-                'grand_total': o['grand_total'] ?? o['budget'] ?? 150,
+                'budget': o['budget'] ?? (isOfferOrder ? 0 : 150),
+                'grand_total': o['grand_total'] ?? o['budget'] ?? (isOfferOrder ? 0 : 150),
                 'delivery_address': o['delivery_address'] ?? 'Customer Delivery Location',
                 'customer_name': o['customer_name'] ?? 'Customer',
                 'customer_phone': o['customer_phone'] ?? '',
@@ -433,7 +496,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
           final cPhone = o['customer_phone'] ?? '+91 98765 43210';
           final dAddr = o['delivery_address'] ?? 'Customer Delivery Location';
           final iName = o['item_name'] ?? 'Food Item';
-          final bVal = (o['budget'] as num?)?.toDouble() ?? 150.0;
+          final bVal = (o['budget'] as num?)?.toDouble() ?? (isOfferOrder ? 0.0 : 150.0);
           final isQueuedOrder = status == 'queued_accepted';
           final isAccepted = !isQueuedOrder &&
               status != 'pending' &&
@@ -525,9 +588,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               customerLatitude: (o['customer_latitude'] as num?)?.toDouble(),
               customerLongitude: (o['customer_longitude'] as num?)?.toDouble(),
               currentAssignedPartnerId: o['current_assigned_partner_id']?.toString(),
-              isWelcomeOffer: (o['is_welcome_offer'] == true) ||
-                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'welcome_offer') ||
-                  ((o['order_type']?.toString().toLowerCase().trim() ?? '') == 'offer'),
+              isWelcomeOffer: isOfferOrder,
             ),
           );
         }
@@ -1084,7 +1145,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                             ] else if (isQueued) ...[
                               Container(
                                 width: double.infinity,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFFEEF2FF),
                                   borderRadius: BorderRadius.circular(10),
@@ -1092,11 +1153,11 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                 ),
                                 child: const Row(
                                   children: [
-                                    Icon(Icons.layers_rounded, size: 18, color: Color(0xFF4F46E5)),
+                                    Icon(Icons.layers_rounded, size: 16, color: Color(0xFF4F46E5)),
                                     SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        "QUEUED • Starts automatically after your current delivery",
+                                        "QUEUED • Complete your first order to proceed",
                                         style: TextStyle(
                                           color: Color(0xFF312E81),
                                           fontWeight: FontWeight.w800,
@@ -1106,6 +1167,77 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                     ),
                                   ],
                                 ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  IconButton.filled(
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: AppColors.primaryLight,
+                                      foregroundColor: AppColors.primary,
+                                      minimumSize: const Size(42, 42),
+                                    ),
+                                    icon: const Icon(Icons.phone_rounded, size: 18),
+                                    tooltip: "Call Customer",
+                                    onPressed: () async {
+                                      await PhoneCallService.callNumber(
+                                        context,
+                                        order.customerPhone,
+                                        emptyMessage: "Customer contact number not available",
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton.filled(
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: const Color(0xFFFEF3C7),
+                                      foregroundColor: const Color(0xFFD97706),
+                                      minimumSize: const Size(42, 42),
+                                    ),
+                                    icon: const Icon(Icons.chat_bubble_rounded, size: 18),
+                                    tooltip: "Chat with Customer",
+                                    onPressed: () {
+                                      OrderChatSheet.show(
+                                        context,
+                                        orderId: order.orderId,
+                                        senderRole: 'partner',
+                                        otherPartyName: order.customerName,
+                                        otherPartyPhone: order.customerPhone,
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(minHeight: 44),
+                                      child: ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: const Color(0xFF4F46E5),
+                                          foregroundColor: Colors.white,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                        ),
+                                        icon: const Icon(Icons.visibility_rounded, size: 18),
+                                        label: const Text(
+                                          "View",
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                        ),
+                                        onPressed: () {
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (_) => DeliveryBillPostPage(
+                                                order: order,
+                                                isQueuedViewOnly: true,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ] else if (isAccepted) ...[
                               Row(
@@ -1199,7 +1331,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                   customerName: order.customerName,
                                                   customerPhone: order.customerPhone,
                                                   itemName: order.items.isNotEmpty ? order.items.first.name : 'Food Order',
-                                                  budget: order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150',
+                                                  budget: order.isWelcomeOffer
+                                                      ? '0'
+                                                      : (order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150'),
                                                 ),
                                               );
                                               if (!context.mounted || acceptedByCustomer != true) {
@@ -1249,21 +1383,27 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                           foregroundColor: Colors.white,
                                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                         ),
-                                        icon: const Icon(Icons.check_circle_rounded, size: 18),
-                                        label: const Text("Accept", style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-                                        onPressed: () async {
+                                        icon: _acceptingOrderIds.contains(order.orderId)
+                                            ? const SizedBox(
+                                                width: 16,
+                                                height: 16,
+                                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                              )
+                                            : const Icon(Icons.check_circle_rounded, size: 18),
+                                        label: Text(
+                                          _acceptingOrderIds.contains(order.orderId) ? "Accepting..." : "Accept",
+                                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                        ),
+                                        onPressed: _acceptingOrderIds.contains(order.orderId)
+                                            ? null
+                                            : () async {
                                           AlarmService.silenceOrder(order.orderId);
                                           AlarmService.stopAlarm();
                                           AppNotificationService.cancelNotification(999);
-                                          _declinedOrderIds.remove(order.orderId);
-                                          _acceptedOrderIds.add(order.orderId);
-                                           _notifiedCancelledOrderIds.add(order.orderId);
                                           setState(() {
-                                            order.status = "Accepted";
+                                            _acceptingOrderIds.add(order.orderId);
                                           });
-                                          AlarmService.stopAlarm();
                                           final prefs = await SharedPreferences.getInstance();
-                                          await prefs.setString('order_${order.orderId}_status', 'accepted');
                                           final savedDeclined = prefs.getStringList('partner_declined_order_ids') ?? [];
                                           if (savedDeclined.contains(order.orderId)) {
                                             savedDeclined.remove(order.orderId);
@@ -1279,7 +1419,10 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                           bool acceptSuccess = false;
                                           bool isQueuedBatchOrder = false;
                                           String? cancelReason;
+                                          String? errorCode;
+                                          String? serverMessage;
                                           bool isOfferOrder = order.isWelcomeOffer;
+                                          int? nextCooldownUntilMs;
                                           try {
                                             final acceptRes = await http.post(
                                               ApiConfig.orderAccept,
@@ -1296,6 +1439,11 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                               acceptSuccess = true;
                                               try {
                                                 final resData = jsonDecode(acceptRes.body);
+                                                final nextIso = (resData['next_order_available_at'] ?? '').toString().trim();
+                                                final cooldownSec = (resData['next_order_cooldown_seconds'] as num?)?.toInt() ?? 60;
+                                                nextCooldownUntilMs =
+                                                    DateTime.tryParse(nextIso)?.millisecondsSinceEpoch ??
+                                                    (DateTime.now().millisecondsSinceEpoch + cooldownSec * 1000);
                                                 final ordObj = resData['order'];
                                                 if (ordObj is Map) {
                                                   final ordSt = (ordObj['status'] ?? '').toString().toLowerCase().trim();
@@ -1312,15 +1460,33 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 final resData = jsonDecode(acceptRes.body);
                                                 if (resData['cancelled'] == true || resData['error'] == 'ORDER_CANCELLED') {
                                                   cancelReason = (resData['cancel_reason'] ?? resData['message'] ?? 'Customer cancelled the order').toString();
+                                                } else if (resData['error'] == 'ACCEPT_COOLDOWN_ACTIVE' && context.mounted) {
+                                                  ScaffoldMessenger.of(context).showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(
+                                                        (resData['message'] ?? 'Please wait 60 seconds before accepting the next order.').toString(),
+                                                      ),
+                                                      backgroundColor: const Color(0xFFD97706),
+                                                    ),
+                                                  );
+                                                  return;
                                                 }
                                               } catch (_) {}
                                             }
                                           } catch (e) {
                                             debugPrint("Error accepting order on backend: $e");
                                             acceptSuccess = false;
+                                          } finally {
+                                            if (mounted) {
+                                              setState(() {
+                                                _acceptingOrderIds.remove(order.orderId);
+                                              });
+                                            }
                                           }
 
                                           if (!acceptSuccess) {
+                                            _acceptedOrderIds.remove(order.orderId);
+                                            await prefs.remove('order_${order.orderId}_status');
                                             if (!context.mounted) return;
                                             if (cancelReason != null) {
                                               showDialog(
@@ -1347,14 +1513,29 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 ),
                                               );
                                             } else {
+                                              final missMsg = errorCode == 'ORDER_NOT_AVAILABLE'
+                                                  ? "Order timed out or was assigned to another partner."
+                                                  : (serverMessage != null && serverMessage.trim().isNotEmpty
+                                                      ? serverMessage
+                                                      : "Order is no longer available.");
                                               ScaffoldMessenger.of(context).showSnackBar(
-                                                const SnackBar(
-                                                  content: Text("Order is no longer available or was cancelled."),
-                                                  backgroundColor: Color(0xFFDC2626),
+                                                SnackBar(
+                                                  content: Text(missMsg),
+                                                  backgroundColor: const Color(0xFFDC2626),
                                                 ),
                                               );
                                             }
+                                            _fetchPendingOrders();
                                             return;
+                                          }
+
+                                          if (nextCooldownUntilMs != null) {
+                                            await prefs.setInt('partner_next_order_cooldown_until_ms', nextCooldownUntilMs);
+                                          } else {
+                                            await prefs.setInt(
+                                              'partner_next_order_cooldown_until_ms',
+                                              DateTime.now().millisecondsSinceEpoch + 60 * 1000,
+                                            );
                                           }
 
                                           if (isQueuedBatchOrder) {
@@ -1434,7 +1615,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 customerName: order.customerName,
                                                 customerPhone: order.customerPhone,
                                                 itemName: order.items.isNotEmpty ? order.items.first.name : 'Food Order',
-                                                budget: order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150',
+                                                budget: order.isWelcomeOffer
+                                                    ? '0'
+                                                    : (order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150'),
                                               ),
                                             );
 
@@ -1478,7 +1661,12 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
 /// 2. Delivery Partner Page to Confirm Order and Post Food Bill Image with Items & Prices
 class DeliveryBillPostPage extends StatefulWidget {
   final DeliveryOrder? order;
-  const DeliveryBillPostPage({super.key, this.order});
+  final bool isQueuedViewOnly;
+  const DeliveryBillPostPage({
+    super.key,
+    this.order,
+    this.isQueuedViewOnly = false,
+  });
 
   @override
   State<DeliveryBillPostPage> createState() => _DeliveryBillPostPageState();
@@ -1539,7 +1727,9 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     // Recover saved order quantity from SharedPreferences if missing or single
     SharedPreferences.getInstance().then((p) {
       final savedQty = p.getInt('order_${_order.orderId}_quantity') ??
-          int.tryParse(p.getString('active_order_quantity') ?? '');
+          (widget.isQueuedViewOnly
+              ? null
+              : int.tryParse(p.getString('active_order_quantity') ?? ''));
       if (savedQty != null && savedQty > 1 && mounted) {
         setState(() {
           for (var item in _items) {
@@ -1553,29 +1743,33 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
             }
           }
         });
-        _syncChecklistToBackend();
+        if (!widget.isQueuedViewOnly) {
+          _syncChecklistToBackend();
+        }
       }
     });
     _deliveryFee = 0.0;
 
-    // Notify backend that partner is at restaurant purchasing food
-    try {
-      http.post(
-        ApiConfig.orderUpdateStatus,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'order_id': _order.orderId,
-          'status': 'purchasing_food',
-        }),
-      );
-    } catch (_) {}
+    if (!widget.isQueuedViewOnly) {
+      // Notify backend that partner is at restaurant purchasing food
+      try {
+        http.post(
+          ApiConfig.orderUpdateStatus,
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'order_id': _order.orderId,
+            'status': 'purchasing_food',
+          }),
+        );
+      } catch (_) {}
 
-    // Save active order ID so background monitors track it for cancellation alerts
-    SharedPreferences.getInstance().then((p) {
-      p.setString('partner_active_order_id', _order.orderId);
-      p.setString('active_order_id', _order.orderId);
-      p.setString('active_order_status', 'purchasing_food');
-    });
+      // Save active order ID so background monitors track it for cancellation alerts
+      SharedPreferences.getInstance().then((p) {
+        p.setString('partner_active_order_id', _order.orderId);
+        p.setString('active_order_id', _order.orderId);
+        p.setString('active_order_status', 'purchasing_food');
+      });
+    }
 
     SocketService.instance.joinOrder(_order.orderId);
     _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
@@ -1609,10 +1803,12 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
       _checkOrderCancelled();
     });
     _checkOrderCancelled();
-    _loadHotelOptions();
-    _syncChecklistToBackend();
-    _loadSavedBillImage();
-    _retrieveLostData();
+    if (!widget.isQueuedViewOnly) {
+      _loadHotelOptions();
+      _syncChecklistToBackend();
+      _loadSavedBillImage();
+      _retrieveLostData();
+    }
   }
 
   Future<void> _loadHotelOptions({VoidCallback? onUpdated}) async {
@@ -1684,6 +1880,60 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     _statusCheckTimer?.cancel();
     if (_isShowingCancelledDialog) return;
     _isShowingCancelledDialog = true;
+    if (widget.isQueuedViewOnly) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final qIds = List<String>.from(prefs.getStringList('partner_queued_order_ids') ?? const []);
+        qIds.remove(_order.orderId);
+        await prefs.setStringList('partner_queued_order_ids', qIds);
+        if (qIds.isNotEmpty) {
+          await prefs.setString('partner_queued_order_id', qIds.first);
+        } else {
+          await prefs.remove('partner_queued_order_id');
+        }
+        await prefs.setString('order_${_order.orderId}_status', 'cancelled');
+        AlarmService.silenceOrder(_order.orderId);
+      } catch (_) {}
+      AppNotificationService.showOrderCancelledNotification(
+        orderId: _order.orderId,
+        reason: reason,
+      );
+      if (!mounted) return;
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.cancel_rounded, color: Color(0xFFDC2626)),
+              SizedBox(width: 8),
+              Text("Order Cancelled", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            ],
+          ),
+          content: Text(
+            "Customer has cancelled this queued order.\n\nReason: $reason",
+            style: const TextStyle(fontSize: 14, color: AppColors.textPrimary),
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryDark,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                if (mounted && Navigator.canPop(context)) {
+                  Navigator.pop(context);
+                }
+              },
+              child: const Text("Back", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     await _showPartnerOrderCancelledDialog(
       context,
       orderId: _order.orderId,
@@ -1715,7 +1965,9 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
               _items.first.quantity = backendQty;
               _items.first.price = totalBudget > 0 ? (totalBudget / backendQty) : 65.0;
             });
-            _syncChecklistToBackend();
+            if (!widget.isQueuedViewOnly) {
+              _syncChecklistToBackend();
+            }
           }
         }
         // Incoming chat messages are tracked globally and deduplicated via AppNotificationService
@@ -1731,8 +1983,10 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     }
   }
 
-  double get _subtotal => _items.fold(0.0, (sum, item) => sum + item.total);
-  double get _grandTotal => _subtotal + _deliveryFee;
+  double get _subtotal => _order.isWelcomeOffer
+      ? 0.0
+      : _items.fold(0.0, (sum, item) => sum + item.total);
+  double get _grandTotal => _order.isWelcomeOffer ? 0.0 : (_subtotal + _deliveryFee);
 
   Future<void> _loadSavedBillImage() async {
     try {
@@ -1762,6 +2016,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   }
 
   Future<void> _pickImage([ImageSource source = ImageSource.camera]) async {
+    if (widget.isQueuedViewOnly) return;
     try {
       final status = await Permission.camera.request();
       if (status.isPermanentlyDenied && mounted) {
@@ -1822,6 +2077,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
   }
 
   void _showAddFoodDialog() {
+    if (widget.isQueuedViewOnly) return;
     final nameController = TextEditingController();
     final priceController = TextEditingController();
     final hotelNameController = TextEditingController();
@@ -2093,6 +2349,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
       _items.isNotEmpty && _items.every((i) => i.isCollected);
 
   Future<void> _confirmAndSendBill() async {
+    if (widget.isQueuedViewOnly) return;
     if (_items.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Please add at least one item to the bill")),
@@ -2211,9 +2468,11 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text(
-          "Order & Customer Bill",
-          style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.bold),
+        title: Text(
+          widget.isQueuedViewOnly
+              ? "Order Bill (View Only)"
+              : "Order & Customer Bill",
+          style: const TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.bold),
         ),
         backgroundColor: Colors.white,
         elevation: 0,
@@ -2228,6 +2487,50 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (widget.isQueuedViewOnly) ...[
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEEF2FF),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
+                ),
+                child: const Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.lock_clock_rounded, color: Color(0xFF4F46E5), size: 22),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Queued Order — View Only",
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                              color: Color(0xFF312E81),
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            "You can call or chat with the customer now. Checking items, editing food, uploading bill photos, and sending the bill will unlock after you complete your first order.",
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF4338CA),
+                              fontWeight: FontWeight.w600,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             // TOP SECTION: Customer Details & Destination
             Container(
               padding: const EdgeInsets.all(16),
@@ -2268,6 +2571,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                                 orderId: _order.orderId,
                                 senderRole: 'partner',
                                 otherPartyName: _order.customerName,
+                                otherPartyPhone: _order.customerPhone,
                               );
                             },
                           ),
@@ -2353,18 +2657,28 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
-                  onPressed: _showAddFoodDialog,
+                  onPressed: widget.isQueuedViewOnly ? null : _showAddFoodDialog,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE2E8F0),
+                    disabledForegroundColor: const Color(0xFF94A3B8),
                     elevation: 2,
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  icon: const Icon(Icons.add_circle_outline_rounded, size: 16, color: Colors.white),
-                  label: const Text(
+                  icon: Icon(
+                    Icons.add_circle_outline_rounded,
+                    size: 16,
+                    color: widget.isQueuedViewOnly ? const Color(0xFF94A3B8) : Colors.white,
+                  ),
+                  label: Text(
                     "Add Food",
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: Colors.white),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      color: widget.isQueuedViewOnly ? const Color(0xFF94A3B8) : Colors.white,
+                    ),
                   ),
                 ),
               ],
@@ -2410,12 +2724,14 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                       ],
                     ),
                     value: item.isCollected,
-                    onChanged: (val) {
-                      setState(() {
-                        _items[index].isCollected = val ?? false;
-                      });
-                      _syncChecklistToBackend();
-                    },
+                    onChanged: widget.isQueuedViewOnly
+                        ? null
+                        : (val) {
+                            setState(() {
+                              _items[index].isCollected = val ?? false;
+                            });
+                            _syncChecklistToBackend();
+                          },
                     secondary: Text(
                       "₹${item.total.toStringAsFixed(0)}",
                       style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
@@ -2441,7 +2757,7 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                if (_billImages.isNotEmpty)
+                if (!widget.isQueuedViewOnly && _billImages.isNotEmpty)
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primaryLight,
@@ -2458,7 +2774,35 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
             ),
             const SizedBox(height: 8),
 
-            if (_billImages.isEmpty)
+            if (widget.isQueuedViewOnly)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFFCBD5E1), width: 1.2),
+                ),
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.lock_outline_rounded, color: Color(0xFF64748B), size: 28),
+                    SizedBox(height: 8),
+                    Text(
+                      "Bill Photo Upload Locked",
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: Color(0xFF475569)),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      "Complete your first active order to attach bill receipts",
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+              )
+            else if (_billImages.isEmpty)
               InkWell(
                 onTap: () => _pickImage(ImageSource.camera),
                 borderRadius: BorderRadius.circular(16),
@@ -2610,18 +2954,28 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
-                  onPressed: _showAddFoodDialog,
+                  onPressed: widget.isQueuedViewOnly ? null : _showAddFoodDialog,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFFE2E8F0),
+                    disabledForegroundColor: const Color(0xFF94A3B8),
                     elevation: 2,
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  icon: const Icon(Icons.add_circle_outline_rounded, size: 16, color: Colors.white),
-                  label: const Text(
+                  icon: Icon(
+                    Icons.add_circle_outline_rounded,
+                    size: 16,
+                    color: widget.isQueuedViewOnly ? const Color(0xFF94A3B8) : Colors.white,
+                  ),
+                  label: Text(
                     "Add Food",
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: Colors.white),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      color: widget.isQueuedViewOnly ? const Color(0xFF94A3B8) : Colors.white,
+                    ),
                   ),
                 ),
               ],
@@ -2674,13 +3028,19 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                           Text("₹${item.total.toStringAsFixed(0)}", style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                           const SizedBox(width: 8),
                           IconButton(
-                            icon: const Icon(Icons.delete_outline_rounded, color: Colors.red, size: 20),
-                            onPressed: () {
-                              setState(() {
-                                _items.removeAt(index);
-                              });
-                              _syncChecklistToBackend();
-                            },
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              color: widget.isQueuedViewOnly ? const Color(0xFFCBD5E1) : Colors.red,
+                              size: 20,
+                            ),
+                            onPressed: widget.isQueuedViewOnly
+                                ? null
+                                : () {
+                                    setState(() {
+                                      _items.removeAt(index);
+                                    });
+                                    _syncChecklistToBackend();
+                                  },
                           ),
                         ],
                       ),
@@ -2718,8 +3078,31 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
             ),
             const SizedBox(height: 28),
 
-            // Confirm & Send Button (disabled until all item checkboxes are checked)
-            if (!_allItemsCollected) ...[
+            // Confirm & Send Button (disabled until first order completes & all item checkboxes are checked)
+            if (widget.isQueuedViewOnly) ...[
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEEF2FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFC7D2FE)),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded, size: 17, color: Color(0xFF4F46E5)),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        "Finish your first active order first to tick items and send this bill.",
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF312E81)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (!_allItemsCollected) ...[
               Container(
                 width: double.infinity,
                 margin: const EdgeInsets.only(bottom: 10),
@@ -2755,11 +3138,13 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                   elevation: 1,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
-                onPressed: _allItemsCollected ? _confirmAndSendBill : null,
-                icon: const Icon(Icons.navigation_rounded),
-                label: const Text(
-                  "Confirm Order and Send to Bill",
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                onPressed: (!widget.isQueuedViewOnly && _allItemsCollected) ? _confirmAndSendBill : null,
+                icon: Icon(widget.isQueuedViewOnly ? Icons.lock_rounded : Icons.navigation_rounded),
+                label: Text(
+                  widget.isQueuedViewOnly
+                      ? "Complete First Order to Send Bill"
+                      : "Confirm Order and Send to Bill",
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                 ),
               ),
             ),
