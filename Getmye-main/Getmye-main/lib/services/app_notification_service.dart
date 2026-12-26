@@ -39,6 +39,78 @@ class AppNotificationService {
 
   static const String _pendingPromptPrefsKey =
       'pending_partner_available_prompt';
+  static const String _shownNotifIdsPrefsKey =
+      'shown_partner_available_notif_ids';
+  static const String _shownOrderIdsPrefsKey =
+      'shown_partner_available_order_ids';
+  static const String _shownIstDatePrefsKey =
+      'partner_available_shown_ist_date';
+
+  static String _todayIstDateKey() {
+    final ist = DateTime.now().toUtc().add(
+      const Duration(hours: 5, minutes: 30),
+    );
+    final y = ist.year.toString().padLeft(4, '0');
+    final m = ist.month.toString().padLeft(2, '0');
+    final d = ist.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  static Future<bool> hasShownPartnerAvailablePrompt({
+    String notificationId = '',
+    String orderId = '',
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final String shownDate = prefs.getString(_shownIstDatePrefsKey) ?? '';
+      if (shownDate == _todayIstDateKey()) {
+        return true;
+      }
+      final shownNotifs = prefs.getStringList(_shownNotifIdsPrefsKey) ?? const [];
+      final shownOrders = prefs.getStringList(_shownOrderIdsPrefsKey) ?? const [];
+      final n = notificationId.trim();
+      final o = orderId.trim();
+      if (n.isNotEmpty && shownNotifs.contains(n)) return true;
+      if (o.isNotEmpty && shownOrders.contains(o)) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<void> markPartnerAvailablePromptShown({
+    String notificationId = '',
+    String orderId = '',
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_shownIstDatePrefsKey, _todayIstDateKey());
+      final n = notificationId.trim();
+      final o = orderId.trim();
+      if (n.isNotEmpty) {
+        final shownNotifs = List<String>.from(
+          prefs.getStringList(_shownNotifIdsPrefsKey) ?? const [],
+        );
+        if (!shownNotifs.contains(n)) {
+          shownNotifs.add(n);
+          if (shownNotifs.length > 50) {
+            shownNotifs.removeRange(0, shownNotifs.length - 50);
+          }
+          await prefs.setStringList(_shownNotifIdsPrefsKey, shownNotifs);
+        }
+      }
+      if (o.isNotEmpty) {
+        final shownOrders = List<String>.from(
+          prefs.getStringList(_shownOrderIdsPrefsKey) ?? const [],
+        );
+        if (!shownOrders.contains(o)) {
+          shownOrders.add(o);
+          if (shownOrders.length > 50) {
+            shownOrders.removeRange(0, shownOrders.length - 50);
+          }
+          await prefs.setStringList(_shownOrderIdsPrefsKey, shownOrders);
+        }
+      }
+    } catch (_) {}
+  }
 
   static Future<void> persistPartnerAvailablePrompt(
     Map<String, dynamic> notifData, {
@@ -50,6 +122,18 @@ class AppNotificationService {
           notifData['order_snapshot'] is Map
               ? Map<String, dynamic>.from(notifData['order_snapshot'] as Map)
               : <String, dynamic>{};
+
+      final String notifId =
+          (notifData['notification_id'] ?? '').toString().trim();
+      final String rawOrderId =
+          (snapshot['order_id'] ?? notifData['order_id'] ?? '').toString().trim();
+
+      if (await hasShownPartnerAvailablePrompt(
+        notificationId: notifId,
+        orderId: rawOrderId,
+      )) {
+        return;
+      }
 
       final String itemName =
           (snapshot['item_name'] ??
@@ -969,7 +1053,10 @@ class AppNotificationService {
       }
       final int activeCount = prefs.getInt('partner_active_order_count') ?? 0;
       final String activeStatus = (prefs.getString('active_order_status') ?? '').trim().toLowerCase();
-      if (activeCount >= 3 || _lateStageStatuses.contains(activeStatus)) {
+      final int cooldownUntilMs = prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+      final bool inAcceptCooldown =
+          activeCount > 0 && DateTime.now().millisecondsSinceEpoch < cooldownUntilMs;
+      if (activeCount >= 3 || _lateStageStatuses.contains(activeStatus) || inAcceptCooldown) {
         AlarmService.stopAlarm();
         return;
       }
@@ -1104,11 +1191,32 @@ class AppNotificationService {
         } else {
           await prefs.remove('partner_queued_order_id');
         }
+        final int cooldownRemainingSeconds =
+            (data['cooldown_remaining_seconds'] as num?)?.toInt() ?? 0;
+        final String nextAvailableIso =
+            (data['next_order_available_at'] ?? '').toString().trim();
+        final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (cooldownRemainingSeconds > 0 && activeOrderCount > 0) {
+          final parsedNext = DateTime.tryParse(nextAvailableIso)?.millisecondsSinceEpoch;
+          await prefs.setInt(
+            'partner_next_order_cooldown_until_ms',
+            parsedNext ?? (nowMs + cooldownRemainingSeconds * 1000),
+          );
+        } else {
+          await prefs.remove('partner_next_order_cooldown_until_ms');
+        }
+        final int cooldownUntilMs =
+            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+        final bool inAcceptCooldown =
+            activeOrderCount > 0 &&
+            (cooldownRemainingSeconds > 0 || nowMs < cooldownUntilMs);
+
         final bool backendCanAccept = data['can_accept_new_order'] != false;
         final bool canAcceptNewOrder =
             backendCanAccept &&
             activeOrderCount < 3 &&
-            !hasLateStageOrder;
+            !hasLateStageOrder &&
+            !inAcceptCooldown;
 
         // 🚨 1. CANCELLATION DETECTOR: Stop alarm immediately if ringing order is cancelled by customer!
         final ringingId = AlarmService.currentAlarmOrderId;
@@ -1421,6 +1529,7 @@ class AppNotificationService {
             final notifs = notifData['notifications'];
             if (notifs is List && notifs.isNotEmpty) {
               final List<String> idsToMark = [];
+              bool handledOneInBatch = false;
               for (final raw in notifs) {
                 if (raw is! Map) continue;
                 final n = Map<String, dynamic>.from(raw);
@@ -1435,6 +1544,14 @@ class AppNotificationService {
                 if (!isPartnerAvailable) continue;
 
                 if (nId.isNotEmpty) idsToMark.add(nId);
+                final String nOrderId = (n['order_id'] ?? '').toString().trim();
+                final bool alreadyShown = await hasShownPartnerAvailablePrompt(
+                  notificationId: nId,
+                  orderId: nOrderId,
+                );
+                if (alreadyShown || handledOneInBatch) continue;
+                handledOneInBatch = true;
+
                 await persistPartnerAvailablePrompt(n, emitStream: true);
 
                 final payloadStr = jsonEncode({
@@ -1442,7 +1559,7 @@ class AppNotificationService {
                   'notification_id': nId,
                   'title': nTitle,
                   'message': nMsg,
-                  'order_id': (n['order_id'] ?? '').toString(),
+                  'order_id': nOrderId,
                   'order_snapshot': n['order_snapshot'],
                 });
 

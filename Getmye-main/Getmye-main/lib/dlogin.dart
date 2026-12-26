@@ -379,7 +379,7 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                   if (step == 1) ...[
                     TextField(
                       controller: resetInputController,
-                      keyboardType: TextInputType.emailAddress,
+                      keyboardType: TextInputType.phone,
                       decoration: InputDecoration(
                         labelText: "Registered Mobile Number or Email",
                         hintText: "e.g. 9876543210 or partner@gmail.com",
@@ -952,7 +952,7 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
                           // Mobile or Email Field
                           TextField(
                             controller: _identifierController,
-                            keyboardType: TextInputType.emailAddress,
+                            keyboardType: TextInputType.phone,
                             style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w600,

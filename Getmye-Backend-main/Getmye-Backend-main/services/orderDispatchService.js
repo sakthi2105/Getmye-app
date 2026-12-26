@@ -118,8 +118,38 @@ function toCanonicalId(id) {
  *   while automatically excluding old/registered accounts and killed/inactive partner apps).
  */
 const MAX_ACTIVE_ORDERS_PER_PARTNER = 3;
+const BATCH_ACCEPT_COOLDOWN_MS = 60 * 1000;
 const LIVE_HEARTBEAT_WINDOW_MS = 45 * 1000;
 const PARTNER_RESERVATION_TTL_MS = 10 * 1000;
+
+function getStartOfTodayIstUtc() {
+  const istOffsetMs = (5 * 60 + 30) * 60 * 1000;
+  const nowIst = new Date(Date.now() + istOffsetMs);
+  const startOfIstDayMs = Date.UTC(
+    nowIst.getUTCFullYear(),
+    nowIst.getUTCMonth(),
+    nowIst.getUTCDate()
+  );
+  return new Date(startOfIstDayMs - istOffsetMs);
+}
+
+function buildCustomerNotifRecipientVariants(userId, phone) {
+  const variants = new Set();
+  for (const raw of [userId, phone]) {
+    const s = (raw || '').toString().trim();
+    if (!s) continue;
+    variants.add(s);
+    const digits = s.replace(/\D/g, '');
+    if (digits.length >= 10) {
+      const ten = digits.slice(-10);
+      variants.add(digits);
+      variants.add(ten);
+      variants.add(`+91${ten}`);
+      variants.add(`91${ten}`);
+    }
+  }
+  return Array.from(variants);
+}
 
 // In-flight reservation map prevents concurrent order creates/reassignments
 // from assigning the same partner before MongoDB save completes.
@@ -213,7 +243,7 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
     }).select('partner_id is_online latitude longitude last_updated').lean(),
     Order.find({
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
-    }).select('partner_id status bill_confirmed').lean(),
+    }).select('partner_id status bill_confirmed accepted_at').lean(),
     Order.find(pendingQuery).select('current_assigned_partner_id').lean()
   ]);
 
@@ -343,7 +373,17 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
       ['accepted', 'purchasing_food'].includes(primaryOrders[0].status) &&
       primaryOrders[0].bill_confirmed !== true;
 
-    if (orders.length >= MAX_ACTIVE_ORDERS_PER_PARTNER || hasLateStage) {
+    const lastAcceptedMs = orders.reduce((maxMs, o) => {
+      const ts = o.accepted_at ? new Date(o.accepted_at).getTime() : 0;
+      return ts > maxMs ? ts : maxMs;
+    }, 0);
+    const inAcceptCooldown =
+      orders.length > 0 &&
+      orders.length < MAX_ACTIVE_ORDERS_PER_PARTNER &&
+      lastAcceptedMs > 0 &&
+      (nowMs - lastAcceptedMs) < BATCH_ACCEPT_COOLDOWN_MS;
+
+    if (orders.length >= MAX_ACTIVE_ORDERS_PER_PARTNER || hasLateStage || inAcceptCooldown) {
       busyIds.add(key);
     } else if (primaryPreBill && orders.length < MAX_ACTIVE_ORDERS_PER_PARTNER) {
       preBillIds.add(key);
@@ -742,35 +782,40 @@ async function checkAndReassignExpiredOrders() {
               }
             }
 
-            // Auto-register waiting customer only for real (non-test) orders
+            // Auto-register waiting customer only for real (non-test) orders (and only once per order_id)
             if (!isTestOrd) {
               try {
-                await WaitingCustomer.findOneAndUpdate(
-                  {
-                    $or: [
-                      ...(order.user_id ? [{ user_id: order.user_id }] : []),
-                      ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
-                    ],
-                    notified: false
-                  },
-                  {
-                    user_id: order.user_id || '',
-                    customer_name: order.customer_name || 'Customer',
-                    customer_phone: order.customer_phone || '',
-                    reason: cancelReasonCode,
-                    order_id: order.order_id,
-                    item_name: order.item_name || '',
-                    quantity: Number(order.quantity) || 1,
-                    budget: Number(order.budget) || 0,
-                    delivery_address: order.delivery_address || '',
-                    order_type: order.order_type || 'regular',
-                    is_welcome_offer: order.is_welcome_offer === true,
-                    requested_at: new Date(),
-                    notified: false
-                  },
-                  { upsert: true, new: true, setDefaultsOnInsert: true }
-                );
-                console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order.order_id}`);
+                const alreadyRegistered = order.order_id
+                  ? await WaitingCustomer.exists({ order_id: order.order_id })
+                  : false;
+                if (!alreadyRegistered) {
+                  await WaitingCustomer.findOneAndUpdate(
+                    {
+                      $or: [
+                        ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                        ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                      ],
+                      notified: false
+                    },
+                    {
+                      user_id: order.user_id || '',
+                      customer_name: order.customer_name || 'Customer',
+                      customer_phone: order.customer_phone || '',
+                      reason: cancelReasonCode,
+                      order_id: order.order_id,
+                      item_name: order.item_name || '',
+                      quantity: Number(order.quantity) || 1,
+                      budget: Number(order.budget) || 0,
+                      delivery_address: order.delivery_address || '',
+                      order_type: order.order_type || 'regular',
+                      is_welcome_offer: order.is_welcome_offer === true,
+                      requested_at: new Date(),
+                      notified: false
+                    },
+                    { upsert: true, new: true, setDefaultsOnInsert: true }
+                  );
+                  console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order.order_id}`);
+                }
               } catch (wErr) {
                 console.warn(`Error auto-registering waiting customer for order ${order.order_id}:`, wErr.message);
               }
@@ -908,9 +953,22 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
     const triggerPartnerId = (partnerInfo && partnerInfo.partner_id)
       ? partnerInfo.partner_id.toString().trim()
       : '';
+    const notifiedCustomerKeys = new Set();
 
     for (const customer of waitingList) {
       try {
+        const userIdKey = (customer.user_id || '').toString().trim().toLowerCase();
+        const phoneDigits = (customer.customer_phone || '').toString().replace(/\D/g, '');
+        const phoneKey = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
+        const alreadyInPass =
+          (userIdKey && notifiedCustomerKeys.has(`u:${userIdKey}`)) ||
+          (phoneKey && notifiedCustomerKeys.has(`p:${phoneKey}`));
+
+        if (alreadyInPass) {
+          await WaitingCustomer.updateOne({ _id: customer._id, notified: false }, { $set: { notified: true } });
+          continue;
+        }
+
         if (customer.is_welcome_offer === true && !publicOfferOpen) {
           const isCustTester = await isTesterCustomer({
             userId: customer.user_id,
@@ -927,9 +985,62 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
 
         const targetRecipient = (customer.user_id || customer.customer_phone || '').toString().trim();
         if (!targetRecipient) {
-          customer.notified = true;
-          await customer.save();
+          await WaitingCustomer.updateOne({ _id: customer._id }, { $set: { notified: true } });
           continue;
+        }
+
+        // Atomically claim this waiting entry so concurrent triggers can never notify the same user twice
+        const claimed = await WaitingCustomer.findOneAndUpdate(
+          { _id: customer._id, notified: false },
+          { $set: { notified: true } },
+          { new: true }
+        );
+        if (!claimed) {
+          continue;
+        }
+
+        // Mark ALL other pending WaitingCustomer rows for this same customer as notified
+        const sameCustomerOr = [
+          ...(customer.user_id ? [{ user_id: customer.user_id }] : []),
+          ...(customer.customer_phone ? [{ customer_phone: customer.customer_phone }] : [])
+        ];
+        if (sameCustomerOr.length > 0) {
+          await WaitingCustomer.updateMany(
+            { _id: { $ne: customer._id }, notified: false, $or: sameCustomerOr },
+            { $set: { notified: true } }
+          );
+        }
+
+        if (userIdKey) notifiedCustomerKeys.add(`u:${userIdKey}`);
+        if (phoneKey) notifiedCustomerKeys.add(`p:${phoneKey}`);
+
+        // Avoid creating duplicate partner_available notification for the same customer on the same IST day (max 1 per day)
+        const startOfTodayIst = getStartOfTodayIstUtc();
+        const recipientVariants = buildCustomerNotifRecipientVariants(
+          customer.user_id,
+          customer.customer_phone
+        );
+        if (recipientVariants.length > 0) {
+          const alreadyNotifiedToday = await Notification.exists({
+            type: 'partner_available',
+            recipient_type: 'customer',
+            recipient_id: { $in: recipientVariants },
+            created_at: { $gte: startOfTodayIst }
+          });
+          if (alreadyNotifiedToday) {
+            continue;
+          }
+        }
+        // Fallback safety: never notify twice for the same order_id & recipient
+        if (customer.order_id) {
+          const existingNotif = await Notification.exists({
+            type: 'partner_available',
+            order_id: customer.order_id,
+            recipient_id: targetRecipient
+          });
+          if (existingNotif) {
+            continue;
+          }
         }
 
         let itemName = (customer.item_name || '').toString().trim();
@@ -982,8 +1093,6 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
           is_read: false
         });
 
-        customer.notified = true;
-        await customer.save();
         notifiedCount++;
         emitCustomerPartnerAvailable(targetRecipient, {
           notification_id: notifId,
@@ -992,7 +1101,7 @@ async function notifyWaitingCustomersThatPartnerIsAvailable(partnerInfo = {}) {
           order_id: customer.order_id || '',
           order_snapshot: orderSnapshot
         });
-        console.log(`🔔 [Partner Available] Notified waiting customer ${targetRecipient} (available partners: ${stats.available_count})`);
+        console.log(`🔔 [Partner Available] Notified waiting customer ${targetRecipient} once (available partners: ${stats.available_count})`);
       } catch (err) {
         console.error(`Error notifying waiting customer ${customer.user_id}:`, err.message);
       }
@@ -1131,6 +1240,7 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
 module.exports = {
   KUMBAKONAM_GEOFENCE,
   MAX_ACTIVE_ORDERS_PER_PARTNER,
+  BATCH_ACCEPT_COOLDOWN_MS,
   MAHAMAHAM_KULAM_CENTER,
   WELCOME_OFFER_RINGS_KM,
   calculateDistanceKm,
@@ -1146,6 +1256,7 @@ module.exports = {
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable,
   checkAndNotifyWaitingCustomersIfPartnerAvailable,
+  getStartOfTodayIstUtc,
   calculateDeliveryFee,
   activateNextQueuedOrder
 };

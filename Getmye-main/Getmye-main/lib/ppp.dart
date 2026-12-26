@@ -9166,31 +9166,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             // Each assigned delivery partner gets 1 minute (60s) acceptance window.
             if (!hasAssignedPartner) {
               if (zeroOnline) {
-                // If zero delivery partners are online, give 4 seconds for radar search animation then show popup!
-                if (elapsedSec >= 4) {
-                  (timer ?? _searchRiderTimer)?.cancel();
-                  await _handleNoDeliveryPartnerAvailable(
-                    orderId: orderId,
-                    reason: 'zero_online',
-                    title: 'No Delivery Partners Available Now',
-                    message:
-                        'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.',
-                  );
-                  return;
-                }
+                (timer ?? _searchRiderTimer)?.cancel();
+                await _handleNoDeliveryPartnerAvailable(
+                  orderId: orderId,
+                  reason: 'zero_online',
+                  title: 'No Delivery Partners Available Now',
+                  message:
+                      'No delivery partners are currently online in your area. We will notify you as soon as a delivery partner becomes available.',
+                );
+                return;
               } else if (allBusy) {
                 _allBusyHitCount++;
-                if (_allBusyHitCount >= 2 || elapsedSec >= 5) {
-                  (timer ?? _searchRiderTimer)?.cancel();
-                  await _handleNoDeliveryPartnerAvailable(
-                    orderId: orderId,
-                    reason: 'all_busy',
-                    title: 'All Delivery Partners Busy',
-                    message:
-                        'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.',
-                  );
-                  return;
-                }
+                (timer ?? _searchRiderTimer)?.cancel();
+                await _handleNoDeliveryPartnerAvailable(
+                  orderId: orderId,
+                  reason: 'all_busy',
+                  title: 'All Delivery Partners Busy',
+                  message:
+                      'All our delivery partners are currently busy with ongoing deliveries. We will notify you as soon as a delivery partner becomes available.',
+                );
+                return;
               } else {
                 _allBusyHitCount = 0;
                 // If not assigned to any partner (all declined, timed out, or outside range)
@@ -9642,7 +9637,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               .toString()
               .trim();
 
+      final String notifId = (prompt['notification_id'] ?? '').toString().trim();
+      final String promptOrderId =
+          (prompt['order_id'] ?? prefs.getString('waiting_last_order_id') ?? '')
+              .toString()
+              .trim();
+      if (await AppNotificationService.hasShownPartnerAvailablePrompt(
+        notificationId: notifId,
+        orderId: promptOrderId,
+      )) {
+        await prefs.remove('pending_partner_available_prompt');
+        return;
+      }
+
       if (mounted && !_isShowingPartnerAvailableDialog) {
+        // Mark shown immediately so this popup only displays once per user/order
+        await AppNotificationService.markPartnerAvailablePromptShown(
+          notificationId: notifId,
+          orderId: promptOrderId,
+        );
+        await prefs.remove('pending_partner_available_prompt');
+        await prefs.setBool('is_waiting_for_partner', false);
+        _customerNotificationTimer?.cancel();
+        _customerNotificationTimer = null;
+        if (!mounted) return;
         _showPartnerAvailableNowDialog(
           title: title,
           message: message,
@@ -9744,6 +9762,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
           if (latestAvailNotif != null) {
             final nid = latestAvailNotif['notification_id']?.toString() ?? '';
+            final nOrderId = (latestAvailNotif['order_id'] ?? '').toString().trim();
             final title =
                 latestAvailNotif['title']?.toString() ??
                 '🛵 Delivery Partner Available Now!';
@@ -9751,31 +9770,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 latestAvailNotif['message']?.toString() ??
                 'A delivery partner is now available in your area! Would you like to continue your previous order?';
 
-            await AppNotificationService.persistPartnerAvailablePrompt(
-              latestAvailNotif,
-              emitStream: false,
-            );
+            final alreadyShown =
+                await AppNotificationService.hasShownPartnerAvailablePrompt(
+                  notificationId: nid,
+                  orderId: nOrderId,
+                );
+            if (!alreadyShown) {
+              await AppNotificationService.persistPartnerAvailablePrompt(
+                latestAvailNotif,
+                emitStream: false,
+              );
 
-            // Show in-app reorder dialog immediately without waiting for local notification or mark-read HTTP
-            if (mounted && !_isShowingPartnerAvailableDialog) {
-              _checkPendingPartnerAvailablePrompt();
+              // Show in-app reorder dialog immediately without waiting for local notification or mark-read HTTP
+              if (mounted && !_isShowingPartnerAvailableDialog) {
+                _checkPendingPartnerAvailablePrompt();
+              }
+
+              final payloadStr = jsonEncode({
+                'type': 'partner_available',
+                'notification_id': nid,
+                'title': title,
+                'message': msg,
+                'order_id': nOrderId,
+                'order_snapshot': latestAvailNotif['order_snapshot'],
+              });
+
+              AppNotificationService.showNotification(
+                id: nid.isNotEmpty ? nid.hashCode : 4010,
+                title: title,
+                body: msg,
+                payload: payloadStr,
+              );
             }
-
-            final payloadStr = jsonEncode({
-              'type': 'partner_available',
-              'notification_id': nid,
-              'title': title,
-              'message': msg,
-              'order_id': (latestAvailNotif['order_id'] ?? '').toString(),
-              'order_snapshot': latestAvailNotif['order_snapshot'],
-            });
-
-            AppNotificationService.showNotification(
-              id: nid.isNotEmpty ? nid.hashCode : 4010,
-              title: title,
-              body: msg,
-              payload: payloadStr,
-            );
           }
 
           if (partnerAvailReadIds.isNotEmpty) {
