@@ -649,9 +649,11 @@ class DeliveryOrderForegroundService : Service() {
                         }
                     }
 
+                    val cooldownRemainingSeconds = json.optInt("cooldown_remaining_seconds", 0)
                     val canAcceptNewOrder = json.optBoolean("can_accept_new_order", true) &&
                         activeCount < 3 &&
-                        !hasLateStage
+                        !hasLateStage &&
+                        cooldownRemainingSeconds <= 0
 
                     if (!canAcceptNewOrder) {
                         if (isAlarmActive) {

@@ -16,6 +16,8 @@ const {
 const {
   KUMBAKONAM_GEOFENCE,
   MAHAMAHAM_KULAM_CENTER,
+  MAX_ACTIVE_ORDERS_PER_PARTNER,
+  BATCH_ACCEPT_COOLDOWN_MS,
   isWithinKumbakonam,
   partnerIdsMatch,
   isPartnerInList,
@@ -24,6 +26,7 @@ const {
   releasePartnerReservation,
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable,
+  getStartOfTodayIstUtc,
   activateNextQueuedOrder
 } = require('../services/orderDispatchService');
 const {
@@ -257,7 +260,11 @@ router.get('/pending', async (req, res) => {
     let activeOrderCount = 0;
     let hasQueuedOrder = false;
     let canAcceptNewOrder = false;
-    const MAX_ACTIVE_ORDERS = 3;
+    let cooldownRemainingSeconds = 0;
+    let nextOrderAvailableAt = null;
+    const MAX_ACTIVE_ORDERS = MAX_ACTIVE_ORDERS_PER_PARTNER || 3;
+    const ACCEPT_COOLDOWN_MS = BATCH_ACCEPT_COOLDOWN_MS || 60 * 1000;
+    const ACCEPT_COOLDOWN_SECONDS = Math.round(ACCEPT_COOLDOWN_MS / 1000);
     if (partnerId) {
       const partnerIdVariants = buildPartnerIdVariants(partnerId);
       const partnerPhoneVariants = buildPhoneVariants(partnerId);
@@ -305,7 +312,7 @@ router.get('/pending', async (req, res) => {
       const activePartnerOrders = await Order.find({
         partner_id: { $in: partnerMatchList },
         status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
-      }).select('order_id status bill_confirmed').lean();
+      }).select('order_id status bill_confirmed accepted_at').lean();
 
       activeOrderCount = activePartnerOrders.length;
       const hasLateStage = activePartnerOrders.some(
@@ -317,12 +324,28 @@ router.get('/pending', async (req, res) => {
         primaryActiveOrders.length === 1 &&
         ['accepted', 'purchasing_food'].includes(primaryActiveOrders[0].status) &&
         primaryActiveOrders[0].bill_confirmed !== true;
-      // Partner is eligible for stacked 2nd or 3rd order ONLY while total active < 3 and primary order is pre-bill
+      // Enforce 60-second cooldown gap after each accepted order (until 3 orders are accepted)
+      if (activePartnerOrders.length >= 1 && activePartnerOrders.length < MAX_ACTIVE_ORDERS) {
+        const lastAcceptedMs = activePartnerOrders.reduce((maxMs, o) => {
+          const ts = o.accepted_at ? new Date(o.accepted_at).getTime() : 0;
+          return ts > maxMs ? ts : maxMs;
+        }, 0);
+        if (lastAcceptedMs > 0) {
+          const cooldownEndMs = lastAcceptedMs + ACCEPT_COOLDOWN_MS;
+          const nowMs = Date.now();
+          if (nowMs < cooldownEndMs) {
+            cooldownRemainingSeconds = Math.ceil((cooldownEndMs - nowMs) / 1000);
+            nextOrderAvailableAt = new Date(cooldownEndMs).toISOString();
+          }
+        }
+      }
+      // Partner is eligible for stacked 2nd or 3rd order ONLY while total active < 3, primary order is pre-bill, and 60s cooldown finished
       const isBatchEligible =
         !hasLateStage &&
         activePartnerOrders.length >= 1 &&
         activePartnerOrders.length < MAX_ACTIVE_ORDERS &&
-        isPrimaryPreBill;
+        isPrimaryPreBill &&
+        cooldownRemainingSeconds <= 0;
       const isCompletelyFree = activePartnerOrders.length === 0;
       canAcceptNewOrder = (isCompletelyFree || isBatchEligible) && isPartnerOnline && isLocationEligible;
 
@@ -411,6 +434,9 @@ router.get('/pending', async (req, res) => {
       max_active_orders: MAX_ACTIVE_ORDERS,
       has_queued_order: hasQueuedOrder,
       can_accept_new_order: canAcceptNewOrder,
+      cooldown_remaining_seconds: cooldownRemainingSeconds,
+      next_order_cooldown_seconds: ACCEPT_COOLDOWN_SECONDS,
+      next_order_available_at: nextOrderAvailableAt,
       orders,
       cancelled_orders: cancelledOrders
     });
@@ -657,9 +683,11 @@ router.post('/accept', async (req, res) => {
       partner_id: { $in: partnerVariantList },
       order_id: { $ne: order_id },
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
-    }).sort({ created_at: -1 }).select('order_id status bill_confirmed').lean();
+    }).sort({ created_at: -1 }).select('order_id status bill_confirmed accepted_at').lean();
 
-    const MAX_ACTIVE_ORDERS = 3;
+    const MAX_ACTIVE_ORDERS = MAX_ACTIVE_ORDERS_PER_PARTNER || 3;
+    const ACCEPT_COOLDOWN_MS = BATCH_ACCEPT_COOLDOWN_MS || 60 * 1000;
+    const ACCEPT_COOLDOWN_SECONDS = Math.round(ACCEPT_COOLDOWN_MS / 1000);
     let isNowAtMaxCapacity = false;
     if (!isReacceptingSameOrder) {
       const hasLateStageAlready = existingActiveOrders.some(
@@ -682,6 +710,28 @@ router.post('/accept', async (req, res) => {
           error: 'PARTNER_BUSY_LATE_STAGE',
           message: 'Please complete your current active delivery before accepting another order.'
         });
+      }
+
+      if (existingActiveOrders.length > 0 && existingActiveOrders.length < MAX_ACTIVE_ORDERS) {
+        const lastAcceptedMs = existingActiveOrders.reduce((maxMs, o) => {
+          const ts = o.accepted_at ? new Date(o.accepted_at).getTime() : 0;
+          return ts > maxMs ? ts : maxMs;
+        }, 0);
+        if (lastAcceptedMs > 0) {
+          const cooldownEndMs = lastAcceptedMs + ACCEPT_COOLDOWN_MS;
+          const nowMs = Date.now();
+          if (nowMs < cooldownEndMs) {
+            const remainingSec = Math.ceil((cooldownEndMs - nowMs) / 1000);
+            console.warn(`⏳ Order ${order_id} accept blocked: Partner ${resolvedPartnerId} is in ${remainingSec}s cooldown.`);
+            return res.status(400).json({
+              success: false,
+              error: 'ACCEPT_COOLDOWN_ACTIVE',
+              cooldown_remaining_seconds: remainingSec,
+              next_order_available_at: new Date(cooldownEndMs).toISOString(),
+              message: `Please wait ${remainingSec}s before accepting the next order.`
+            });
+          }
+        }
       }
 
       isNowAtMaxCapacity = existingActiveOrders.length + 1 >= MAX_ACTIVE_ORDERS;
@@ -782,8 +832,9 @@ router.post('/accept', async (req, res) => {
     const orderObj = await enrichOrderWithPartner(order.toObject(), req);
     emitOrderStatusUpdated(orderObj, { event: 'accepted' });
 
-    // If partner just reached 3 active orders (full capacity), release any other pending orders still assigned to them
-    if (isNowAtMaxCapacity) {
+    // Immediately release any other pending orders still assigned to this partner
+    // (because they either reached 3 active orders or entered the 60s accept cooldown)
+    if (!isReacceptingSameOrder) {
       try {
         const leftoverPending = await Order.find({
           status: 'pending',
@@ -793,7 +844,7 @@ router.post('/accept', async (req, res) => {
         for (const pendingOrd of leftoverPending) {
           emitPartnerOrderUnassigned(resolvedPartnerId, {
             order_id: pendingOrd.order_id,
-            reason: 'partner_full'
+            reason: isNowAtMaxCapacity ? 'partner_full' : 'partner_cooldown'
           });
           let nextP = null;
           try {
@@ -816,7 +867,18 @@ router.post('/accept', async (req, res) => {
       }
     }
 
-    res.json({ success: true, message: 'Order accepted successfully', order: orderObj });
+    const acceptedAtMs = order.accepted_at ? new Date(order.accepted_at).getTime() : Date.now();
+    const nextOrderAvailableAt = !isNowAtMaxCapacity
+      ? new Date(acceptedAtMs + ACCEPT_COOLDOWN_MS).toISOString()
+      : null;
+
+    res.json({
+      success: true,
+      message: 'Order accepted successfully',
+      next_order_cooldown_seconds: ACCEPT_COOLDOWN_SECONDS,
+      next_order_available_at: nextOrderAvailableAt,
+      order: orderObj
+    });
   } catch (err) {
     console.error('Error accepting order:', err);
     res.status(500).json({ error: 'Failed to accept order' });
@@ -1185,36 +1247,41 @@ router.post('/decline', async (req, res) => {
           }
         }
 
-        // Auto-register waiting customer only for real (non-test) orders
+        // Auto-register waiting customer only for real (non-test) orders (once per order_id)
         if (!order.is_test_order) {
           try {
             const WaitingCustomer = require('../models/WaitingCustomer');
-            await WaitingCustomer.findOneAndUpdate(
-              {
-                $or: [
-                  ...(order.user_id ? [{ user_id: order.user_id }] : []),
-                  ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
-                ],
-                notified: false
-              },
-              {
-                user_id: order.user_id || '',
-                customer_name: order.customer_name || 'Customer',
-                customer_phone: order.customer_phone || '',
-                reason: cancelReasonCode,
-                order_id: order.order_id,
-                item_name: order.item_name || '',
-                quantity: Number(order.quantity) || 1,
-                budget: Number(order.budget) || 0,
-                delivery_address: order.delivery_address || '',
-                order_type: order.order_type || 'regular',
-                is_welcome_offer: order.is_welcome_offer === true,
-                requested_at: new Date(),
-                notified: false
-              },
-              { upsert: true, new: true, setDefaultsOnInsert: true }
-            );
-            console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
+            const alreadyRegistered = order.order_id
+              ? await WaitingCustomer.exists({ order_id: order.order_id })
+              : false;
+            if (!alreadyRegistered) {
+              await WaitingCustomer.findOneAndUpdate(
+                {
+                  $or: [
+                    ...(order.user_id ? [{ user_id: order.user_id }] : []),
+                    ...(order.customer_phone ? [{ customer_phone: order.customer_phone }] : [])
+                  ],
+                  notified: false
+                },
+                {
+                  user_id: order.user_id || '',
+                  customer_name: order.customer_name || 'Customer',
+                  customer_phone: order.customer_phone || '',
+                  reason: cancelReasonCode,
+                  order_id: order.order_id,
+                  item_name: order.item_name || '',
+                  quantity: Number(order.quantity) || 1,
+                  budget: Number(order.budget) || 0,
+                  delivery_address: order.delivery_address || '',
+                  order_type: order.order_type || 'regular',
+                  is_welcome_offer: order.is_welcome_offer === true,
+                  requested_at: new Date(),
+                  notified: false
+                },
+                { upsert: true, new: true, setDefaultsOnInsert: true }
+              );
+              console.log(`📝 [Order Dispatch] Auto-registered waiting customer for order ${order_id}`);
+            }
           } catch (wErr) {
             console.warn(`Error auto-registering waiting customer on decline for order ${order_id}:`, wErr.message);
           }
@@ -2410,6 +2477,29 @@ router.post('/waiting-customer', async (req, res) => {
       requested_at: new Date(),
       notified: false
     };
+
+    // Max 1 partner_available notification per customer per IST day
+    const Notification = require('../models/Notification');
+    const recipientVariants = buildCustomerRecipientVariants(user_id, customer_phone);
+    if (recipientVariants.length > 0) {
+      const alreadyNotifiedToday = await Notification.exists({
+        type: 'partner_available',
+        recipient_type: 'customer',
+        recipient_id: { $in: recipientVariants },
+        created_at: { $gte: getStartOfTodayIstUtc() }
+      });
+      if (alreadyNotifiedToday) {
+        return res.json({ success: true, already_notified_today: true });
+      }
+    }
+
+    // If this order was already registered & notified once, never re-arm it for duplicate alerts
+    if (order_id) {
+      const existingForOrder = await WaitingCustomer.findOne({ order_id }).lean();
+      if (existingForOrder) {
+        return res.json({ success: true, waiting_customer: existingForOrder, already_registered: true });
+      }
+    }
 
     const record = await WaitingCustomer.findOneAndUpdate(
       {
