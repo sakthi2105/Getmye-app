@@ -748,4 +748,70 @@ router.post('/forgot-password/reset-password', verifyOtpRateLimiter, async (req,
   }
 });
 
+// POST /api/profile/fcm-token - Register/refresh customer FCM token (backward compatible)
+router.post('/fcm-token', async (req, res) => {
+  try {
+    const userId = (req.body.user_id || '').toString().trim();
+    const mobile = (req.body.mobile_number || req.body.phone || '').toString().trim();
+    const fcmToken = (req.body.fcm_token || '').toString().trim();
+
+    if (!fcmToken) {
+      return res.status(400).json({ error: 'fcm_token is required' });
+    }
+    if (!userId && !mobile) {
+      return res.status(400).json({ error: 'user_id or mobile_number is required' });
+    }
+
+    const orList = [];
+    if (userId) orList.push({ user_id: userId });
+    if (mobile) orList.push({ mobile_number: mobile });
+
+    // Remove token from any other customer account on this same device first
+    await Profile.updateMany(
+      { $nor: orList, $or: [{ fcm_tokens: fcmToken }, { fcm_token: fcmToken }] },
+      { $pull: { fcm_tokens: fcmToken } }
+    );
+    await Profile.updateMany(
+      { $nor: orList, fcm_token: fcmToken },
+      { $set: { fcm_token: null } }
+    );
+
+    const updated = await Profile.findOneAndUpdate(
+      { $or: orList },
+      {
+        $set: { fcm_token: fcmToken },
+        $addToSet: { fcm_tokens: fcmToken }
+      },
+      { new: true }
+    ).select('user_id');
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Customer profile not found' });
+    }
+
+    res.json({ success: true, user_id: updated.user_id });
+  } catch (err) {
+    console.error('Save customer FCM token error:', err);
+    res.status(500).json({ error: 'Failed to save FCM token: ' + err.message });
+  }
+});
+
+// DELETE /api/profile/fcm-token - Unregister customer FCM token on logout
+router.delete('/fcm-token', async (req, res) => {
+  try {
+    const fcmToken = (req.body?.fcm_token || req.query?.fcm_token || '').toString().trim();
+    const userId = (req.body?.user_id || req.query?.user_id || '').toString().trim();
+    if (!fcmToken) {
+      return res.json({ success: true });
+    }
+    const filter = userId ? { user_id: userId } : { $or: [{ fcm_tokens: fcmToken }, { fcm_token: fcmToken }] };
+    await Profile.updateMany(filter, { $pull: { fcm_tokens: fcmToken } });
+    await Profile.updateMany({ ...filter, fcm_token: fcmToken }, { $set: { fcm_token: null } });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Remove customer FCM token error:', err);
+    res.status(500).json({ error: 'Failed to remove FCM token: ' + err.message });
+  }
+});
+
 module.exports = router;

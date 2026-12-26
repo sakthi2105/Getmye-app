@@ -125,6 +125,14 @@ const DeliveryPersonSchema = new mongoose.Schema({
   reset_otp_attempts: {
     type: Number,
     default: 0
+  },
+  fcm_token: {
+    type: String,
+    default: null
+  },
+  fcm_tokens: {
+    type: [String],
+    default: []
   }
 }, {
   collection: 'delivery_person',

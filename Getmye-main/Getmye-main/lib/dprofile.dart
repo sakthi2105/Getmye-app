@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'theme/app_theme.dart';
 import 'dlogin.dart';
 import 'services/alarm_service.dart';
+import 'services/fcm_push_service.dart';
 
 // ignore: camel_case_types
 class dEditProfilePage extends StatefulWidget {
@@ -391,6 +392,10 @@ class _dEditProfilePageState extends State<dEditProfilePage> {
                     prefs.getString('active_order_partner_id') ??
                     '';
                 if (pId.isNotEmpty) {
+                  await FcmPushService.unregisterTokenBeforeLogout(
+                    accountType: 'partner',
+                    accountId: pId,
+                  );
                   try {
                     await Future.wait([
                       http

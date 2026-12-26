@@ -43,7 +43,7 @@ const SlidingBannerSchema = new mongoose.Schema({
   },
   fallback_asset: {
     type: String,
-    default: 'assets/banner_biryani_crushing.jpg'
+    default: null
   },
   order_index: {
     type: Number,

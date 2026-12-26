@@ -8,6 +8,7 @@ import 'dperson.dart';
 import 'theme/app_theme.dart';
 import 'ppp.dart';
 import 'services/alarm_service.dart';
+import 'services/fcm_push_service.dart';
 import 'main.dart';
 
 class DeliveryPersonLoginPage extends StatefulWidget {
@@ -222,6 +223,7 @@ class _DeliveryPersonLoginPageState extends State<DeliveryPersonLoginPage> {
         await prefs.setBool('d_is_online', true);
         await prefs.setString('account_type', 'partner');
         await prefs.setBool('is_logged_in', true);
+        FcmPushService.syncTokenWithBackend(force: true);
 
         final rawProfilePic = (data['profile_picture'] ?? '').toString().trim();
         if (rawProfilePic.isNotEmpty) {

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_notification_service.dart';
 
 class AlarmService {
@@ -77,9 +78,20 @@ class AlarmService {
     } catch (_) {}
   }
 
-  /// Request exemption from Android Doze battery optimization so background polling continues with screen off
-  static Future<void> requestBatteryOptimizationExemption() async {
+  static const String _batteryPromptShownKey = 'battery_opt_prompt_shown_v1';
+
+  /// Request exemption from Android Doze battery optimization ONLY for delivery
+  /// partners and AT MOST ONCE (so users who tap Cancel are never spammed again).
+  /// Customers receive background pushes via FCM and do not need this prompt.
+  static Future<void> requestBatteryOptimizationExemption({bool force = false}) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final accountType = (prefs.getString('account_type') ?? 'customer').trim().toLowerCase();
+      if (!force) {
+        if (accountType != 'partner') return;
+        if (prefs.getBool(_batteryPromptShownKey) == true) return;
+      }
+      await prefs.setBool(_batteryPromptShownKey, true);
       await _channel.invokeMethod('requestBatteryOptimizationExemption');
     } catch (e) {
       debugPrint("⚠️ requestBatteryOptimizationExemption error: $e");
@@ -132,6 +144,7 @@ class AlarmService {
     String? customerName,
     String? address,
     double? budget,
+    bool isOffer = false,
   }) async {
     if (orderId != null && isOrderSilenced(orderId)) {
       return; // Order has already been accepted/declined/silenced
@@ -169,6 +182,7 @@ class AlarmService {
         customerName: customerName,
         address: address,
         budget: budget,
+        isOffer: isOffer,
       );
     } catch (e) {
       debugPrint("⚠️ AlarmService notification error: $e");
@@ -177,12 +191,19 @@ class AlarmService {
 
   /// Stop playing the alarm immediately
   static Future<void> stopAlarm() async {
+    final stoppedOrderId = _currentAlarmOrderId;
     _isPlaying = false;
     _currentAlarmOrderId = null;
     try {
       await _channel.invokeMethod('stopAlarm');
     } catch (_) {}
     try {
+      if (stoppedOrderId != null && stoppedOrderId.isNotEmpty) {
+        await AppNotificationService.cancelNotification(
+          0,
+          tag: 'new_order_$stoppedOrderId',
+        );
+      }
       await AppNotificationService.cancelNotification(999);
     } catch (_) {}
   }

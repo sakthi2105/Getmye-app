@@ -899,7 +899,7 @@ class DeliveryOrderForegroundService : Service() {
         val notif = notifBuilder.build()
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(ALARM_NOTIFICATION_ID, notif)
+        manager.notify("new_order_$orderId", 0, notif)
     }
 
     private fun showCancelledNotification(orderId: String, reason: String) {
@@ -936,7 +936,7 @@ class DeliveryOrderForegroundService : Service() {
         val notif = notifBuilder.build()
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(3003, notif)
+        manager.notify("partner_cancel_$orderId", 0, notif)
     }
 
     private fun checkCustomerOrder() {
@@ -985,7 +985,8 @@ class DeliveryOrderForegroundService : Service() {
                     showCustomerAlertNotification(
                         2002,
                         "🎉 Delivery Partner Assigned!",
-                        "$partnerName$phoneInfo has accepted your order #$oId and is heading to the store."
+                        "$partnerName$phoneInfo has accepted your order #$oId and is heading to the store.",
+                        "order_accepted_$oId"
                     )
                 }
 
@@ -1002,7 +1003,8 @@ class DeliveryOrderForegroundService : Service() {
                     showCustomerAlertNotification(
                         2004,
                         "🧾 Order Confirmed & Bill Sent$amountText",
-                        "$partnerName has confirmed your order and sent the bill$amountText for Order #$oId. Tap to verify and proceed to pay!"
+                        "$partnerName has confirmed your order and sent the bill$amountText for Order #$oId. Tap to verify and proceed to pay!",
+                        "bill_sent_$oId"
                     )
                 }
 
@@ -1019,7 +1021,8 @@ class DeliveryOrderForegroundService : Service() {
                     showCustomerAlertNotification(
                         2006,
                         "✅ Payment Successful: ₹${gTot.toInt()}",
-                        "Payment of ₹${gTot.toInt()} confirmed for Order #$oId.$otpInfo"
+                        "Payment of ₹${gTot.toInt()} confirmed for Order #$oId.$otpInfo",
+                        "payment_success_$oId"
                     )
                 }
 
@@ -1032,7 +1035,8 @@ class DeliveryOrderForegroundService : Service() {
                     showCustomerAlertNotification(
                         2005,
                         "🎉 Order Delivered Successfully!",
-                        "$partnerName has delivered your order #$oId. Enjoy your meal! Thank you for choosing GETMYE."
+                        "$partnerName has delivered your order #$oId. Enjoy your meal! Thank you for choosing GETMYE.",
+                        "delivered_$oId"
                     )
                     scheduler?.schedule({
                         stopCustomerService(applicationContext)
@@ -1063,12 +1067,13 @@ class DeliveryOrderForegroundService : Service() {
                             else ->
                                 "None of our delivery partners were able to accept your order right now. We will notify you as soon as a delivery partner becomes available."
                         }
-                        showCustomerAlertNotification(3008, friendlyTitle, friendlyBody)
+                        showCustomerAlertNotification(3008, friendlyTitle, friendlyBody, "no_partner_$oId")
                     } else {
                         showCustomerAlertNotification(
                             3003,
                             "🚨 Order Cancelled",
-                            "Order #$oId was cancelled: $reason"
+                            "Order #$oId was cancelled: $reason",
+                            "cancelled_$oId"
                         )
                     }
                     scheduler?.schedule({
@@ -1082,7 +1087,7 @@ class DeliveryOrderForegroundService : Service() {
         }
     }
 
-    private fun showCustomerAlertNotification(id: Int, title: String, body: String) {
+    private fun showCustomerAlertNotification(id: Int, title: String, body: String, tag: String? = null) {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java)
         launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         val pendingIntentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1130,7 +1135,11 @@ class DeliveryOrderForegroundService : Service() {
 
         val notif = builder.build()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(id, notif)
+        if (!tag.isNullOrEmpty()) {
+            manager.notify(tag, 0, notif)
+        } else {
+            manager.notify(id, notif)
+        }
     }
 
     fun stopAlarm() {
@@ -1138,6 +1147,7 @@ class DeliveryOrderForegroundService : Service() {
     }
 
     private fun stopAlarmInternal() {
+        val prevOrderId = currentAlarmOrderId
         isAlarmActive = false
         currentAlarmOrderId = null
 
@@ -1162,6 +1172,9 @@ class DeliveryOrderForegroundService : Service() {
             wakeLock = null
 
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!prevOrderId.isNullOrEmpty()) {
+                manager.cancel("new_order_$prevOrderId", 0)
+            }
             manager.cancel(ALARM_NOTIFICATION_ID)
         } catch (e: Exception) {
             e.printStackTrace()

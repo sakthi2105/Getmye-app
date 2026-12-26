@@ -1130,6 +1130,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
             firstOrderQty = (budget / 65).round();
           }
 
+          final Map<String, dynamic> safeMap =
+              firstOrder is Map ? Map<String, dynamic>.from(firstOrder) : {};
+          final bool isFirstOrderOffer = _isOfferOrderMap(safeMap);
+
           if (!AlarmService.isPlaying || AlarmService.currentAlarmOrderId != newId) {
             AlarmService.startAlarm(
               orderId: newId,
@@ -1137,12 +1141,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
               customerName: custName,
               address: addr,
               budget: budget,
+              isOffer: isFirstOrderOffer,
             );
           }
 
           if (!_isShowingIncomingModal && mounted) {
-            final Map<String, dynamic> safeMap =
-                firstOrder is Map ? Map<String, dynamic>.from(firstOrder) : {};
             if (safeMap.isNotEmpty) {
               _showIncomingOrderModal(safeMap);
             }
@@ -1177,6 +1180,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
     final orderId = order['order_id']?.toString() ?? '';
     _currentIncomingModalOrderId = orderId;
+    final bool isOfferOrderModal = _isOfferOrderMap(order);
     final itemName = order['item_name']?.toString() ?? 'Food Order';
     final budget = order['budget']?.toString() ?? '150';
     final customerName = order['customer_name']?.toString() ?? 'Customer';
@@ -1260,14 +1264,32 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
             return Container(
               padding: const EdgeInsets.all(20),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              decoration: BoxDecoration(
+                color: isOfferOrderModal ? null : Colors.white,
+                gradient: isOfferOrderModal
+                    ? const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Color(0xFFFFE066),
+                          Color(0xFFFFC107),
+                          Color(0xFFD97706),
+                        ],
+                      )
+                    : null,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                border: isOfferOrderModal
+                    ? const Border(
+                        top: BorderSide(color: Color(0xFFFFF8E1), width: 2),
+                      )
+                    : null,
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black26,
-                    blurRadius: 20,
-                    offset: Offset(0, -4),
+                    color: isOfferOrderModal
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.45)
+                        : Colors.black26,
+                    blurRadius: isOfferOrderModal ? 24 : 20,
+                    offset: const Offset(0, -4),
                   ),
                 ],
               ),
@@ -1279,18 +1301,30 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                    // Header with glowing icon and distance badge
+                    // Header with glowing icon and order type badge
                     Row(
                       children: [
                         Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFEF4444).withValues(alpha: 0.15),
+                            color: isOfferOrderModal
+                                ? const Color(0xFF78350F).withValues(alpha: 0.16)
+                                : const Color(0xFFEF4444).withValues(alpha: 0.15),
                             shape: BoxShape.circle,
+                            border: isOfferOrderModal
+                                ? Border.all(
+                                    color: const Color(0xFFFFF8E1).withValues(alpha: 0.75),
+                                    width: 1.2,
+                                  )
+                                : null,
                           ),
-                          child: const Icon(
-                            Icons.notifications_active_rounded,
-                            color: Color(0xFFEF4444),
+                          child: Icon(
+                            isOfferOrderModal
+                                ? Icons.local_offer_rounded
+                                : Icons.notifications_active_rounded,
+                            color: isOfferOrderModal
+                                ? const Color(0xFF78350F)
+                                : const Color(0xFFEF4444),
                             size: 26,
                           ),
                         ),
@@ -1299,21 +1333,27 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
-                                "New Order Alert! 🔔",
+                              Text(
+                                isOfferOrderModal
+                                    ? "New Offer Order! 🎉"
+                                    : "New Order Alert! 🔔",
                                 style: TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w900,
-                                  color: AppColors.textPrimary,
+                                  color: isOfferOrderModal
+                                      ? const Color(0xFF451A03)
+                                      : AppColors.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 2),
                               Text(
                                 "Order #$orderId",
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
-                                  color: AppColors.textSecondary,
+                                  color: isOfferOrderModal
+                                      ? const Color(0xFF78350F)
+                                      : AppColors.textSecondary,
                                 ),
                               ),
                             ],
@@ -1322,16 +1362,24 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFD1FAE5),
+                            color: isOfferOrderModal
+                                ? const Color(0xFF78350F)
+                                : const Color(0xFFD1FAE5),
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFF6EE7B7)),
+                            border: Border.all(
+                              color: isOfferOrderModal
+                                  ? const Color(0xFFFFF3C4)
+                                  : const Color(0xFF6EE7B7),
+                            ),
                           ),
-                          child: const Text(
-                            "⚡ Online Alert",
+                          child: Text(
+                            isOfferOrderModal ? "🎁 Offer Order" : "⚡ Regular Order",
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w800,
-                              color: Color(0xFF047857),
+                              color: isOfferOrderModal
+                                  ? const Color(0xFFFFF8E1)
+                                  : const Color(0xFF047857),
                             ),
                           ),
                         ),
@@ -1344,9 +1392,15 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFEF3C7),
+                        color: isOfferOrderModal
+                            ? const Color(0xFFFFFBEB).withValues(alpha: 0.92)
+                            : const Color(0xFFFEF3C7),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.4)),
+                        border: Border.all(
+                          color: isOfferOrderModal
+                              ? const Color(0xFF92400E).withValues(alpha: 0.35)
+                              : const Color(0xFFF59E0B).withValues(alpha: 0.4),
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1407,9 +1461,15 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
+                        color: isOfferOrderModal
+                            ? const Color(0xFFFFFDF5).withValues(alpha: 0.96)
+                            : const Color(0xFFF8FAFC),
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                        border: Border.all(
+                          color: isOfferOrderModal
+                              ? const Color(0xFFB45309).withValues(alpha: 0.45)
+                              : const Color(0xFFE2E8F0),
+                        ),
                       ),
                       child: Column(
                         children: [
@@ -1566,8 +1626,14 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           flex: 1,
                           child: OutlinedButton(
                             style: OutlinedButton.styleFrom(
+                              backgroundColor: isOfferOrderModal
+                                  ? const Color(0xFFFFFBEB)
+                                  : null,
                               padding: const EdgeInsets.symmetric(vertical: 13),
-                              side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
+                              side: BorderSide(
+                                color: const Color(0xFFEF4444),
+                                width: isOfferOrderModal ? 1.4 : 1.2,
+                              ),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                             ),
                             onPressed: () async {
@@ -3610,9 +3676,14 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
   bool _isOfferOrderMap(Map o) {
     final type = (o['order_type'] ?? '').toString().toLowerCase().trim();
-    return o['is_welcome_offer'] == true ||
+    final rawWelcome = o['is_welcome_offer'];
+    final itemName = (o['item_name'] ?? '').toString();
+    return rawWelcome == true ||
+        rawWelcome?.toString().toLowerCase().trim() == 'true' ||
         type == 'welcome_offer' ||
-        type == 'offer';
+        type == 'offer' ||
+        RegExp(r'welcome\s*offer|crushing\s*offer', caseSensitive: false)
+            .hasMatch(itemName);
   }
 
   void _maybeAutoOpenActiveOrder(Map<String, dynamic> order) {

@@ -3242,7 +3242,7 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                     ),
                     const SizedBox(height: 2),
                     const Text(
-                      'Default app banners (Biryani, Shawarma, Momos) are currently displayed in Customer App.',
+                      'No sliding banners are shown in Customer App until you publish one.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 11, color: AdminColors.textSecondary),
                     ),
