@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'services/alarm_service.dart';
 import 'services/app_notification_service.dart';
+import 'services/phone_call_service.dart';
 import 'services/socket_service.dart';
 import 'widgets/delivery_bottom_nav_bar.dart';
 import 'widgets/price_range_dialogs.dart';
@@ -79,6 +80,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
   Map<String, dynamic>? activeDeliveryOrder;
   Map<String, dynamic>? queuedDeliveryOrder;
   List<Map<String, dynamic>> queuedDeliveryOrders = [];
+  bool _isActivatingQueuedOrder = false;
+  String? _activatingOrderId;
   static const int _maxActiveOrdersPerPartner = 3;
   static const int _nextOrderAcceptCooldownSeconds = 60;
   int _nextOrderCooldownUntilMs = 0;
@@ -1096,6 +1099,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
             activeCountFromList < _maxActiveOrdersPerPartner &&
             !hasLateStageFromList &&
             !inAcceptCooldown &&
+            !(activeDeliveryOrder == null && queuedDeliveryOrders.length >= 2) &&
             (activeDeliveryOrder == null ||
                 (!curBillConfirmed &&
                     (curActiveStatus == 'accepted' ||
@@ -2956,12 +2960,43 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             child: Row(
                               children: [
                                 Container(
-                                  padding: const EdgeInsets.all(12),
+                                  width: 48,
+                                  height: 48,
+                                  alignment: Alignment.center,
                                   decoration: BoxDecoration(
                                     color: const Color(0xFF2563EB),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
-                                  child: const Icon(Icons.delivery_dining_rounded, color: Colors.white, size: 26),
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      const Center(
+                                        child: Icon(Icons.delivery_dining_rounded, color: Colors.white, size: 26),
+                                      ),
+                                      Positioned(
+                                        top: -4,
+                                        right: -4,
+                                        child: Container(
+                                          width: 20,
+                                          height: 20,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF1E3A8A),
+                                            shape: BoxShape.circle,
+                                            border: Border.all(color: Colors.white, width: 1.5),
+                                          ),
+                                          child: const Text(
+                                            "1",
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                                 const SizedBox(width: 14),
                                 Expanded(
@@ -2969,7 +3004,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        "Ongoing Delivery: #${activeDeliveryOrder?['order_id'] ?? ''}",
+                                        "Order 1 • #${activeDeliveryOrder?['order_id'] ?? ''}",
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
@@ -2979,11 +3014,13 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                         ),
                                       ),
                                       const SizedBox(height: 2),
-                                      const Text(
-                                        "Finish this delivery to receive new orders",
+                                      Text(
+                                        queuedDeliveryOrders.isNotEmpty
+                                            ? "Active main order • ${queuedDeliveryOrders.length} queued next"
+                                            : "Finish this delivery to receive new orders",
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        style: const TextStyle(
                                           fontSize: 12,
                                           color: Color(0xFF1D4ED8),
                                           fontWeight: FontWeight.w600,
@@ -3031,7 +3068,68 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             ),
                           ),
                         )
-                      : InkWell(
+                      : (queuedDeliveryOrders.length >= 2
+                          ? Container(
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [Color(0xFFECFDF5), Color(0xFFD1FAE5)],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: const Color(0xFF10B981), width: 1.4),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: const Color(0xFF059669).withValues(alpha: 0.16),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 4),
+                                  ),
+                                ],
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(11),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF047857),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: const Icon(Icons.alt_route_rounded, color: Colors.white, size: 24),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          "Choose Your Next Order",
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 15,
+                                            color: Color(0xFF064E3B),
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          "Order 1 completed! Pick Order 2 or Order 3 below to continue.",
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: Color(0xFF047857),
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : InkWell(
                           onTap: () {
                             if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
                             Navigator.push(
@@ -3127,7 +3225,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                           ],
                         ),
                       ),
-                    ))
+                    )))
                   : Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -3153,10 +3251,16 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
               ...queuedDeliveryOrders.asMap().entries.map((entry) {
                 final qIdx = entry.key;
                 final qOrder = entry.value;
+                final int orderSeqNumber = qIdx + 2;
+                final bool awaitingChoice = activeDeliveryOrder == null && queuedDeliveryOrders.length >= 2;
                 final bool isOfferQueued = _isOfferOrderMap(qOrder);
+                final String qPhone = (qOrder['customer_phone'] ?? '').toString().trim();
+                final bool isThisActivating = _isActivatingQueuedOrder &&
+                    _activatingOrderId == qOrder['order_id']?.toString();
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                   child: InkWell(
+                    // Always preserve existing View behavior when tapping the queued card itself
                     onTap: () => _openQueuedOrderBillViewPage(qOrder),
                     borderRadius: BorderRadius.circular(16),
                     child: Container(
@@ -3194,13 +3298,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               ]
                             : null,
                       ),
-                      child: Row(
+                          child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
                         children: [
                           Container(
-                            padding: const EdgeInsets.all(10),
+                            width: 44,
+                            height: 44,
+                            alignment: Alignment.center,
                             decoration: BoxDecoration(
                               color: isOfferQueued
-                                  ? const Color(0xFF78350F).withValues(alpha: 0.16)
+                                  ? const Color(0xFF78350F)
                                   : const Color(0xFF4F46E5),
                               borderRadius: BorderRadius.circular(12),
                               border: isOfferQueued
@@ -3210,14 +3319,13 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                     )
                                   : null,
                             ),
-                            child: Icon(
-                              isOfferQueued
-                                  ? Icons.local_offer_rounded
-                                  : Icons.layers_rounded,
-                              color: isOfferQueued
-                                  ? const Color(0xFF78350F)
-                                  : Colors.white,
-                              size: 22,
+                            child: Text(
+                              "$orderSeqNumber",
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -3226,9 +3334,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  queuedDeliveryOrders.length > 1
-                                      ? "Queued #${qIdx + 1}: #${qOrder['order_id'] ?? ''}"
-                                      : "Queued Next: #${qOrder['order_id'] ?? ''}",
+                                  "Order $orderSeqNumber • #${qOrder['order_id'] ?? ''}",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -3241,7 +3347,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  "${qOrder['item_name'] ?? 'Order'} • Starts after previous delivery",
+                                  awaitingChoice
+                                      ? "${qOrder['item_name'] ?? 'Order'} • Call, View or Start next"
+                                      : "${qOrder['item_name'] ?? 'Order'} • Queued behind active order",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -3282,6 +3390,79 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                               ),
                             ),
                           ),
+                        ],
+                      ),
+                          if (awaitingChoice) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Tooltip(
+                                  message: "Call Customer",
+                                  child: InkWell(
+                                    onTap: () => PhoneCallService.callNumber(
+                                      context,
+                                      qPhone,
+                                      emptyMessage: 'Customer phone number not available',
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      width: 42,
+                                      height: 40,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withValues(alpha: 0.9),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: const Color(0xFF047857), width: 1.2),
+                                      ),
+                                      child: const Icon(
+                                        Icons.call_rounded,
+                                        color: Color(0xFF047857),
+                                        size: 20,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 40,
+                                    child: ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF047857),
+                                        foregroundColor: Colors.white,
+                                        elevation: 0,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                      onPressed: _isActivatingQueuedOrder
+                                          ? null
+                                          : () => _activateChosenQueuedOrder(qOrder),
+                                      icon: isThisActivating
+                                          ? const SizedBox(
+                                              width: 15,
+                                              height: 15,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : const Icon(Icons.play_arrow_rounded, size: 18),
+                                      label: Text(
+                                        isThisActivating
+                                            ? "Starting..."
+                                            : "Start Order $orderSeqNumber",
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -3912,6 +4093,126 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     );
     if (mounted) {
       _loadPartnerData();
+    }
+  }
+
+  Future<void> _activateChosenQueuedOrder(
+    Map<String, dynamic> chosenOrder, {
+    BuildContext? modalCtx,
+  }) async {
+    if (_isActivatingQueuedOrder) return;
+    final chosenOrderId = (chosenOrder['order_id'] ?? '').toString().trim();
+    if (chosenOrderId.isEmpty) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final pId = (prefs.getString('d_id') ??
+            prefs.getString('partner_id') ??
+            prefs.getString('active_order_partner_id') ??
+            '')
+        .trim();
+    if (pId.isEmpty) return;
+
+    if (mounted) {
+      setState(() {
+        _isActivatingQueuedOrder = true;
+        _activatingOrderId = chosenOrderId;
+      });
+    } else {
+      _isActivatingQueuedOrder = true;
+      _activatingOrderId = chosenOrderId;
+    }
+
+    try {
+      final res = await http
+          .post(
+            ApiConfig.orderActivateQueued,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'partner_id': pId,
+              'order_id': chosenOrderId,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      Map<String, dynamic> decoded = {};
+      try {
+        final raw = jsonDecode(res.body);
+        if (raw is Map) decoded = Map<String, dynamic>.from(raw);
+      } catch (_) {}
+
+      if (res.statusCode == 200 && decoded['success'] == true) {
+        final rawPromoted = decoded['order'];
+        final Map<String, dynamic> promotedOrder = rawPromoted is Map
+            ? Map<String, dynamic>.from(rawPromoted)
+            : Map<String, dynamic>.from(chosenOrder);
+
+        final remainingQueued = queuedDeliveryOrders
+            .where((q) => (q['order_id'] ?? '').toString().trim() != chosenOrderId)
+            .toList();
+
+        await prefs.setString('partner_active_order_id', chosenOrderId);
+        await prefs.setString('active_order_id', chosenOrderId);
+        await prefs.setString(
+          'active_order_status',
+          (promotedOrder['status'] ?? 'accepted').toString(),
+        );
+        final remIds = remainingQueued
+            .map((q) => (q['order_id'] ?? '').toString().trim())
+            .where((id) => id.isNotEmpty)
+            .toList();
+        await prefs.setStringList('partner_queued_order_ids', remIds);
+        if (remIds.isNotEmpty) {
+          await prefs.setString('partner_queued_order_id', remIds.first);
+        } else {
+          await prefs.remove('partner_queued_order_id');
+        }
+
+        if (modalCtx != null && modalCtx.mounted) {
+          Navigator.pop(modalCtx);
+        }
+
+        if (mounted) {
+          setState(() {
+            activeDeliveryOrder = promotedOrder;
+            queuedDeliveryOrders = remainingQueued;
+            queuedDeliveryOrder = remainingQueued.isNotEmpty ? remainingQueued.first : null;
+            _isActivatingQueuedOrder = false;
+            _activatingOrderId = null;
+          });
+          await _openOngoingDeliveryPage(promotedOrder);
+        }
+        return;
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              (decoded['message'] ?? decoded['error'] ?? 'Could not start selected order. Please try again.').toString(),
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Server busy or network issue. Please try again."),
+            backgroundColor: Color(0xFFD97706),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isActivatingQueuedOrder = false;
+          _activatingOrderId = null;
+        });
+      } else {
+        _isActivatingQueuedOrder = false;
+        _activatingOrderId = null;
+      }
     }
   }
 

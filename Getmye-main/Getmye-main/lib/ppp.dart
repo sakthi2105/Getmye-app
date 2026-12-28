@@ -226,6 +226,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<Map<String, dynamic>>? _socketOfferStockSub;
   StreamSubscription<bool>? _socketConnSub;
   String? _activePolledOrderId;
+  bool _hasShownDeliveredScreen = false;
   bool _isCheckingCustomerNotifs = false;
   bool _isShowingPartnerAvailableDialog = false;
   BuildContext? _partnerUnavailableDialogCtx;
@@ -907,11 +908,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _socketOrderStatusSub = SocketService.instance.onOrderStatusUpdated.listen((
       payload,
     ) {
-      final oid = (payload['order_id'] ?? '').toString();
-      if (mounted &&
-          _activePolledOrderId != null &&
-          _activePolledOrderId == oid) {
-        _pollOrderStatusOnce(_activePolledOrderId!);
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      final activeId = (_activePolledOrderId ?? '').trim().toUpperCase();
+      if (mounted && activeId.isNotEmpty && activeId == oid) {
+        final rawOrder = payload['order'];
+        final preloadedOrder =
+            rawOrder is Map ? Map<String, dynamic>.from(rawOrder) : null;
+        _pollOrderStatusOnce(
+          _activePolledOrderId!,
+          preloadedOrder: preloadedOrder,
+        );
       }
     });
     _socketOrderMsgSub = SocketService.instance.onOrderMessage.listen((
@@ -1026,6 +1032,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _checkPendingPartnerAvailablePrompt();
       _startCustomerNotificationPolling(skipImmediateCheck: true);
       _checkFirstTimeOfferStatus();
+      if (!_isPaymentPageOpen &&
+          _activePolledOrderId != null &&
+          _activePolledOrderId!.isNotEmpty) {
+        SocketService.instance.joinOrder(_activePolledOrderId!);
+        _pollOrderStatusOnce(_activePolledOrderId!);
+      }
     }
   }
 
@@ -8282,7 +8294,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _buildSeamlessAutocompleteField(
             icon: Icons.restaurant_rounded,
             label: 'Food Name',
-            hint: 'e.g. Biryani, Dosa, Idli...',
+            hint: 'Enter your cravings',
             controller: _itemController,
             focusNode: _foodFocusNode,
             keyboardType: TextInputType.text,
@@ -8839,6 +8851,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _orderSearchStartTime ??= DateTime.now();
     _allBusyHitCount = 0;
     _activePolledOrderId = orderId;
+    _hasShownDeliveredScreen = false;
     SocketService.instance.joinOrder(orderId);
     _clearWaitingPartnerState();
     _searchRiderTimer?.cancel();
@@ -8849,9 +8862,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_isPaymentPageOpen) return;
       searchPollTick++;
       // Rely on instant Socket.IO order:status_updated events when connected;
-      // keep a 10s safety fallback while searching before rider accept.
+      // keep a lightweight safety fallback (10s before accept, 20s after accept).
       if (SocketService.instance.isConnected) {
-        if (hasRiderAccepted || (searchPollTick % 4 != 0)) {
+        final int intervalTicks = hasRiderAccepted ? 8 : 4;
+        if (searchPollTick % intervalTicks != 0) {
           return;
         }
       }
@@ -8859,17 +8873,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _pollOrderStatusOnce(String orderId, {Timer? timer}) async {
-    if (_isPollingRider) return;
-    _isPollingRider = true;
+  Future<void> _pollOrderStatusOnce(
+    String orderId, {
+    Timer? timer,
+    Map<String, dynamic>? preloadedOrder,
+  }) async {
+    final String preloadedStatus =
+        (preloadedOrder?['status'] ?? '').toString().toLowerCase().trim();
+    final bool isTerminalPreload =
+        preloadedStatus == 'delivered' ||
+        preloadedStatus == 'completed' ||
+        preloadedStatus == 'cancelled';
+    if (_isPollingRider && !isTerminalPreload) return;
+    if (!isTerminalPreload) _isPollingRider = true;
     try {
-      final response = await http
-          .get(ApiConfig.orderById(orderId))
-          .timeout(const Duration(seconds: 3));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final order = data['order'];
-        if (order != null) {
+      Map<String, dynamic> data = const {};
+      dynamic order = preloadedOrder;
+      if (order == null) {
+        final response = await http
+            .get(ApiConfig.orderById(orderId))
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200) {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            data = Map<String, dynamic>.from(decoded);
+            order = data['order'];
+          }
+        }
+      }
+      if (order != null) {
+        {
           final st = (order['status']?.toString() ?? '').toLowerCase();
           if (st == 'cancelled') {
             (timer ?? _searchRiderTimer)?.cancel();
@@ -9019,6 +9052,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             await p.setString('active_order_status', 'delivered');
             await p.setString('claimed_offer_ist_date', _todayIstDateKey());
             await p.setBool('has_claimed_first_offer', true);
+            if (_hasShownDeliveredScreen) return;
+            _hasShownDeliveredScreen = true;
+            _activePolledOrderId = null;
             if (mounted) {
               setState(() {
                 _hasClaimedFirstOffer = true;
@@ -9406,7 +9442,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (err) {
       debugPrint("Order status polling error: $err");
     } finally {
-      _isPollingRider = false;
+      if (!isTerminalPreload) _isPollingRider = false;
     }
   }
 

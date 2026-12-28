@@ -54,6 +54,7 @@ class ApiConfig {
   static Uri get orderDecline => Uri.parse('$baseUrl/api/order/decline');
   static Uri get orderUpdateStatus => Uri.parse('$baseUrl/api/order/update-status');
   static Uri get orderVerifyDeliveryOtp => Uri.parse('$baseUrl/api/order/verify-delivery-otp');
+  static Uri get orderActivateQueued => Uri.parse('$baseUrl/api/order/activate-queued');
   static Uri orderById(String id) => Uri.parse('$baseUrl/api/order/$id');
   static Uri orderActive(String userId) => Uri.parse('$baseUrl/api/order/active/$userId');
   static Uri orderUser(String userId) => Uri.parse('$baseUrl/api/order/user/$userId');
