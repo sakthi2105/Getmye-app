@@ -14,7 +14,7 @@ async function connectDB() {
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 45000
     });
-    console.log(' MongoDB connected successfully to getmye_org');
+    console.log(` MongoDB connected successfully to ${mongoose.connection.name}`);
     // Normalize any legacy mixed-case dp_status values so exact-match index queries match all online partners
     try {
       const DeliveryPerson = require('./models/DeliveryPerson');

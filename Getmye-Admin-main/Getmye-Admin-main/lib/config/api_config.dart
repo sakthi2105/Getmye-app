@@ -162,6 +162,14 @@ class AdminApiConfig {
   static Uri preferredHotelsDelete(String id) => Uri.parse('$_baseUrl/api/preferred-hotels/$id');
   static Uri preferredHotelsToggle(String id) => Uri.parse('$_baseUrl/api/preferred-hotels/toggle/$id');
 
+  // Food Suggestions Endpoints (Customer App Food Name Dropdown by Category)
+  static Uri get foodSuggestionsActive => Uri.parse('$_baseUrl/api/food-suggestions/active');
+  static Uri get foodSuggestionsAll => Uri.parse('$_baseUrl/api/food-suggestions/all');
+  static Uri get foodSuggestionsAdd => Uri.parse('$_baseUrl/api/food-suggestions/add');
+  static Uri foodSuggestionsUpdate(String id) => Uri.parse('$_baseUrl/api/food-suggestions/$id');
+  static Uri foodSuggestionsDelete(String id) => Uri.parse('$_baseUrl/api/food-suggestions/$id');
+  static Uri foodSuggestionsToggle(String id) => Uri.parse('$_baseUrl/api/food-suggestions/toggle/$id');
+
   // Support Endpoints (Bug Reports, Complaints, Feedback)
   static Uri get supportBugReports => Uri.parse('$_baseUrl/api/support/bug-reports');
   static Uri get supportComplaints => Uri.parse('$_baseUrl/api/support/complaints');
@@ -188,6 +196,8 @@ class AdminApiConfig {
   static Uri get ordersPending => Uri.parse('$_baseUrl/api/order/pending');
   static Uri orderById(String orderId) => Uri.parse('$_baseUrl/api/order/$orderId');
   static Uri orderDelete(String orderId) => Uri.parse('$_baseUrl/api/order/admin/${Uri.encodeComponent(orderId)}');
+  static Uri get orderUpdateStatus => Uri.parse('$_baseUrl/api/order/update-status');
+  static Uri get orderCancel => Uri.parse('$_baseUrl/api/order/cancel');
 
   // Customers & Delivery Partners Admin Management Endpoints
   static Uri get customersAll => Uri.parse('$_baseUrl/api/profile/admin/all');

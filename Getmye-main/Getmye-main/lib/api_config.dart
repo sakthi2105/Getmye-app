@@ -157,6 +157,7 @@ class ApiConfig {
   static Uri get bannerWaitingActive => Uri.parse('$baseUrl/api/banner/waiting/active');
   static Uri get quickCravingsActive => Uri.parse('$baseUrl/api/quick-cravings/active');
   static Uri get preferredHotelsActive => Uri.parse('$baseUrl/api/preferred-hotels/active');
+  static Uri get foodSuggestionsActive => Uri.parse('$baseUrl/api/food-suggestions/active');
 
   // App Operational Schedule Endpoint (Store Online / Offline Window)
   static Uri get scheduleStatus => Uri.parse('$baseUrl/api/app-schedule/status');

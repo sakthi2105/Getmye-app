@@ -447,6 +447,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _carouselBanners = [];
   bool _isLoadingSlidingBanners = true;
   List<Map<String, dynamic>> _preferredHotels = [];
+  List<Map<String, String>> _foodSuggestions = [];
   String? _selectedPreferredHotel;
   int _unreadNotificationCount = 0;
 
@@ -884,11 +885,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _loadCachedSlidingBanners();
     _loadCachedQuickCravings();
     _loadCachedPreferredHotels();
+    _loadCachedFoodSuggestions();
     _loadRemainingBiryaniStock();
     _loadActiveOfferBanner();
     _loadActiveSlidingBanners();
     _loadActiveQuickCravings();
     _loadPreferredHotels();
+    _loadFoodSuggestions();
     _loadUnreadNotificationCount();
     _checkAppScheduleStatus(showOfferCountdownIfOffline: true);
     _startStoreCountdownTimer();
@@ -1015,6 +1018,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadActiveSlidingBanners();
       _loadActiveQuickCravings();
       _loadPreferredHotels();
+      _loadFoodSuggestions();
       _loadUnreadNotificationCount();
       _checkAppScheduleStatus(showOfferCountdownIfOffline: !showDeliveryDetails && !_isPaymentPageOpen);
       _checkCustomerNotifications();
@@ -1709,6 +1713,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  // 🍽️ Load Food Suggestions from local cache first, then refresh from Admin Portal
+  Future<void> _loadCachedFoodSuggestions() async {
+    final cached = await ApiCacheService.getJson('food_suggestions_active');
+    if (cached is List && cached.isNotEmpty && mounted && _foodSuggestions.isEmpty) {
+      final parsed = cached
+          .whereType<Map>()
+          .map((f) => <String, String>{
+                'name': (f['name'] ?? '').toString(),
+                'icon': (f['icon'] ?? '🍽️').toString(),
+                'category': (f['category'] ?? '').toString(),
+              })
+          .where((f) => f['name']!.isNotEmpty)
+          .toList();
+      if (parsed.isNotEmpty) {
+        setState(() {
+          _foodSuggestions = parsed;
+        });
+      }
+    }
+  }
+
+  // 🍽️ Load Food Suggestions from Admin Portal
+  Future<void> _loadFoodSuggestions() async {
+    try {
+      final response = await http
+          .get(ApiConfig.foodSuggestionsActive)
+          .timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['foods'] is List) {
+          final List incoming = data['foods'] as List;
+          final parsed = incoming
+              .whereType<Map>()
+              .map((f) => <String, String>{
+                    'name': (f['name'] ?? '').toString(),
+                    'icon': (f['icon'] ?? '🍽️').toString(),
+                    'category': (f['category'] ?? '').toString(),
+                  })
+              .where((f) => f['name']!.isNotEmpty)
+              .toList();
+          await ApiCacheService.setJson('food_suggestions_active', parsed);
+          if (mounted) {
+            setState(() {
+              _foodSuggestions = parsed;
+            });
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   // 🏨 Load Preferred Hotels from local cache first, then refresh from Admin Portal
@@ -7947,16 +8004,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   ];
 
   List<Map<String, String>> _filteredFoodSuggestions() {
+    final source =
+        _foodSuggestions.isNotEmpty ? _foodSuggestions : _kSouthIndianFoods;
     final query = _itemController.text.trim().toLowerCase();
     if (query.isEmpty) {
-      return _kSouthIndianFoods.take(6).toList();
+      return source.take(6).toList();
     }
     final startsWith =
-        _kSouthIndianFoods
+        source
             .where((f) => f['name']!.toLowerCase().startsWith(query))
             .toList();
     final contains =
-        _kSouthIndianFoods
+        source
             .where(
               (f) =>
                   !f['name']!.toLowerCase().startsWith(query) &&
