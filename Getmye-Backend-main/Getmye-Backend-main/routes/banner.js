@@ -28,52 +28,6 @@ const DEFAULT_OFFER = {
   is_active: true
 };
 
-// Default fallback sliding banners for regular homepage carousel
-const DEFAULT_SLIDING_BANNERS = [
-  {
-    banner_id: 'DEFAULT-SLD-1',
-    title: 'Chicken Biryani',
-    item: 'Chicken Biryani',
-    tag: 'CRUSHING OFFER',
-    original_price: 150,
-    offer_price: 49,
-    budget: 49,
-    image_url: null,
-    image_base64: null,
-    fallback_asset: 'assets/banner_biryani_crushing.jpg',
-    order_index: 0,
-    is_active: true
-  },
-  {
-    banner_id: 'DEFAULT-SLD-2',
-    title: 'Hot & Spicy Chicken Shawarma',
-    item: 'Chicken Shawarma',
-    tag: 'CRUSHING OFFER',
-    original_price: 110,
-    offer_price: 30,
-    budget: 30,
-    image_url: null,
-    image_base64: null,
-    fallback_asset: 'assets/banner_shawarma_crushing.jpg',
-    order_index: 1,
-    is_active: true
-  },
-  {
-    banner_id: 'DEFAULT-SLD-3',
-    title: 'Hot & Steamy Momos',
-    item: 'Hot & Steamy Momos',
-    tag: 'CRUSHING OFFER',
-    original_price: 120,
-    offer_price: 39,
-    budget: 39,
-    image_url: null,
-    image_base64: null,
-    fallback_asset: 'assets/banner_momos_crushing.jpg',
-    order_index: 2,
-    is_active: true
-  }
-];
-
 // GET /api/banner/active - Retrieve current active offer banner for Customer Home
 router.get('/active', async (req, res) => {
   try {
@@ -272,39 +226,52 @@ router.get('/sliding/image/:id', async (req, res) => {
   }
 });
 
-// GET /api/banner/sliding/active - Retrieve all active sliding banners for Regular Customer Home
+// GET /api/banner/sliding/active - Retrieve all active admin-uploaded sliding banners for Regular Customer Home
 router.get('/sliding/active', async (req, res) => {
   try {
-    const banners = await SlidingBanner.find({ is_active: true })
+    const banners = await SlidingBanner.find({
+      is_active: true,
+      banner_id: { $not: /^DEFAULT-/ },
+      $or: [
+        { image_url: { $exists: true, $nin: [null, ''] } },
+        { image_base64: { $exists: true, $nin: [null, ''] } }
+      ]
+    })
       .select('-image_base64')
       .sort({ order_index: 1, updated_at: -1 })
       .lean();
 
-    if (banners && banners.length > 0) {
-      const baseOrigin = `${req.protocol}://${req.get('host')}`;
-      const formatted = banners.map((b) => {
-        if (!b.image_url && b.banner_id) {
+    const baseOrigin = `${req.protocol}://${req.get('host')}`;
+    const formatted = (banners || [])
+      .map((b) => {
+        if ((!b.image_url || !String(b.image_url).trim()) && b.banner_id) {
           const ver = b.updated_at ? new Date(b.updated_at).getTime() : 1;
           return {
             ...b,
-            image_url: `${baseOrigin}/api/banner/sliding/image/${encodeURIComponent(b.banner_id)}?v=${ver}`
+            image_url: `${baseOrigin}/api/banner/sliding/image/${encodeURIComponent(b.banner_id)}?v=${ver}`,
+            fallback_asset: null
           };
         }
-        return b;
+        return { ...b, fallback_asset: null };
+      })
+      .filter((b) => {
+        const url = String(b.image_url || '').trim();
+        return url.length > 0 && !url.startsWith('assets/');
       });
-      return res.json({ success: true, count: formatted.length, banners: formatted });
-    }
-    return res.json({ success: true, count: DEFAULT_SLIDING_BANNERS.length, banners: DEFAULT_SLIDING_BANNERS });
+
+    return res.json({ success: true, count: formatted.length, banners: formatted });
   } catch (err) {
     console.error('Error fetching active sliding banners:', err);
-    res.status(500).json({ error: 'Failed to fetch sliding banners', banners: DEFAULT_SLIDING_BANNERS });
+    res.status(500).json({ error: 'Failed to fetch sliding banners', banners: [] });
   }
 });
 
 // GET /api/banner/sliding/all - Retrieve all sliding banners for Admin list
 router.get('/sliding/all', async (req, res) => {
   try {
-    const banners = await SlidingBanner.find()
+    const banners = await SlidingBanner.find({
+      banner_id: { $not: /^DEFAULT-/ }
+    })
       .sort({ order_index: 1, updated_at: -1 })
       .lean();
     res.json({ success: true, count: banners.length, banners });
@@ -353,7 +320,7 @@ router.post('/sliding/upload', async (req, res) => {
       budget: priceBudget,
       image_base64: converted.image_base64,
       image_url: converted.image_url,
-      fallback_asset: fallback_asset || 'assets/banner_biryani_crushing.jpg',
+      fallback_asset: fallback_asset || null,
       order_index: order_index != null ? Number(order_index) : 0,
       is_active: is_active !== false
     });
@@ -444,18 +411,6 @@ router.delete('/sliding/:id', async (req, res) => {
       deleteFromS3(deleted.image_url).catch(() => {});
     }
 
-    // If banner was a default preset in memory, ensure it is suppressed
-    if (!deleted && cleanId.startsWith('DEFAULT-')) {
-      const defaultMatch = DEFAULT_SLIDING_BANNERS.find(d => d.banner_id === cleanId);
-      if (defaultMatch) {
-        deleted = new SlidingBanner({
-          ...defaultMatch,
-          is_active: false
-        });
-        await deleted.save();
-      }
-    }
-
     slidingImageCache.clear();
     res.json({
       success: true,
@@ -474,24 +429,7 @@ router.post('/sliding/toggle/:id', async (req, res) => {
     const { id } = req.params;
     const cleanId = String(id || '').trim();
     const filter = buildIdFilter(cleanId);
-    let banner = await SlidingBanner.findOne(filter);
-
-    // If it's a default banner not yet written to DB, initialize it with toggled state
-    if (!banner && cleanId.startsWith('DEFAULT-')) {
-      const defaultMatch = DEFAULT_SLIDING_BANNERS.find(d => d.banner_id === cleanId);
-      if (defaultMatch) {
-        banner = new SlidingBanner({
-          ...defaultMatch,
-          is_active: false
-        });
-        await banner.save();
-        return res.json({
-          success: true,
-          message: `Banner is now inactive`,
-          banner
-        });
-      }
-    }
+    const banner = await SlidingBanner.findOne(filter);
 
     if (!banner) {
       return res.status(404).json({ error: 'Sliding banner not found' });
@@ -636,7 +574,7 @@ router.post('/waiting/upload', async (req, res) => {
       prep_time: prep_time || '10-15m',
       image_base64: converted.image_base64,
       image_url: converted.image_url,
-      fallback_asset: fallback_asset || 'assets/banner_biryani_crushing.jpg',
+      fallback_asset: fallback_asset || null,
       order_index: order_index != null ? Number(order_index) : 0,
       is_active: is_active !== false
     });

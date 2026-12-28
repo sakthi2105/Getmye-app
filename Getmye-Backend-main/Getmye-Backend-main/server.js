@@ -109,6 +109,8 @@ setInterval(() => {
 }, 10000);
 
 const { initSocket } = require('./services/socketService');
+const { getMessaging } = require('./services/fcmService');
+getMessaging();
 const server = http.createServer(app);
 initSocket(server);
 

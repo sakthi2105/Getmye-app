@@ -18,6 +18,7 @@ import 'services/upi_payment_service.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cferrorresponse/cferrorresponse.dart';
 import 'services/cashfree_sdk_service.dart';
 import 'ppp.dart';
+import 'widgets/customer_bottom_nav_bar.dart';
 import 'widgets/customer_live_tracking_map.dart';
 import 'widgets/price_range_dialogs.dart';
 import 'theme/app_theme.dart';
@@ -1848,6 +1849,13 @@ class _PaymentPageState extends State<PaymentPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isOrderActive =
+        hasActiveOrder &&
+        orderStatus != 'delivered' &&
+        orderStatus != 'completed' &&
+        orderStatus != 'cancelled';
+    final bool isShowingLiveTracking = isOrderActive && isPartnerAccepted;
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -1890,7 +1898,7 @@ class _PaymentPageState extends State<PaymentPage> {
           ),
         ],
       ),
-      body: (!hasActiveOrder || orderStatus == 'delivered' || orderStatus == 'completed' || orderStatus == 'cancelled')
+      body: !isOrderActive
           ? _buildTryNewOrderView()
           : (!isPartnerAccepted
               ? _buildWaitingForPartnerView()
@@ -1956,7 +1964,9 @@ class _PaymentPageState extends State<PaymentPage> {
                     ],
                   ),
                 )),
-      bottomNavigationBar: (hasActiveOrder && isPartnerAccepted) ? _buildPayBottomBar() : null,
+      bottomNavigationBar: isShowingLiveTracking
+          ? _buildPayBottomBar()
+          : const CustomerBottomNavBar(currentIndex: 2),
     ),
   );
 }

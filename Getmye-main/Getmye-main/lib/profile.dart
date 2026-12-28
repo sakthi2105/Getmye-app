@@ -12,6 +12,7 @@ import 'main.dart';
 import 'widgets/customer_bottom_nav_bar.dart';
 import 'theme/app_theme.dart';
 import 'ppp.dart';
+import 'services/fcm_push_service.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -493,6 +494,11 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               onPressed: () async {
                 final prefs = await SharedPreferences.getInstance();
+                final uid = (prefs.getString('user_id') ?? '').trim();
+                await FcmPushService.unregisterTokenBeforeLogout(
+                  accountType: 'customer',
+                  accountId: uid,
+                );
                 await prefs.setBool('is_logged_in', false);
                 await prefs.remove('account_type');
                 await prefs.remove('user_id');

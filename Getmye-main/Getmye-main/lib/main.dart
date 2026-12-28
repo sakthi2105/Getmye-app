@@ -12,6 +12,7 @@ import 'api_config.dart';
 import 'services/app_notification_service.dart';
 import 'services/app_update_service.dart';
 import 'services/alarm_service.dart';
+import 'services/fcm_push_service.dart';
 import 'services/socket_service.dart';
 import 'splash_screen.dart';
 
@@ -54,6 +55,7 @@ Future<void> _initServicesAsync() async {
     AppNotificationService.navigatorKey = MyApp.navigatorKey;
     await initNotifications();
     await AppNotificationService.init();
+    await FcmPushService.init();
     AppNotificationService.startGlobalChatPolling();
     AppNotificationService.startGlobalPartnerOrderPolling();
     AppNotificationService.startGlobalCustomerOrderPolling();
@@ -78,7 +80,6 @@ Future<void> _initServicesAsync() async {
           baseUrl: ApiConfig.baseUrl,
           orderId: activeOrderId,
         );
-        AlarmService.requestBatteryOptimizationExemption();
       }
     }
   } catch (e) {
@@ -117,6 +118,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     AppNotificationService.isAppInForeground = foreground;
     if (foreground) {
       SocketService.instance.syncFromPrefs();
+      FcmPushService.syncTokenWithBackend();
       AppUpdateService.instance.checkOnResume(MyApp.navigatorKey);
     }
   }
@@ -310,6 +312,7 @@ class _LoginPageState extends State<LoginPage> {
         }
         await prefs.setString('account_type', 'customer');
         await prefs.setBool('is_logged_in', true);
+        FcmPushService.syncTokenWithBackend(force: true);
 
         if (!mounted) return;
         _showSuccess('Welcome back, ${data['name']?.toString().isNotEmpty == true ? data['name'] : 'Customer'}!');
@@ -391,6 +394,7 @@ class _LoginPageState extends State<LoginPage> {
         }
         await prefs.setString('account_type', 'customer');
         await prefs.setBool('is_logged_in', true);
+        FcmPushService.syncTokenWithBackend(force: true);
 
         if (!mounted) return;
         _showSuccess('Account created successfully! Welcome, $name.');

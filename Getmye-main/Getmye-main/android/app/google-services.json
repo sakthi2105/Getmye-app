@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "852170642888",
+    "project_id": "getmye-28496",
+    "storage_bucket": "getmye-28496.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:852170642888:android:d319b465ab77aa5c971cfd",
+        "android_client_info": {
+          "package_name": "com.getmye.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDTL9-TqrfLCvBQ-7YhpFYDRIsvRk3YmPc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:852170642888:android:803ec4cce51be945971cfd",
+        "android_client_info": {
+          "package_name": "getmye.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDTL9-TqrfLCvBQ-7YhpFYDRIsvRk3YmPc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -795,6 +795,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       "Today's special offer is available strictly during our scheduled offer slot. Regular orders remain open 24/7!";
   Timer? _storeCountdownTimer;
   bool _isClosedPopupOpen = false;
+  static bool _hasShownClosedPopupThisSession = false;
   bool _forceRegularHome = false;
   StateSetter? _closedPopupSetState;
 
@@ -1406,7 +1407,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         baseUrl: ApiConfig.baseUrl,
         orderId: curOrderId,
       );
-      AlarmService.requestBatteryOptimizationExemption();
       _startOrderPolling(curOrderId);
     } else if (!_isSubmittingOrder && !isSearchingRider && !showDeliveryDetails) {
       // Server confirmed NO active order (or clean startup) - clear all local stale state!
@@ -1643,6 +1643,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  bool _isValidAdminSlidingBannerImage(String img) {
+    final trimmed = img.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return true;
+    }
+    if (trimmed.startsWith('data:image') ||
+        (trimmed.length > 500 && !trimmed.contains('/'))) {
+      return true;
+    }
+    return false;
+  }
+
   // Load cached sliding banners instantly from local storage (Zero flicker on startup)
   Future<void> _loadCachedSlidingBanners() async {
     try {
@@ -1650,13 +1663,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final cachedJson = prefs.getString('cached_sliding_banners_json');
       if (cachedJson != null && cachedJson.isNotEmpty) {
         final List<dynamic> list = json.decode(cachedJson);
-        // Filter out any old legacy default banners
+        // Only keep valid admin-uploaded banners (exclude legacy defaults & local assets)
         final validList = list.where((e) {
           if (e is! Map) return false;
           final id = (e['id'] ?? '').toString();
-          return !id.startsWith('DEFAULT-');
+          final img = (e['image'] ?? '').toString();
+          return !id.startsWith('DEFAULT-') && _isValidAdminSlidingBannerImage(img);
         }).map((e) {
           final map = Map<String, dynamic>.from(e as Map);
+          map['fallback'] = '';
           final img = (map['image'] ?? '').toString();
           if (img.startsWith('data:image') || (img.length > 500 && !img.contains('/'))) {
             try {
@@ -1792,15 +1807,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             final List<Map<String, dynamic>> parsedBanners = [];
             for (var b in incoming) {
               if (b is! Map) continue;
-              final imgUrl = b['image_url'] as String?;
-              final base64 = b['image_base64'] as String?;
-              final fallback = (b['fallback_asset'] ?? '').toString();
+              final bannerId = (b['banner_id'] ?? b['_id'] ?? '').toString();
+              if (bannerId.startsWith('DEFAULT-')) continue;
+
+              final imgUrl = (b['image_url'] ?? '').toString().trim();
+              final base64 = (b['image_base64'] ?? '').toString().trim();
               final effectiveImg =
-                  (imgUrl != null && imgUrl.isNotEmpty)
+                  imgUrl.isNotEmpty
                       ? imgUrl
-                      : (base64 != null && base64.isNotEmpty
-                          ? base64
-                          : fallback);
+                      : (base64.isNotEmpty ? base64 : '');
+
+              // Strictly display only admin-uploaded remote/base64 banners
+              if (!_isValidAdminSlidingBannerImage(effectiveImg)) continue;
 
               final title = (b['title'] ?? 'Special Offer').toString();
               final item = (b['item'] ?? title).toString();
@@ -1810,7 +1828,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final budget = (b['budget'] ?? offerPrice).toString();
 
               Uint8List? decodedBytes;
-              if (base64 != null && base64.isNotEmpty) {
+              if (base64.isNotEmpty) {
                 try {
                   final clean = (base64.contains(',') ? base64.split(',').last : base64)
                       .replaceAll(RegExp(r'\s+'), '');
@@ -1819,10 +1837,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
 
               parsedBanners.add({
-                'id': (b['banner_id'] ?? b['_id'] ?? '').toString(),
+                'id': bannerId,
                 'image': effectiveImg,
                 'decodedBytes': decodedBytes,
-                'fallback': fallback,
+                'fallback': '',
                 'title': title,
                 'tag': tag,
                 'originalPrice': origPrice,
@@ -1833,7 +1851,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               });
             }
 
-            if (parsedBanners.isNotEmpty && mounted) {
+            if (parsedBanners.isEmpty) {
+              _bannerTimer?.cancel();
+              if (mounted) {
+                setState(() {
+                  _carouselBanners = [];
+                  _isLoadingSlidingBanners = false;
+                  _currentBannerIndex = 0;
+                });
+              }
+              try {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('cached_sliding_banners_json', '[]');
+              } catch (_) {}
+              return;
+            }
+
+            if (mounted) {
               bool isChanged = parsedBanners.length != _carouselBanners.length;
               if (!isChanged) {
                 for (int i = 0; i < parsedBanners.length; i++) {
@@ -2083,15 +2117,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
             }
           } else if (showOfferCountdownIfOffline &&
+              !_hasShownClosedPopupThisSession &&
               !showDeliveryDetails &&
               !_isPaymentPageOpen &&
               !_isClosedPopupOpen &&
               !(_isOfferStatusResolved && _hasClaimedFirstOffer)) {
-            // Show offer countdown popup on app open / resume while offer window is closed.
+            // Show offer countdown popup once per app open while offer window is closed.
             // Clicking "Go to Home" dismisses the popup and shows the 24/7 Regular Home Page.
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted &&
                   !_isPublicStoreOnline &&
+                  !_hasShownClosedPopupThisSession &&
                   !_isClosedPopupOpen &&
                   !showDeliveryDetails &&
                   !_isPaymentPageOpen &&
@@ -4210,7 +4246,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? fallbackAddress,
   }) async {
     if (!_isStoreOnline) {
-      _showStoreClosedPopup();
+      _showStoreClosedPopup(fromManualTap: true);
       return;
     }
 
@@ -4795,7 +4831,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               const SizedBox(width: 10),
                               Flexible(
                                 child: Text(
-                                  "Confirm Order • ₹$offerPrice",
+                                  "Place Order • ₹$offerPrice",
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.3),
                                 ),
@@ -5060,7 +5096,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       baseUrl: ApiConfig.baseUrl,
       orderId: newOrderId,
     );
-    AlarmService.requestBatteryOptimizationExemption();
     _startOrderPolling(newOrderId);
 
     if (sheetContext.mounted && Navigator.canPop(sheetContext)) {
@@ -5217,7 +5252,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           )
         else if (!_isStoreOnline)
           GestureDetector(
-            onTap: _showStoreClosedPopup,
+            onTap: () => _showStoreClosedPopup(fromManualTap: true),
             child: Container(
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -5380,7 +5415,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               children: [
                 Flexible(
                   child: Text(
-                    "Order Now  •  ₹$_selectedOfferUnitPrice",
+                    "Proceed Now  •  ₹$_selectedOfferUnitPrice",
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 15.5,
@@ -5549,13 +5584,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: Column(
                         children: [
                           const Text(
-                            "Today's orders were completed.\nTry tomorrow!",
+                            "🎉 FREE BIRYANI – SOLD OUT TODAY!",
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                              fontSize: 19,
+                              fontSize: 17,
                               fontWeight: FontWeight.w800,
                               color: Color(0xFF0F172A),
-                              height: 1.35,
+                              height: 1.3,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            "All 25 FREE BIRYANI orders have been successfully claimed!\nMissed today’s offer? Don’t worry!\nTry your luck again tomorrow! 🍗",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF334155),
+                              height: 1.5,
                             ),
                           ),
                           const SizedBox(height: 14),
@@ -5668,10 +5714,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // 🕒 Store Closed Popup (Dialog shown in front of homepage when closed or when attempting to order)
-  void _showStoreClosedPopup() {
+  // 🕒 Store Closed Popup (Dialog shown once per app open when closed, or on manual tap)
+  void _showStoreClosedPopup({bool fromManualTap = false}) {
     if (_isClosedPopupOpen) return;
+    if (!fromManualTap && _hasShownClosedPopupThisSession) return;
     _isClosedPopupOpen = true;
+    _hasShownClosedPopupThisSession = true;
 
     showDialog<void>(
       context: context,
@@ -7127,7 +7175,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   baseUrl: ApiConfig.baseUrl,
                   orderId: newOrderId,
                 );
-                AlarmService.requestBatteryOptimizationExemption();
                 _startOrderPolling(newOrderId);
                 if (sheetContext != null &&
                     sheetContext.mounted &&
@@ -7338,14 +7385,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _buildCarouselBannerImage(Map<String, dynamic> banner) {
     final img = (banner['image'] ?? '').toString();
-    final fallback =
-        (banner['fallback'] ?? 'assets/banner_biryani_crushing.jpg').toString();
 
-    Widget fallbackWidget = Image.asset(
-      fallback,
-      fit: BoxFit.fill,
-      gaplessPlayback: true,
-      filterQuality: FilterQuality.high,
+    Widget placeholderWidget = Container(
+      color: const Color(0xFFE2E8F0),
+      alignment: Alignment.center,
+      child: const SizedBox(
+        width: 24,
+        height: 24,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: AppColors.primary,
+        ),
+      ),
+    );
+
+    Widget errorWidget = Container(
+      color: const Color(0xFFF1F5F9),
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.image_not_supported_outlined,
+        color: Colors.grey.shade400,
+        size: 32,
+      ),
     );
 
     // If pre-decoded bytes exist in map, use them directly with gaplessPlayback
@@ -7355,7 +7416,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         fit: BoxFit.fill,
         gaplessPlayback: true,
         filterQuality: FilterQuality.high,
-        errorBuilder: (_, __, ___) => fallbackWidget,
+        errorBuilder: (_, __, ___) => errorWidget,
       );
     }
 
@@ -7364,8 +7425,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         imageUrl: img,
         fit: BoxFit.fill,
         filterQuality: FilterQuality.high,
-        placeholder: (_, __) => fallbackWidget,
-        errorWidget: (_, __, ___) => fallbackWidget,
+        placeholder: (_, __) => placeholderWidget,
+        errorWidget: (_, __, ___) => errorWidget,
       );
     } else if (img.startsWith('data:image') ||
         (img.length > 500 && !img.contains('/'))) {
@@ -7378,21 +7439,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fit: BoxFit.fill,
           gaplessPlayback: true,
           filterQuality: FilterQuality.high,
-          errorBuilder: (_, __, ___) => fallbackWidget,
+          errorBuilder: (_, __, ___) => errorWidget,
         );
       } catch (_) {
-        return fallbackWidget;
+        return errorWidget;
       }
-    } else if (img.isNotEmpty) {
-      return Image.asset(
-        img,
-        fit: BoxFit.fill,
-        gaplessPlayback: true,
-        filterQuality: FilterQuality.high,
-        errorBuilder: (_, __, ___) => fallbackWidget,
-      );
     }
-    return fallbackWidget;
+    return errorWidget;
   }
 
   // 1. Promotional Auto-Sliding Offers Carousel
@@ -8552,7 +8605,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       baseUrl: ApiConfig.baseUrl,
       orderId: newOrderId,
     );
-    AlarmService.requestBatteryOptimizationExemption();
     _startOrderPolling(newOrderId);
 
     if (!mounted) return;

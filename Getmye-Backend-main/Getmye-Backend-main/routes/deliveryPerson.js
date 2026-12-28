@@ -654,4 +654,76 @@ router.post('/status', async (req, res) => {
   }
 });
 
+// POST /api/deliveryperson/fcm-token - Register/refresh delivery partner FCM token
+router.post('/fcm-token', async (req, res) => {
+  try {
+    const partnerId = (req.body.partner_id || req.body.dp_id || '').toString().trim();
+    const mobile = (req.body.mobile_number || req.body.phone || '').toString().trim();
+    const fcmToken = (req.body.fcm_token || '').toString().trim();
+
+    if (!fcmToken) {
+      return res.status(400).json({ error: 'fcm_token is required' });
+    }
+    if (!partnerId && !mobile) {
+      return res.status(400).json({ error: 'partner_id or mobile_number is required' });
+    }
+
+    const orList = [];
+    if (partnerId) {
+      orList.push({ DP_id: { $in: buildPartnerIdVariants(partnerId) } });
+    }
+    if (mobile) {
+      orList.push({ mobile_number: { $in: buildPhoneVariants(mobile) } });
+    }
+
+    // Remove token from any other partner account on this same device first
+    await DeliveryPerson.updateMany(
+      { $nor: orList, $or: [{ fcm_tokens: fcmToken }, { fcm_token: fcmToken }] },
+      { $pull: { fcm_tokens: fcmToken } }
+    );
+    await DeliveryPerson.updateMany(
+      { $nor: orList, fcm_token: fcmToken },
+      { $set: { fcm_token: null } }
+    );
+
+    const updated = await DeliveryPerson.findOneAndUpdate(
+      { $or: orList },
+      {
+        $set: { fcm_token: fcmToken },
+        $addToSet: { fcm_tokens: fcmToken }
+      },
+      { new: true }
+    ).select('DP_id');
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Delivery partner not found' });
+    }
+
+    res.json({ success: true, dp_id: updated.DP_id });
+  } catch (err) {
+    console.error('Save partner FCM token error:', err);
+    res.status(500).json({ error: 'Failed to save partner FCM token: ' + err.message });
+  }
+});
+
+// DELETE /api/deliveryperson/fcm-token - Unregister partner FCM token on logout
+router.delete('/fcm-token', async (req, res) => {
+  try {
+    const fcmToken = (req.body?.fcm_token || req.query?.fcm_token || '').toString().trim();
+    const partnerId = (req.body?.partner_id || req.query?.partner_id || '').toString().trim();
+    if (!fcmToken) {
+      return res.json({ success: true });
+    }
+    const filter = partnerId
+      ? { DP_id: { $in: buildPartnerIdVariants(partnerId) } }
+      : { $or: [{ fcm_tokens: fcmToken }, { fcm_token: fcmToken }] };
+    await DeliveryPerson.updateMany(filter, { $pull: { fcm_tokens: fcmToken } });
+    await DeliveryPerson.updateMany({ ...filter, fcm_token: fcmToken }, { $set: { fcm_token: null } });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Remove partner FCM token error:', err);
+    res.status(500).json({ error: 'Failed to remove partner FCM token: ' + err.message });
+  }
+});
+
 module.exports = router;

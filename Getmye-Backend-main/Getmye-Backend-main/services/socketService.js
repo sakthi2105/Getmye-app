@@ -1,5 +1,13 @@
 const { Server } = require('socket.io');
 const { buildPartnerIdVariants, buildPhoneVariants } = require('../utils/idVariants');
+const {
+  sendPartnerNewOrderPush,
+  sendPartnerOrderCancelledPush,
+  sendCustomerOrderStatusPush,
+  sendOrderMessagePush,
+  sendCustomerPartnerAvailablePush,
+  sendCustomerAdminNotificationPush
+} = require('./fcmService');
 
 let io = null;
 
@@ -185,8 +193,11 @@ function toPlain(doc) {
 }
 
 function emitPartnerNewOrder(partnerId, orderDoc) {
-  if (!io || !partnerId || !orderDoc) return;
+  if (!partnerId || !orderDoc) return;
   const order = toPlain(orderDoc);
+  // Non-blocking FCM push so partner gets alerted even if app is minimized or closed
+  sendPartnerNewOrderPush(partnerId, order).catch(() => {});
+  if (!io) return;
   const rooms = getPartnerRoomNames(partnerId);
   if (rooms.length > 0) {
     let target = io;
@@ -211,29 +222,38 @@ function emitPartnerOrderUnassigned(partnerId, payload = {}) {
 }
 
 function emitPartnerOrderCancelled(partnerId, orderDoc) {
-  if (!io || !orderDoc) return;
+  if (!orderDoc) return;
   const order = toPlain(orderDoc);
   if (partnerId) {
-    const rooms = getPartnerRoomNames(partnerId);
-    if (rooms.length > 0) {
-      let target = io;
-      rooms.forEach((r) => {
-        target = target.to(r);
-      });
-      target.emit('partner:order_cancelled', {
-        order_id: order.order_id,
-        cancel_reason: order.cancel_reason || 'Order was cancelled',
-        cancelled_by: order.cancelled_by || 'customer',
-        order
-      });
+    // Non-blocking FCM push to partner
+    sendPartnerOrderCancelledPush(partnerId, order).catch(() => {});
+    if (io) {
+      const rooms = getPartnerRoomNames(partnerId);
+      if (rooms.length > 0) {
+        let target = io;
+        rooms.forEach((r) => {
+          target = target.to(r);
+        });
+        target.emit('partner:order_cancelled', {
+          order_id: order.order_id,
+          cancel_reason: order.cancel_reason || 'Order was cancelled',
+          cancelled_by: order.cancelled_by || 'customer',
+          order
+        });
+      }
     }
   }
-  emitOrderStatusUpdated(order, { event: 'cancelled' });
+  emitOrderStatusUpdated(order, { event: 'cancelled', skipFcm: true });
 }
 
 function emitOrderStatusUpdated(orderDoc, extra = {}) {
-  if (!io || !orderDoc) return;
+  if (!orderDoc) return;
   const order = toPlain(orderDoc);
+  // Non-blocking FCM push to customer for order milestones
+  if (!extra.skipFcm) {
+    sendCustomerOrderStatusPush(order, extra).catch(() => {});
+  }
+  if (!io) return;
   const payload = { order_id: order.order_id, status: order.status, order, ...extra };
 
   const targets = new Set();
@@ -253,7 +273,10 @@ function emitOrderStatusUpdated(orderDoc, extra = {}) {
 }
 
 function emitOrderMessage(orderId, message, orderDoc = null) {
-  if (!io || !orderId || !message) return;
+  if (!orderId || !message) return;
+  // Non-blocking FCM push for chat messages when recipient app is in background/closed
+  sendOrderMessagePush(orderId, message, toPlain(orderDoc)).catch(() => {});
+  if (!io) return;
   const targets = new Set();
   const orderRoom = getOrderRoomName(orderId);
   if (orderRoom) targets.add(orderRoom);
@@ -289,7 +312,9 @@ function emitTrackingUpdate(locationDoc) {
 }
 
 function emitCustomerPartnerAvailable(recipientId, payload = {}) {
-  if (!io || !recipientId) return;
+  if (!recipientId) return;
+  sendCustomerPartnerAvailablePush(recipientId, payload).catch(() => {});
+  if (!io) return;
   const rooms = getCustomerRoomNames(recipientId, recipientId);
   if (rooms.length === 0) return;
   let emitter = io;
@@ -311,7 +336,9 @@ function emitOfferStockUpdated(bannerDoc) {
 }
 
 function emitCustomerAdminNotification(userId, phone, payload = {}) {
-  if (!io || (!userId && !phone)) return;
+  if (!userId && !phone) return;
+  sendCustomerAdminNotificationPush(userId, phone, payload).catch(() => {});
+  if (!io) return;
   const rooms = getCustomerRoomNames(userId, phone);
   if (rooms.length === 0) return;
   let emitter = io;

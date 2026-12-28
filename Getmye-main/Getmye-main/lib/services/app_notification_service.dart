@@ -9,6 +9,7 @@ import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import '../api_config.dart';
 import 'alarm_service.dart';
+import 'fcm_push_service.dart';
 import 'socket_service.dart';
 
 class AppNotificationService {
@@ -336,6 +337,7 @@ class AppNotificationService {
     required String title,
     required String body,
     String? payload,
+    String? tag,
   }) async {
     try {
       if (!_isInitialized) {
@@ -357,6 +359,7 @@ class AppNotificationService {
             color: const Color(0xFF142B4A),
             largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
             styleInformation: BigTextStyleInformation(body),
+            tag: (tag != null && tag.isNotEmpty) ? tag : null,
           );
 
       const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
@@ -370,8 +373,9 @@ class AppNotificationService {
         iOS: iosDetails,
       );
 
+      final int effectiveId = (tag != null && tag.isNotEmpty) ? 0 : id;
       await _notificationsPlugin.show(
-        id,
+        effectiveId,
         title,
         body,
         platformDetails,
@@ -430,6 +434,7 @@ class AppNotificationService {
       body: isAdminCancel
           ? 'Order $orderId was cancelled by admin. $rText'
           : 'Order $orderId has been cancelled. $rText',
+      tag: 'partner_cancel_$orderId',
     );
   }
 
@@ -455,6 +460,7 @@ class AppNotificationService {
               ? '$partnerName$phoneInfo has been assigned to your order #$orderId. Please wait until their previous order is completed.'
               : '$partnerName$phoneInfo has accepted your order #$orderId and is heading to the store.',
       payload: 'order:$orderId',
+      tag: 'order_accepted_$orderId',
     );
   }
 
@@ -494,6 +500,7 @@ class AppNotificationService {
       body:
           '$pName has confirmed your order and sent the bill$amountText$itemsText for Order #$orderId. Tap to verify and proceed to pay!',
       payload: 'bill:$orderId',
+      tag: 'bill_sent_$orderId',
     );
   }
 
@@ -520,6 +527,7 @@ class AppNotificationService {
       body:
           'Payment of ₹${amount.toStringAsFixed(0)}$methodStr was successful for Order #$orderId.$otpStr',
       payload: 'payment_success:$orderId',
+      tag: 'payment_success_$orderId',
     );
   }
 
@@ -538,6 +546,7 @@ class AppNotificationService {
       body:
           '$pName has delivered your order #$orderId. Enjoy your meal! Thank you for choosing GETMYE.',
       payload: 'delivered:$orderId',
+      tag: 'delivered_$orderId',
     );
   }
 
@@ -602,6 +611,7 @@ class AppNotificationService {
     String? customerName,
     String? address,
     double? budget,
+    bool isOffer = false,
   }) async {
     try {
       if (!_isInitialized) {
@@ -621,7 +631,11 @@ class AppNotificationService {
       if (address != null && address.isNotEmpty) {
         bodyBuffer.write("\n📍 $address");
       }
-      bodyBuffer.write("\n⚡ New order waiting! Tap to accept now.");
+      bodyBuffer.write(
+        isOffer
+            ? "\n🎁 New Offer Order waiting! Tap to accept now."
+            : "\n⚡ New regular order waiting! Tap to accept now.",
+      );
 
       final AndroidNotificationDetails
       orderAlarmDetails = AndroidNotificationDetails(
@@ -640,12 +654,13 @@ class AppNotificationService {
         autoCancel: false,
         category: AndroidNotificationCategory.alarm,
         visibility: NotificationVisibility.public,
-        ticker: '🚨 NEW DELIVERY ORDER!',
+        ticker: isOffer ? '🎁 NEW OFFER ORDER!' : '🚨 NEW DELIVERY ORDER!',
         audioAttributesUsage: AudioAttributesUsage.alarm,
         icon: '@drawable/ic_notification',
-        color: const Color(0xFF142B4A),
+        color: isOffer ? const Color(0xFFD97706) : const Color(0xFF142B4A),
         largeIcon: DrawableResourceAndroidBitmap('ic_getmye_logo'),
         styleInformation: BigTextStyleInformation(bodyBuffer.toString()),
+        tag: 'new_order_$orderId',
       );
 
       const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
@@ -662,8 +677,10 @@ class AppNotificationService {
       );
 
       await _notificationsPlugin.show(
-        999,
-        '🚨 NEW DELIVERY ORDER: #$orderId',
+        0,
+        isOffer
+            ? '🎁 NEW OFFER ORDER: #$orderId'
+            : '🚨 NEW REGULAR ORDER: #$orderId',
         bodyBuffer.toString(),
         platformDetails,
         payload: 'order:$orderId',
@@ -673,9 +690,9 @@ class AppNotificationService {
     }
   }
 
-  static Future<void> cancelNotification(int id) async {
+  static Future<void> cancelNotification(int id, {String? tag}) async {
     try {
-      await _notificationsPlugin.cancel(id);
+      await _notificationsPlugin.cancel(id, tag: tag);
     } catch (_) {}
   }
 
@@ -785,6 +802,12 @@ class AppNotificationService {
           final key = getMessageKey(activeOrderId, msg, i);
           final canNotify = await shouldNotifyMessage(key);
           if (!canNotify) continue;
+
+          // When FCM token is synced and app is in background, FCM handles chat notifications
+          // (avoiding duplicate Socket/polling + FCM alerts).
+          if (!isAppInForeground && FcmPushService.hasSyncedToken) {
+            continue;
+          }
 
           // 1. Customer receives message from Partner
           if (accountType == 'customer' && sender == 'partner') {
@@ -943,11 +966,14 @@ class AppNotificationService {
       if (message.isEmpty && title.isEmpty) return;
       if (nId.isNotEmpty && !_shownAdminNotifIds.add(nId)) return;
 
-      await showNotification(
-        id: nId.isNotEmpty ? (nId.hashCode & 0x7fffffff) : (DateTime.now().millisecondsSinceEpoch % 100000),
-        title: title.isNotEmpty ? title : 'Getmye Update',
-        body: message,
-      );
+      if (isAppInForeground || !FcmPushService.hasSyncedToken) {
+        await showNotification(
+          id: nId.isNotEmpty ? (nId.hashCode & 0x7fffffff) : (DateTime.now().millisecondsSinceEpoch % 100000),
+          title: title.isNotEmpty ? title : 'Getmye Update',
+          body: message,
+          tag: nId.isNotEmpty ? 'admin_$nId' : null,
+        );
+      }
 
       if (nId.isNotEmpty) {
         final userId = prefs.getString('user_id') ?? prefs.getString('mobile_number') ?? '';
@@ -983,6 +1009,9 @@ class AppNotificationService {
       final key = getMessageKey(orderId, msg, text.hashCode);
       final canNotify = await shouldNotifyMessage(key);
       if (!canNotify) return;
+
+      // In background with active FCM, let FCM display the single chat notification
+      if (!isAppInForeground && FcmPushService.hasSyncedToken) return;
 
       if (accountType == 'customer' && sender == 'partner') {
         if (!isChatOpen || activeChatOrderId != orderId) {
@@ -1097,10 +1126,17 @@ class AppNotificationService {
       final itemName = order['item_name']?.toString() ?? 'Food Order';
       final custName = order['customer_name']?.toString() ?? 'Customer';
       final address = order['delivery_address']?.toString() ?? '';
-      final isOffer = order['is_welcome_offer'] == true ||
-          (order['order_type'] ?? '').toString().toLowerCase() == 'welcome_offer' ||
-          (order['order_type'] ?? '').toString().toLowerCase() == 'offer';
-      final budget = (order['budget'] as num?)?.toDouble() ?? (isOffer ? 0.0 : 150.0);
+      final type = (order['order_type'] ?? '').toString().toLowerCase().trim();
+      final rawWelcome = order['is_welcome_offer'];
+      final bool isOfferOrder =
+          rawWelcome == true ||
+          rawWelcome?.toString().toLowerCase().trim() == 'true' ||
+          type == 'welcome_offer' ||
+          type == 'offer' ||
+          RegExp(r'welcome\s*offer|crushing\s*offer', caseSensitive: false)
+              .hasMatch(itemName);
+      final budget =
+          (order['budget'] as num?)?.toDouble() ?? (isOfferOrder ? 0.0 : 150.0);
 
       AlarmService.startAlarm(
         orderId: orderId,
@@ -1108,6 +1144,7 @@ class AppNotificationService {
         customerName: custName,
         address: address,
         budget: budget,
+        isOffer: isOfferOrder,
       );
     }
     _newOrderStreamController.add(Map<String, dynamic>.from(order));
@@ -1377,6 +1414,9 @@ class AppNotificationService {
   /// AlarmManager via zonedSchedule so they fire even if the app is closed.
   static Future<void> syncPendingScheduledNotifications() async {
     if (kIsWeb) return;
+    // When FCM is registered for this device, backend delivers scheduled notifications
+    // via FCM even when closed — skip local AlarmManager scheduling to prevent duplicates.
+    if (FcmPushService.hasSyncedToken) return;
     _lastScheduledSyncMs = DateTime.now().millisecondsSinceEpoch;
     try {
       await init();
@@ -1566,18 +1606,21 @@ class AppNotificationService {
                   'order_snapshot': n['order_snapshot'],
                 });
 
-                await showNotification(
-                  id: nId.isNotEmpty ? nId.hashCode : 4010,
-                  title:
-                      nTitle.isNotEmpty
-                          ? nTitle
-                          : '🛵 Delivery Partner Available Now!',
-                  body:
-                      nMsg.isNotEmpty
-                          ? nMsg
-                          : 'A delivery partner is now available! Tap to continue your previous order.',
-                  payload: payloadStr,
-                );
+                if (isAppInForeground || !FcmPushService.hasSyncedToken) {
+                  await showNotification(
+                    id: nId.isNotEmpty ? nId.hashCode : 4010,
+                    title:
+                        nTitle.isNotEmpty
+                            ? nTitle
+                            : '🛵 Delivery Partner Available Now!',
+                    body:
+                        nMsg.isNotEmpty
+                            ? nMsg
+                            : 'A delivery partner is now available! Tap to continue your previous order.',
+                    payload: payloadStr,
+                    tag: nId.isNotEmpty ? 'partner_avail_$nId' : 'partner_avail',
+                  );
+                }
               }
               if (idsToMark.isNotEmpty) {
                 await http
@@ -1751,6 +1794,7 @@ class AppNotificationService {
                   title: friendlyTitle,
                   body: friendlyBody,
                   payload: 'no_partner:$activeOrderId',
+                  tag: 'no_partner_$activeOrderId',
                 );
               }
             }

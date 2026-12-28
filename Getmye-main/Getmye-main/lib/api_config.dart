@@ -123,6 +123,7 @@ class ApiConfig {
   static Uri get profileForgotPasswordSendOtp => Uri.parse('$baseUrl/api/profile/forgot-password/send-otp');
   static Uri get profileForgotPasswordVerifyOtp => Uri.parse('$baseUrl/api/profile/forgot-password/verify-otp');
   static Uri get profileForgotPasswordReset => Uri.parse('$baseUrl/api/profile/forgot-password/reset-password');
+  static Uri get profileFcmToken => Uri.parse('$baseUrl/api/profile/fcm-token');
 
   // Delivery Partner Auth & Status Endpoints
   static Uri get partnerRegister => Uri.parse('$baseUrl/api/deliveryperson/register');
@@ -131,6 +132,7 @@ class ApiConfig {
   static Uri get registeredDeliveryPersonAdd => Uri.parse('$baseUrl/api/deliveryperson/add');
   static Uri get registeredDeliveryPersons => Uri.parse('$baseUrl/api/deliveryperson/registered/all');
   static Uri get partnerStatus => Uri.parse('$baseUrl/api/deliveryperson/status');
+  static Uri get partnerFcmToken => Uri.parse('$baseUrl/api/deliveryperson/fcm-token');
   static Uri partnerById(String id) => Uri.parse('$baseUrl/api/deliveryperson/$id');
   static Uri partnerKycDetails(String dpId) => Uri.parse('$baseUrl/api/getPendingKYC/$dpId');
   static Uri get partnerUpdate => Uri.parse('$baseUrl/api/deliveryperson/update');

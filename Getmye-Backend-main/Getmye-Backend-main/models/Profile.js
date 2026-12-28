@@ -61,6 +61,14 @@ const ProfileSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  fcm_token: {
+    type: String,
+    default: null
+  },
+  fcm_tokens: {
+    type: [String],
+    default: []
+  },
   created_at: {
     type: Date,
     default: Date.now
