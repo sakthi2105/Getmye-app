@@ -371,23 +371,25 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
         }
         final int cooldownRemainingSeconds =
             (data['cooldown_remaining_seconds'] as num?)?.toInt() ?? 0;
-        final String nextAvailableIso =
-            (data['next_order_available_at'] ?? '').toString().trim();
         final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        final int existingCooldownUntilMs =
+            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+        int cooldownUntilMs = existingCooldownUntilMs;
         if (cooldownRemainingSeconds > 0 && activeOrderCount > 0) {
-          final parsedNext = DateTime.tryParse(nextAvailableIso)?.millisecondsSinceEpoch;
+          // Use relative duration from server so device clock skew cannot cut cooldown short
+          cooldownUntilMs = nowMs + cooldownRemainingSeconds * 1000;
           await prefs.setInt(
             'partner_next_order_cooldown_until_ms',
-            parsedNext ?? (nowMs + cooldownRemainingSeconds * 1000),
+            cooldownUntilMs,
           );
-        } else {
+        } else if (activeOrderCount == 0 ||
+            (cooldownRemainingSeconds <= 0 && nowMs >= existingCooldownUntilMs)) {
+          cooldownUntilMs = 0;
           await prefs.remove('partner_next_order_cooldown_until_ms');
         }
-        final int cooldownUntilMs =
-            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
         final bool inAcceptCooldown =
-            activeOrderCount > 0 &&
-            (cooldownRemainingSeconds > 0 || nowMs < cooldownUntilMs);
+            cooldownRemainingSeconds > 0 ||
+            (cooldownUntilMs > 0 && nowMs < cooldownUntilMs);
 
         final bool backendCanAccept = data['can_accept_new_order'] != false;
         final bool canAcceptNewOrder =
@@ -395,6 +397,10 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
             activeOrderCount < 3 &&
             !hasLateStageOrder &&
             !inAcceptCooldown;
+
+        if (!canAcceptNewOrder) {
+          AlarmService.stopAlarm();
+        }
 
         for (var o in ordersList) {
           final oId = o['order_id'] ?? '';
@@ -653,13 +659,16 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                 o.status != "rejected" &&
                 o.status != "cancelled";
           });
-          AlarmService.startAlarm(
-            orderId: pendingOrder.orderId,
-            item: pendingOrder.items.isNotEmpty ? pendingOrder.items.first.name : 'Food Order',
-            customerName: pendingOrder.customerName,
-            address: pendingOrder.deliveryAddress,
-            budget: pendingOrder.grandTotal,
-          );
+          if (!AlarmService.isPlaying ||
+              AlarmService.currentAlarmOrderId != pendingOrder.orderId) {
+            AlarmService.startAlarm(
+              orderId: pendingOrder.orderId,
+              item: pendingOrder.items.isNotEmpty ? pendingOrder.items.first.name : 'Food Order',
+              customerName: pendingOrder.customerName,
+              address: pendingOrder.deliveryAddress,
+              budget: pendingOrder.grandTotal,
+            );
+          }
         } else {
           AlarmService.stopAlarm();
         }
@@ -878,6 +887,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                 final order = _orders[index];
                 final isCancelled = order.status == "cancelled" || order.status == "CANCELLED";
                 final isQueued = order.status == "Queued" || order.status == "queued_accepted";
+                final isOfferQueued = isQueued && order.isWelcomeOffer;
                 final isAccepted = !isQueued && (order.status == "Accepted" || order.status == "accepted" || order.status == "purchasing_food");
                 final isDeclined = !isAccepted && !isQueued && (order.status == "declined" || order.status == "rejected" || order.status == "Declined" || order.status == "Rejected");
                 final isReady = order.status == "Ready for Pickup" || isAccepted;
@@ -889,12 +899,18 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                     border: Border.all(
                       color: (isCancelled || isDeclined)
                           ? const Color(0xFFEF4444)
-                          : (isAccepted ? const Color(0xFF86EFAC) : AppColors.border),
-                      width: (isCancelled || isDeclined) ? 1.8 : (isAccepted ? 1.5 : 1),
+                          : (isOfferQueued
+                              ? const Color(0xFFD97706)
+                              : (isAccepted ? const Color(0xFF86EFAC) : AppColors.border)),
+                      width: (isCancelled || isDeclined)
+                          ? 1.8
+                          : ((isAccepted || isOfferQueued) ? 1.5 : 1),
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.04),
+                        color: isOfferQueued
+                            ? const Color(0xFFF59E0B).withValues(alpha: 0.25)
+                            : Colors.black.withValues(alpha: 0.04),
                         blurRadius: 10,
                         offset: const Offset(0, 3),
                       ),
@@ -907,11 +923,24 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         decoration: BoxDecoration(
-                          color: (isCancelled || isDeclined)
-                              ? const Color(0xFFFEE2E2)
-                              : (isAccepted
-                                  ? const Color(0xFFDCFCE7)
-                                  : (isReady ? const Color(0xFFEFF6FF) : const Color(0xFFFEF3C7))),
+                          gradient: isOfferQueued
+                              ? const LinearGradient(
+                                  colors: [
+                                    Color(0xFFFFE066),
+                                    Color(0xFFFFC107),
+                                    Color(0xFFD97706),
+                                  ],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                )
+                              : null,
+                          color: isOfferQueued
+                              ? null
+                              : ((isCancelled || isDeclined)
+                                  ? const Color(0xFFFEE2E2)
+                                  : (isAccepted
+                                      ? const Color(0xFFDCFCE7)
+                                      : (isReady ? const Color(0xFFEFF6FF) : const Color(0xFFFEF3C7)))),
                           borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
                         ),
                       child: Row(
@@ -923,15 +952,19 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                 Icon(
                                   (isCancelled || isDeclined)
                                       ? Icons.cancel_rounded
-                                      : (isAccepted
-                                          ? Icons.check_circle_rounded
-                                          : (isReady ? Icons.local_shipping_rounded : Icons.hourglass_top_rounded)),
+                                      : (isOfferQueued
+                                          ? Icons.local_offer_rounded
+                                          : (isAccepted
+                                              ? Icons.check_circle_rounded
+                                              : (isReady ? Icons.local_shipping_rounded : Icons.hourglass_top_rounded))),
                                   size: 18,
                                   color: (isCancelled || isDeclined)
                                       ? const Color(0xFFDC2626)
-                                      : (isAccepted
-                                          ? const Color(0xFF15803D)
-                                          : (isReady ? const Color(0xFF2563EB) : const Color(0xFFB45309))),
+                                      : (isOfferQueued
+                                          ? const Color(0xFF78350F)
+                                          : (isAccepted
+                                              ? const Color(0xFF15803D)
+                                              : (isReady ? const Color(0xFF2563EB) : const Color(0xFFB45309)))),
                                 ),
                                 const SizedBox(width: 6),
                                 Flexible(
@@ -943,9 +976,11 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                       fontWeight: FontWeight.w800,
                                       color: (isCancelled || isDeclined)
                                           ? const Color(0xFFDC2626)
-                                          : (isAccepted
-                                              ? const Color(0xFF15803D)
-                                              : (isReady ? const Color(0xFF2563EB) : const Color(0xFFB45309))),
+                                          : (isOfferQueued
+                                              ? const Color(0xFF451A03)
+                                              : (isAccepted
+                                                  ? const Color(0xFF15803D)
+                                                  : (isReady ? const Color(0xFF2563EB) : const Color(0xFFB45309)))),
                                       fontSize: 13,
                                     ),
                                   ),
@@ -957,8 +992,13 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                           Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
-                                color: (isCancelled || isDeclined) ? const Color(0xFFDC2626) : Colors.white,
+                                color: (isCancelled || isDeclined)
+                                    ? const Color(0xFFDC2626)
+                                    : (isOfferQueued ? const Color(0xFF78350F) : Colors.white),
                                 borderRadius: BorderRadius.circular(8),
+                                border: isOfferQueued
+                                    ? Border.all(color: const Color(0xFFFFF3C4))
+                                    : null,
                               ),
                               child: Text(
                                 isCancelled
@@ -973,9 +1013,11 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                   fontWeight: FontWeight.w800,
                                   color: (isCancelled || isDeclined)
                                       ? Colors.white
-                                      : (isQueued
-                                          ? const Color(0xFF4338CA)
-                                          : (isAccepted ? const Color(0xFF15803D) : AppColors.textPrimary)),
+                                      : (isOfferQueued
+                                          ? const Color(0xFFFFF8E1)
+                                          : (isQueued
+                                              ? const Color(0xFF4338CA)
+                                              : (isAccepted ? const Color(0xFF15803D) : AppColors.textPrimary))),
                                 ),
                               ),
                             ),
@@ -1439,11 +1481,9 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                               acceptSuccess = true;
                                               try {
                                                 final resData = jsonDecode(acceptRes.body);
-                                                final nextIso = (resData['next_order_available_at'] ?? '').toString().trim();
                                                 final cooldownSec = (resData['next_order_cooldown_seconds'] as num?)?.toInt() ?? 60;
                                                 nextCooldownUntilMs =
-                                                    DateTime.tryParse(nextIso)?.millisecondsSinceEpoch ??
-                                                    (DateTime.now().millisecondsSinceEpoch + cooldownSec * 1000);
+                                                    DateTime.now().millisecondsSinceEpoch + cooldownSec * 1000;
                                                 final ordObj = resData['order'];
                                                 if (ordObj is Map) {
                                                   final ordSt = (ordObj['status'] ?? '').toString().toLowerCase().trim();
@@ -2493,15 +2533,48 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                 margin: const EdgeInsets.only(bottom: 14),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEEF2FF),
+                  gradient: _order.isWelcomeOffer
+                      ? const LinearGradient(
+                          colors: [
+                            Color(0xFFFFE066),
+                            Color(0xFFFFC107),
+                            Color(0xFFD97706),
+                          ],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        )
+                      : null,
+                  color: _order.isWelcomeOffer ? null : const Color(0xFFEEF2FF),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
+                  border: Border.all(
+                    color: _order.isWelcomeOffer
+                        ? const Color(0xFFD97706)
+                        : const Color(0xFF6366F1),
+                    width: _order.isWelcomeOffer ? 1.4 : 1.2,
+                  ),
+                  boxShadow: _order.isWelcomeOffer
+                      ? [
+                          BoxShadow(
+                            color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ]
+                      : null,
                 ),
-                child: const Row(
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.lock_clock_rounded, color: Color(0xFF4F46E5), size: 22),
-                    SizedBox(width: 10),
+                    Icon(
+                      _order.isWelcomeOffer
+                          ? Icons.local_offer_rounded
+                          : Icons.lock_clock_rounded,
+                      color: _order.isWelcomeOffer
+                          ? const Color(0xFF78350F)
+                          : const Color(0xFF4F46E5),
+                      size: 22,
+                    ),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2511,15 +2584,19 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                             style: TextStyle(
                               fontWeight: FontWeight.w800,
                               fontSize: 13.5,
-                              color: Color(0xFF312E81),
+                              color: _order.isWelcomeOffer
+                                  ? const Color(0xFF451A03)
+                                  : const Color(0xFF312E81),
                             ),
                           ),
-                          SizedBox(height: 2),
+                          const SizedBox(height: 2),
                           Text(
                             "You can call or chat with the customer now. Checking items, editing food, uploading bill photos, and sending the bill will unlock after you complete your first order.",
                             style: TextStyle(
                               fontSize: 12,
-                              color: Color(0xFF4338CA),
+                              color: _order.isWelcomeOffer
+                                  ? const Color(0xFF78350F)
+                                  : const Color(0xFF4338CA),
                               fontWeight: FontWeight.w600,
                               height: 1.35,
                             ),
@@ -3085,18 +3162,45 @@ class _DeliveryBillPostPageState extends State<DeliveryBillPostPage> {
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEEF2FF),
+                  gradient: _order.isWelcomeOffer
+                      ? const LinearGradient(
+                          colors: [
+                            Color(0xFFFFE066),
+                            Color(0xFFFFC107),
+                            Color(0xFFD97706),
+                          ],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        )
+                      : null,
+                  color: _order.isWelcomeOffer ? null : const Color(0xFFEEF2FF),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFC7D2FE)),
+                  border: Border.all(
+                    color: _order.isWelcomeOffer
+                        ? const Color(0xFFD97706)
+                        : const Color(0xFFC7D2FE),
+                  ),
                 ),
-                child: const Row(
+                child: Row(
                   children: [
-                    Icon(Icons.info_outline_rounded, size: 17, color: Color(0xFF4F46E5)),
-                    SizedBox(width: 8),
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 17,
+                      color: _order.isWelcomeOffer
+                          ? const Color(0xFF78350F)
+                          : const Color(0xFF4F46E5),
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         "Finish your first active order first to tick items and send this bill.",
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF312E81)),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: _order.isWelcomeOffer
+                              ? const Color(0xFF451A03)
+                              : const Color(0xFF312E81),
+                        ),
                       ),
                     ),
                   ],

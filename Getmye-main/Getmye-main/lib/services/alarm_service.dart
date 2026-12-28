@@ -150,28 +150,43 @@ class AlarmService {
       return; // Order has already been accepted/declined/silenced
     }
 
+    // Strict 60s queue cooldown guard: never ring or notify before cooldown ends
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cooldownUntilMs =
+          prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+      if (cooldownUntilMs > 0 &&
+          DateTime.now().millisecondsSinceEpoch < cooldownUntilMs) {
+        await stopAlarm();
+        return;
+      }
+    } catch (_) {}
+
+    // Never re-trigger alarm sound, vibration, or notification every 2-5s for the same active order
+    final bool isSameActiveOrder =
+        _isPlaying && orderId != null && orderId == _currentAlarmOrderId;
+    if (isSameActiveOrder) {
+      return;
+    }
+
     // Immediate instant feedback on device hardware
     try {
       SystemSound.play(SystemSoundType.alert);
       HapticFeedback.heavyImpact();
     } catch (_) {}
 
-    final bool isNewOrder = orderId != null && orderId != _currentAlarmOrderId;
     _currentAlarmOrderId = orderId;
-
-    if (!_isPlaying || isNewOrder) {
-      _isPlaying = true;
-      try {
-        await _channel.invokeMethod('startAlarm', {
-          'orderId': orderId ?? 'NEW',
-          'item': item ?? '',
-          'customerName': customerName ?? '',
-          'address': address ?? '',
-          'budget': budget ?? 0.0,
-        });
-      } catch (e) {
-        debugPrint("⚠️ Native startAlarm channel error: $e");
-      }
+    _isPlaying = true;
+    try {
+      await _channel.invokeMethod('startAlarm', {
+        'orderId': orderId ?? 'NEW',
+        'item': item ?? '',
+        'customerName': customerName ?? '',
+        'address': address ?? '',
+        'budget': budget ?? 0.0,
+      });
+    } catch (e) {
+      debugPrint("⚠️ Native startAlarm channel error: $e");
     }
 
     // High-priority notification so it alerts outside the app with order_alarm sound & heads-up banner
@@ -198,13 +213,9 @@ class AlarmService {
       await _channel.invokeMethod('stopAlarm');
     } catch (_) {}
     try {
-      if (stoppedOrderId != null && stoppedOrderId.isNotEmpty) {
-        await AppNotificationService.cancelNotification(
-          0,
-          tag: 'new_order_$stoppedOrderId',
-        );
-      }
-      await AppNotificationService.cancelNotification(999);
+      await AppNotificationService.cancelIncomingOrderNotification(
+        orderId: stoppedOrderId,
+      );
     } catch (_) {}
   }
 }

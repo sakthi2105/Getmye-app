@@ -650,15 +650,32 @@ class DeliveryOrderForegroundService : Service() {
                     }
 
                     val cooldownRemainingSeconds = json.optInt("cooldown_remaining_seconds", 0)
+                    val nowMs = System.currentTimeMillis()
+                    val savedCooldownUntilMs = prefs.getLong("cooldown_until_ms", 0L)
+                    val effectiveCooldownUntilMs = if (cooldownRemainingSeconds > 0 && activeCount > 0) {
+                        val untilMs = nowMs + (cooldownRemainingSeconds * 1000L)
+                        prefs.edit().putLong("cooldown_until_ms", untilMs).apply()
+                        untilMs
+                    } else if (activeCount == 0 || (cooldownRemainingSeconds <= 0 && nowMs >= savedCooldownUntilMs)) {
+                        prefs.edit().remove("cooldown_until_ms").apply()
+                        if (activeCount == 0) {
+                            getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                                .edit()
+                                .remove("flutter.partner_next_order_cooldown_until_ms")
+                                .apply()
+                        }
+                        0L
+                    } else {
+                        savedCooldownUntilMs
+                    }
+                    val inAcceptCooldown = cooldownRemainingSeconds > 0 || (effectiveCooldownUntilMs > 0L && nowMs < effectiveCooldownUntilMs) || getPartnerCooldownUntilMs() > 0L
                     val canAcceptNewOrder = json.optBoolean("can_accept_new_order", true) &&
                         activeCount < 3 &&
                         !hasLateStage &&
-                        cooldownRemainingSeconds <= 0
+                        !inAcceptCooldown
 
                     if (!canAcceptNewOrder) {
-                        if (isAlarmActive) {
-                            stopAlarmInternal()
-                        }
+                        stopAlarmInternal()
                         return
                     }
 
@@ -691,6 +708,24 @@ class DeliveryOrderForegroundService : Service() {
         }
     }
 
+    private fun getPartnerCooldownUntilMs(): Long {
+        val nowMs = System.currentTimeMillis()
+        val servicePrefs = getSharedPreferences("getmye_service_prefs", Context.MODE_PRIVATE)
+        val serviceUntil = try { servicePrefs.getLong("cooldown_until_ms", 0L) } catch (_: Exception) { 0L }
+        val flutterPrefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val flutterUntil = try {
+            flutterPrefs.getLong("flutter.partner_next_order_cooldown_until_ms", 0L)
+        } catch (_: Exception) {
+            try {
+                flutterPrefs.getInt("flutter.partner_next_order_cooldown_until_ms", 0).toLong()
+            } catch (_: Exception) {
+                0L
+            }
+        }
+        val maxUntil = maxOf(serviceUntil, flutterUntil)
+        return if (maxUntil > nowMs) maxUntil else 0L
+    }
+
     private fun startAlarmInternal(
         orderId: String,
         item: String,
@@ -699,6 +734,13 @@ class DeliveryOrderForegroundService : Service() {
         budget: Double
     ) {
         if (silencedOrderIds.contains(orderId)) return
+        if (getPartnerCooldownUntilMs() > 0L) {
+            stopAlarmInternal()
+            return
+        }
+        if (isAlarmActive && currentAlarmOrderId == orderId) {
+            return
+        }
 
         isAlarmActive = true
         currentAlarmOrderId = orderId
@@ -892,6 +934,7 @@ class DeliveryOrderForegroundService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setAutoCancel(false)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(Notification.PRIORITY_MAX)
 
         if (largeBitmap != null) {
@@ -1176,6 +1219,16 @@ class DeliveryOrderForegroundService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (!prevOrderId.isNullOrEmpty()) {
                 manager.cancel("new_order_$prevOrderId", 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    for (sbn in manager.activeNotifications) {
+                        val tag = sbn.tag
+                        if (!tag.isNullOrEmpty() && tag.startsWith("new_order_")) {
+                            manager.cancel(tag, sbn.id)
+                        }
+                    }
+                } catch (_: Exception) {}
             }
             manager.cancel(ALARM_NOTIFICATION_ID)
         } catch (e: Exception) {

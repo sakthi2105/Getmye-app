@@ -604,6 +604,8 @@ class AppNotificationService {
     return;
   }
 
+  static String? _activeIncomingOrderNotifId;
+
   // 4. Incoming Delivery Order Alert Notification (Maximum priority, alarm sound & banner)
   static Future<void> showIncomingOrderNotification({
     required String orderId,
@@ -614,9 +616,25 @@ class AppNotificationService {
     bool isOffer = false,
   }) async {
     try {
+      // Strict 60s queue cooldown guard: never display incoming order notification during cooldown
+      final prefs = await SharedPreferences.getInstance();
+      final cooldownUntilMs =
+          prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+      if (cooldownUntilMs > 0 &&
+          DateTime.now().millisecondsSinceEpoch < cooldownUntilMs) {
+        return;
+      }
+
+      // Avoid repeating notification sound/banner every 2-5s for the exact same active order
+      if (orderId.isNotEmpty && _activeIncomingOrderNotifId == orderId) {
+        return;
+      }
+
       if (!_isInitialized) {
         await init();
       }
+
+      _activeIncomingOrderNotifId = orderId;
 
       final bodyBuffer = StringBuffer();
       if (item != null && item.isNotEmpty) {
@@ -652,6 +670,7 @@ class AppNotificationService {
         fullScreenIntent: true,
         ongoing: true,
         autoCancel: false,
+        onlyAlertOnce: true,
         category: AndroidNotificationCategory.alarm,
         visibility: NotificationVisibility.public,
         ticker: isOffer ? '🎁 NEW OFFER ORDER!' : '🚨 NEW DELIVERY ORDER!',
@@ -688,6 +707,25 @@ class AppNotificationService {
     } catch (e) {
       debugPrint("⚠️ Error showing incoming order notification: $e");
     }
+  }
+
+  static Future<void> cancelIncomingOrderNotification({String? orderId}) async {
+    final targetId = (orderId != null && orderId.isNotEmpty)
+        ? orderId
+        : _activeIncomingOrderNotifId;
+    final prevActiveId = _activeIncomingOrderNotifId;
+    _activeIncomingOrderNotifId = null;
+    try {
+      if (targetId != null && targetId.isNotEmpty) {
+        await _notificationsPlugin.cancel(0, tag: 'new_order_$targetId');
+      }
+      if (prevActiveId != null &&
+          prevActiveId.isNotEmpty &&
+          prevActiveId != targetId) {
+        await _notificationsPlugin.cancel(0, tag: 'new_order_$prevActiveId');
+      }
+      await _notificationsPlugin.cancel(999);
+    } catch (_) {}
   }
 
   static Future<void> cancelNotification(int id, {String? tag}) async {
@@ -1084,7 +1122,7 @@ class AppNotificationService {
       final String activeStatus = (prefs.getString('active_order_status') ?? '').trim().toLowerCase();
       final int cooldownUntilMs = prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
       final bool inAcceptCooldown =
-          activeCount > 0 && DateTime.now().millisecondsSinceEpoch < cooldownUntilMs;
+          cooldownUntilMs > 0 && DateTime.now().millisecondsSinceEpoch < cooldownUntilMs;
       if (activeCount >= 3 || _lateStageStatuses.contains(activeStatus) || inAcceptCooldown) {
         AlarmService.stopAlarm();
         return;
@@ -1233,23 +1271,25 @@ class AppNotificationService {
         }
         final int cooldownRemainingSeconds =
             (data['cooldown_remaining_seconds'] as num?)?.toInt() ?? 0;
-        final String nextAvailableIso =
-            (data['next_order_available_at'] ?? '').toString().trim();
         final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        final int existingCooldownUntilMs =
+            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+        int cooldownUntilMs = existingCooldownUntilMs;
         if (cooldownRemainingSeconds > 0 && activeOrderCount > 0) {
-          final parsedNext = DateTime.tryParse(nextAvailableIso)?.millisecondsSinceEpoch;
+          // Use relative duration from server so device clock skew cannot cut cooldown short
+          cooldownUntilMs = nowMs + cooldownRemainingSeconds * 1000;
           await prefs.setInt(
             'partner_next_order_cooldown_until_ms',
-            parsedNext ?? (nowMs + cooldownRemainingSeconds * 1000),
+            cooldownUntilMs,
           );
-        } else {
+        } else if (activeOrderCount == 0 ||
+            (cooldownRemainingSeconds <= 0 && nowMs >= existingCooldownUntilMs)) {
+          cooldownUntilMs = 0;
           await prefs.remove('partner_next_order_cooldown_until_ms');
         }
-        final int cooldownUntilMs =
-            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
         final bool inAcceptCooldown =
-            activeOrderCount > 0 &&
-            (cooldownRemainingSeconds > 0 || nowMs < cooldownUntilMs);
+            cooldownRemainingSeconds > 0 ||
+            (cooldownUntilMs > 0 && nowMs < cooldownUntilMs);
 
         final bool backendCanAccept = data['can_accept_new_order'] != false;
         final bool canAcceptNewOrder =
@@ -1322,9 +1362,7 @@ class AppNotificationService {
         }
 
         if (!canAcceptNewOrder) {
-          if (AlarmService.isPlaying) {
-            AlarmService.stopAlarm();
-          }
+          await AlarmService.stopAlarm();
           return;
         }
 

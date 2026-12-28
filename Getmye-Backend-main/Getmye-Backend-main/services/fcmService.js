@@ -308,9 +308,27 @@ async function sendToPartner({
   }
 }
 
+const recentPartnerOrderPushes = new Map();
+const PARTNER_ORDER_PUSH_DEDUP_MS = 60 * 1000;
+
 async function sendPartnerNewOrderPush(partnerId, order) {
   if (!partnerId || !order || !order.order_id) return false;
   const orderId = order.order_id.toString();
+  const partnerKey = partnerId.toString().trim().toLowerCase().replace(/[^0-9]/g, '').replace(/^0+/, '') || partnerId.toString().trim().toLowerCase();
+  const dedupKey = `${partnerKey}:${orderId.toUpperCase()}`;
+  const nowMs = Date.now();
+  // Prune stale entries
+  for (const [k, ts] of recentPartnerOrderPushes.entries()) {
+    if (nowMs - ts >= PARTNER_ORDER_PUSH_DEDUP_MS) {
+      recentPartnerOrderPushes.delete(k);
+    }
+  }
+  const prevSentMs = recentPartnerOrderPushes.get(dedupKey);
+  if (prevSentMs && (nowMs - prevSentMs) < PARTNER_ORDER_PUSH_DEDUP_MS) {
+    return false;
+  }
+  recentPartnerOrderPushes.set(dedupKey, nowMs);
+
   const item = (order.item_name || 'Food Order').toString().trim();
   const budget = Number(order.budget) > 0 ? ` (₹${Math.round(Number(order.budget))})` : '';
   const cName = (order.customer_name || 'Customer').toString().trim();
