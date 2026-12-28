@@ -1221,7 +1221,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
         try {
           final errBody = json.decode(res.body);
           if (errBody is Map && (errBody['error'] != null || errBody['message'] != null)) {
-            errDetail = '${errBody['error'] ?? errBody['message']} (${res.statusCode})';
+            final baseMsg = '${errBody['error'] ?? errBody['message']}';
+            final details = errBody['details']?.toString().trim();
+            errDetail = (details != null && details.isNotEmpty)
+                ? '$baseMsg: $details (${res.statusCode})'
+                : '$baseMsg (${res.statusCode})';
           }
         } catch (_) {}
         ScaffoldMessenger.of(context).showSnackBar(
