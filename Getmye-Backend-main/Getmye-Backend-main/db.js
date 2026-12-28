@@ -4,9 +4,13 @@ dns.setServers(['8.8.8.8', '8.8.4.4']);
 const mongoose = require('mongoose');
 require('dotenv').config();
 
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://sivaprakash9941_db_user:KcbbWhAckjNeyjcC@cluster0.rpfdlvi.mongodb.net/getmye_org?retryWrites=true&w=majority&appName=Cluster0';
+const MONGODB_URI = process.env.MONGODB_URI;
 
 async function connectDB() {
+  if (!MONGODB_URI) {
+    console.error(' MongoDB connection error: MONGODB_URI is not set in .env');
+    process.exit(1);
+  }
   try {
     await mongoose.connect(MONGODB_URI, {
       maxPoolSize: 60,

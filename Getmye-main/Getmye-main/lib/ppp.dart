@@ -448,6 +448,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isLoadingSlidingBanners = true;
   List<Map<String, dynamic>> _preferredHotels = [];
   List<Map<String, String>> _foodSuggestions = [];
+  bool _hasLoadedFoodSuggestions = false;
   String? _selectedPreferredHotel;
   int _unreadNotificationCount = 0;
 
@@ -1718,7 +1719,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 🍽️ Load Food Suggestions from local cache first, then refresh from Admin Portal
   Future<void> _loadCachedFoodSuggestions() async {
     final cached = await ApiCacheService.getJson('food_suggestions_active');
-    if (cached is List && cached.isNotEmpty && mounted && _foodSuggestions.isEmpty) {
+    if (cached is List && mounted && !_hasLoadedFoodSuggestions) {
       final parsed = cached
           .whereType<Map>()
           .map((f) => <String, String>{
@@ -1728,11 +1729,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               })
           .where((f) => f['name']!.isNotEmpty)
           .toList();
-      if (parsed.isNotEmpty) {
-        setState(() {
-          _foodSuggestions = parsed;
-        });
-      }
+      setState(() {
+        _foodSuggestions = parsed;
+        _hasLoadedFoodSuggestions = true;
+      });
     }
   }
 
@@ -1761,6 +1761,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (mounted) {
             setState(() {
               _foodSuggestions = parsed;
+              _hasLoadedFoodSuggestions = true;
             });
           }
         }
@@ -7702,15 +7703,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // Dropdown helpers for Food Name, Budget, and Admin-managed Preferred Hotels
   void _showFoodSuggestionsSheet() {
-    final foods = [
-      {'name': 'Biryani', 'icon': '🍗'},
-      {'name': 'Pizza', 'icon': '🍕'},
-      {'name': 'Dosa', 'icon': '🥞'},
-      {'name': 'Burger', 'icon': '🍔'},
-      {'name': 'Fried Rice', 'icon': '🍚'},
-      {'name': 'Chicken Shawarma', 'icon': '🌯'},
-      {'name': 'Hot Momos', 'icon': '🥟'},
-    ];
+    final foods = _activeTimeFoodSuggestions();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -8003,12 +7996,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     '500',
   ];
 
+  /// Returns the active meal category key based on current IST time:
+  /// Breakfast: 7:00 AM - 11:00 AM -> 'breakfast'
+  /// Lunch: 11:00 AM - 5:00 PM -> 'lunch'
+  /// Dinner: 5:00 PM - 10:00 PM -> 'snacks_dinner'
+  String? _currentMealCategoryKey() {
+    final ist = DateTime.now().toUtc().add(
+      const Duration(hours: 5, minutes: 30),
+    );
+    final hour = ist.hour;
+    if (hour >= 7 && hour < 11) return 'breakfast';
+    if (hour >= 11 && hour < 17) return 'lunch';
+    if (hour >= 17 && hour < 22) return 'snacks_dinner';
+    return null;
+  }
+
+  List<Map<String, String>> _activeTimeFoodSuggestions() {
+    final activeCategory = _currentMealCategoryKey();
+    if (activeCategory == null || !_hasLoadedFoodSuggestions) {
+      return const [];
+    }
+    return _foodSuggestions
+        .where((f) => (f['category'] ?? '').toLowerCase() == activeCategory)
+        .toList();
+  }
+
   List<Map<String, String>> _filteredFoodSuggestions() {
-    final source =
-        _foodSuggestions.isNotEmpty ? _foodSuggestions : _kSouthIndianFoods;
+    final source = _activeTimeFoodSuggestions();
+    if (source.isEmpty) return const [];
     final query = _itemController.text.trim().toLowerCase();
     if (query.isEmpty) {
-      return source.take(6).toList();
+      return source;
     }
     final startsWith =
         source
@@ -8022,7 +8040,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   f['name']!.toLowerCase().contains(query),
             )
             .toList();
-    return [...startsWith, ...contains].take(6).toList();
+    return [...startsWith, ...contains];
   }
 
   List<String> _filteredBudgetSuggestions() {
@@ -8272,50 +8290,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 foodMatches.isNotEmpty
                     ? Container(
                       margin: const EdgeInsets.only(top: 6),
+                      constraints: const BoxConstraints(maxHeight: 240),
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: AppColors.border),
                         boxShadow: AppColors.subtleShadow,
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children:
-                            foodMatches.map((f) {
-                              return InkWell(
-                                onTap: () {
-                                  setState(() {
-                                    _itemController.text = f['name']!;
-                                  });
-                                  _foodFocusNode.unfocus();
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Text(
-                                        f['icon']!,
-                                        style: const TextStyle(fontSize: 18),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          f['name']!,
-                                          style: const TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: AppColors.textPrimary,
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children:
+                              foodMatches.map((f) {
+                                return InkWell(
+                                  onTap: () {
+                                    setState(() {
+                                      _itemController.text = f['name']!;
+                                    });
+                                    _foodFocusNode.unfocus();
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Text(
+                                          f['icon']!,
+                                          style: const TextStyle(fontSize: 18),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            f['name']!,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.textPrimary,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              );
-                            }).toList(),
+                                );
+                              }).toList(),
+                        ),
                       ),
                     )
                     : null,
