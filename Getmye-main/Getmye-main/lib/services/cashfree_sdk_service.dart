@@ -99,6 +99,15 @@ class CashfreeSdkService {
     String? customerEmail,
   }) async {
     try {
+      var cleanPhone = (customerPhone ?? '').replaceAll(RegExp(r'\D'), '');
+      if (cleanPhone.length > 10) {
+        cleanPhone = cleanPhone.substring(cleanPhone.length - 10);
+      }
+      final validPhone =
+          (cleanPhone.length == 10 && cleanPhone != '9999999999')
+              ? cleanPhone
+              : null;
+
       final res = await http
           .post(
             ApiConfig.cashfreeCreateOrder,
@@ -108,8 +117,9 @@ class CashfreeSdkService {
               'amount': amount,
               'customer_id': customerId ?? 'USER001',
               'customer_name': customerName ?? 'Customer',
-              'customer_phone': customerPhone ?? '9999999999',
-              'customer_email': customerEmail,
+              if (validPhone != null) 'customer_phone': validPhone,
+              if (customerEmail != null && customerEmail.trim().isNotEmpty)
+                'customer_email': customerEmail.trim(),
             }),
           )
           .timeout(const Duration(seconds: 12));

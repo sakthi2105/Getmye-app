@@ -1376,9 +1376,17 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                   budget: order.isWelcomeOffer
                                                       ? '0'
                                                       : (order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150'),
+                                                  deliveryAddress: order.deliveryAddress,
                                                 ),
                                               );
-                                              if (!context.mounted || acceptedByCustomer != true) {
+                                              if (!context.mounted) return;
+                                              if (acceptedByCustomer != true) {
+                                                if (acceptedByCustomer == false) {
+                                                  Navigator.of(context).pushAndRemoveUntil(
+                                                    MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
+                                                    (route) => false,
+                                                  );
+                                                }
                                                 return;
                                               }
                                             }
@@ -1658,6 +1666,7 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 budget: order.isWelcomeOffer
                                                     ? '0'
                                                     : (order.subtotal > 0 ? order.subtotal.toStringAsFixed(0) : '150'),
+                                                deliveryAddress: order.deliveryAddress,
                                               ),
                                             );
 
@@ -1669,8 +1678,6 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                                 ),
                                               );
                                             } else if (context.mounted) {
-                                              await clearDeliveryPartnerActiveOrder(orderId: order.orderId);
-                                              if (!context.mounted) return;
                                               Navigator.of(context).pushAndRemoveUntil(
                                                 MaterialPageRoute(builder: (_) => const DeliveryHomePage()),
                                                 (route) => false,

@@ -1092,10 +1092,28 @@ class _PaymentPageState extends State<PaymentPage> {
 
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
-    final userPhone = prefs.getString('user_phone') ?? '9999999999';
-    final userName = prefs.getString('user_name') ?? 'GetMye Customer';
-    final userEmail = prefs.getString('user_email') ?? '${userPhone.isNotEmpty ? userPhone : "cust"}@getmye.com';
-    final userId = prefs.getString('user_id') ?? 'USER001';
+    final rawPhoneCandidates = [
+      prefs.getString('mobile_number'),
+      prefs.getString('active_order_customer_phone'),
+      prefs.getString('user_phone'),
+    ];
+    String userPhone = '';
+    for (final candidate in rawPhoneCandidates) {
+      var digits = (candidate ?? '').replaceAll(RegExp(r'\D'), '');
+      if (digits.length > 10) digits = digits.substring(digits.length - 10);
+      if (digits.length == 10 && digits != '9999999999') {
+        userPhone = digits;
+        break;
+      }
+    }
+    final rawName = (prefs.getString('user_name') ?? '').trim();
+    final userName = rawName.isNotEmpty ? rawName : 'GetMye Customer';
+    final rawEmail = (prefs.getString('user_email') ?? '').trim();
+    final userEmail = rawEmail.isNotEmpty
+        ? rawEmail
+        : '${userPhone.isNotEmpty ? userPhone : "cust"}@getmye.com';
+    final rawUserId = (prefs.getString('user_id') ?? '').trim();
+    final userId = rawUserId.isNotEmpty ? rawUserId : 'USER001';
 
     setState(() {
       _isCashfreeProcessing = true;

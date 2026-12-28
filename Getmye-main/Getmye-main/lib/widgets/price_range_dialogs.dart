@@ -7,22 +7,48 @@ import '../api_config.dart';
 import '../homed.dart';
 import '../services/alarm_service.dart';
 import '../services/app_notification_service.dart';
+import '../services/order_chat_sheet.dart';
 import '../services/phone_call_service.dart';
 import '../services/socket_service.dart';
 
 /// Popup dialog shown to the Delivery Person right after accepting an order.
 /// Includes:
-/// 1. Call Customer button
-/// 2. Price range input box with quick suggestions
-/// 3. Send to Customer button
-/// 4. Waiting state that polls for customer acknowledgement
-/// 5. Automatically completes when customer accepts so the caller can open the Order & Bill page
+/// 1. Top-right close icon (returns to home page without cancelling)
+/// 2. Customer name, food item, and delivery address
+/// 3. Call Customer button & Chat icon button
+/// 4. Price range input box with quick suggestions
+/// 5. Send to Customer button
+/// 6. Waiting state that polls for customer acknowledgement
+/// 7. Cancel Order button with reason selection (No answer / Wrong number / Cancelled by customer)
+/// 8. Automatically completes when customer accepts so the caller can open the Order & Bill page
 class DeliveryPartnerPriceRangeDialog extends StatefulWidget {
+  static final Set<String> _dismissedAutoOpenOrderIds = <String>{};
+
+  static bool isDismissedForAutoOpen(String orderId) {
+    final key = orderId.trim().toUpperCase();
+    return key.isNotEmpty && _dismissedAutoOpenOrderIds.contains(key);
+  }
+
+  static void markDismissedForAutoOpen(String orderId) {
+    final key = orderId.trim().toUpperCase();
+    if (key.isNotEmpty) {
+      _dismissedAutoOpenOrderIds.add(key);
+    }
+  }
+
+  static void clearDismissedForAutoOpen(String orderId) {
+    final key = orderId.trim().toUpperCase();
+    if (key.isNotEmpty) {
+      _dismissedAutoOpenOrderIds.remove(key);
+    }
+  }
+
   final String orderId;
   final String customerName;
   final String customerPhone;
   final String itemName;
   final String budget;
+  final String deliveryAddress;
 
   const DeliveryPartnerPriceRangeDialog({
     super.key,
@@ -31,6 +57,7 @@ class DeliveryPartnerPriceRangeDialog extends StatefulWidget {
     required this.customerPhone,
     required this.itemName,
     required this.budget,
+    this.deliveryAddress = '',
   });
 
   @override
@@ -53,6 +80,13 @@ class _DeliveryPartnerPriceRangeDialogState
   int _pollTickCount = 0;
   bool _isCheckingStatusOnce = false;
   String? _errorMessage;
+  late String _resolvedDeliveryAddress;
+
+  static const List<String> _cancelReasons = [
+    'No answer',
+    'Wrong number',
+    'Cancelled by customer',
+  ];
 
   final List<String> _quickRanges = [
     '100 - 200',
@@ -64,6 +98,7 @@ class _DeliveryPartnerPriceRangeDialogState
   @override
   void initState() {
     super.initState();
+    _resolvedDeliveryAddress = widget.deliveryAddress.trim();
     final double? b = double.tryParse(widget.budget);
     if (b != null && b > 0) {
       final int minB = (b * 0.9).round();
@@ -129,6 +164,12 @@ class _DeliveryPartnerPriceRangeDialogState
           final String prStatus = (order['price_range_status'] ?? '').toString().toLowerCase();
           final String pr = (order['price_range'] ?? '').toString();
           final String ordStatus = (order['status'] ?? '').toString().toLowerCase();
+          final String fetchedAddress = (order['delivery_address'] ?? '').toString().trim();
+          if (_resolvedDeliveryAddress.isEmpty && fetchedAddress.isNotEmpty && mounted) {
+            setState(() {
+              _resolvedDeliveryAddress = fetchedAddress;
+            });
+          }
           final String assignedPartnerId = (order['partner_id'] ?? '').toString().toLowerCase();
           final List declinedList = (order['declined_partners'] as List?)
               ?.map((e) => e.toString().toLowerCase().trim())
@@ -166,6 +207,7 @@ class _DeliveryPartnerPriceRangeDialogState
           }
 
           if (prStatus == 'accepted') {
+            DeliveryPartnerPriceRangeDialog.clearDismissedForAutoOpen(widget.orderId);
             if (mounted) {
               setState(() {
                 _isCustomerAccepted = true;
@@ -196,6 +238,7 @@ class _DeliveryPartnerPriceRangeDialogState
     if (_isHandlingExit) return;
     _isHandlingExit = true;
     _statusCheckTimer?.cancel();
+    DeliveryPartnerPriceRangeDialog.clearDismissedForAutoOpen(widget.orderId);
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedActive = (prefs.getString('partner_active_order_id') ?? prefs.getString('active_order_id') ?? '').trim();
@@ -315,53 +358,135 @@ class _DeliveryPartnerPriceRangeDialogState
     );
   }
 
+  void _openCustomerChat() {
+    OrderChatSheet.show(
+      context,
+      orderId: widget.orderId,
+      senderRole: 'partner',
+      otherPartyName: widget.customerName.isNotEmpty ? widget.customerName : 'Customer',
+      otherPartyPhone: widget.customerPhone,
+    );
+  }
+
+  void _closeToHome() {
+    if (_isSending || _isCancelling || _isCustomerAccepted) return;
+    DeliveryPartnerPriceRangeDialog.markDismissedForAutoOpen(widget.orderId);
+    _statusCheckTimer?.cancel();
+    Navigator.of(context).pop(false);
+  }
+
   Future<void> _confirmAndCancelOrder() async {
     if (_isCancelling || _isCustomerAccepted) return;
-    final confirmed = await showDialog<bool>(
+    String? selectedReason;
+    final chosenReason = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 24),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                "Cancel Order?",
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: Color(0xFF111827)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            backgroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 24),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    "Cancel Order",
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: Color(0xFF111827)),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Select a reason to cancel Order #${widget.orderId}:",
+                    style: const TextStyle(fontSize: 13.5, color: Color(0xFF4B5563), height: 1.4),
+                  ),
+                  const SizedBox(height: 14),
+                  ..._cancelReasons.map((reason) {
+                    final isSelected = selectedReason == reason;
+                    return InkWell(
+                      onTap: () {
+                        setDialogState(() {
+                          selectedReason = reason;
+                        });
+                      },
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: isSelected ? const Color(0xFFFEE2E2) : const Color(0xFFF9FAFB),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: isSelected ? const Color(0xFFDC2626) : const Color(0xFFE5E7EB),
+                            width: isSelected ? 1.5 : 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              isSelected
+                                  ? Icons.radio_button_checked_rounded
+                                  : Icons.radio_button_off_rounded,
+                              size: 20,
+                              color: isSelected ? const Color(0xFFDC2626) : const Color(0xFF6B7280),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                reason,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                  color: isSelected ? const Color(0xFF991B1B) : const Color(0xFF1F2937),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
               ),
             ),
-          ],
-        ),
-        content: Text(
-          "Are you sure you want to cancel Order #${widget.orderId}? The order will be cancelled for the customer as well.",
-          style: const TextStyle(fontSize: 14, color: Color(0xFF374151), height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              "Go Back",
-              style: TextStyle(color: Color(0xFF6B7280), fontWeight: FontWeight.w700),
-            ),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFDC2626),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              "Cancel Order",
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(null),
+                child: const Text(
+                  "Go Back",
+                  style: TextStyle(color: Color(0xFF6B7280), fontWeight: FontWeight.w700),
+                ),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFFFCA5A5),
+                  disabledForegroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: selectedReason == null
+                    ? null
+                    : () => Navigator.of(ctx).pop(selectedReason),
+                child: const Text(
+                  "Cancel Order",
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (chosenReason == null || chosenReason.isEmpty || !mounted) return;
 
     setState(() {
       _isCancelling = true;
@@ -378,7 +503,7 @@ class _DeliveryPartnerPriceRangeDialogState
             body: jsonEncode({
               'order_id': widget.orderId,
               'cancelled_by': 'partner',
-              'cancel_reason': 'Cancelled by delivery partner during acknowledgement',
+              'cancel_reason': chosenReason,
               'partner_id': pId,
             }),
           )
@@ -387,6 +512,7 @@ class _DeliveryPartnerPriceRangeDialogState
       final data = jsonDecode(res.body);
       if (res.statusCode == 200 && data['success'] == true) {
         _statusCheckTimer?.cancel();
+        DeliveryPartnerPriceRangeDialog.clearDismissedForAutoOpen(widget.orderId);
         await prefs.remove('partner_active_order_id');
         await prefs.remove('active_order_id');
         await prefs.remove('active_order_status');
@@ -599,6 +725,7 @@ class _DeliveryPartnerPriceRangeDialogState
 
     if (prStatus == 'accepted') {
       _statusCheckTimer?.cancel();
+      DeliveryPartnerPriceRangeDialog.clearDismissedForAutoOpen(widget.orderId);
       final notifKey = 'partner_notified_ack_acc_${widget.orderId}';
       if (prefs.getBool(notifKey) != true) {
         await prefs.setBool(notifKey, true);
@@ -655,11 +782,31 @@ class _DeliveryPartnerPriceRangeDialogState
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(22),
-            child: _isSent ? _buildWaitingView() : _buildInputView(),
-          ),
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(22),
+                child: _isSent ? _buildWaitingView() : _buildInputView(),
+              ),
+            ),
+            if (!_isCustomerAccepted)
+              Positioned(
+                top: 8,
+                right: 8,
+                child: IconButton(
+                  onPressed: (_isSending || _isCancelling) ? null : _closeToHome,
+                  tooltip: 'Close',
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFFF3F4F6),
+                    foregroundColor: const Color(0xFF4B5563),
+                    minimumSize: const Size(36, 36),
+                    padding: EdgeInsets.zero,
+                  ),
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -671,45 +818,48 @@ class _DeliveryPartnerPriceRangeDialogState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Header
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF16A34A).withValues(alpha: 0.12),
-                shape: BoxShape.circle,
+        Padding(
+          padding: const EdgeInsets.only(right: 32),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF16A34A).withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.handshake_rounded,
+                  color: Color(0xFF16A34A),
+                  size: 26,
+                ),
               ),
-              child: const Icon(
-                Icons.handshake_rounded,
-                color: Color(0xFF16A34A),
-                size: 26,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    "Order Accepted!",
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF1F2937),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Order Accepted!",
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF1F2937),
+                      ),
                     ),
-                  ),
-                  Text(
-                    "Order ID: #${widget.orderId}",
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.grey.shade600,
+                    Text(
+                      "Order ID: #${widget.orderId}",
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.grey.shade600,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: 16),
 
@@ -759,36 +909,83 @@ class _DeliveryPartnerPriceRangeDialogState
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.location_on_outlined, size: 18, color: Color(0xFFDC2626)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _resolvedDeliveryAddress.isNotEmpty
+                          ? _resolvedDeliveryAddress
+                          : 'Delivery address not available',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: _resolvedDeliveryAddress.isNotEmpty
+                            ? const Color(0xFF4B5563)
+                            : Colors.grey.shade500,
+                        height: 1.35,
+                      ),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
         const SizedBox(height: 14),
 
-        // Call Customer Button
-        ElevatedButton.icon(
-          onPressed: _makeCustomerCall,
-          icon: const Icon(Icons.phone_in_talk_rounded, color: Colors.white, size: 20),
-          label: Text(
-            widget.customerPhone.isNotEmpty
-                ? "Call Customer (${widget.customerPhone})"
-                : "Call Customer",
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w800,
-              fontSize: 14,
+        // Call Customer & Chat Buttons
+        Row(
+          children: [
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: _makeCustomerCall,
+                icon: const Icon(Icons.phone_in_talk_rounded, color: Colors.white, size: 20),
+                label: Text(
+                  widget.customerPhone.isNotEmpty
+                      ? "Call Customer (${widget.customerPhone})"
+                      : "Call Customer",
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF16A34A),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
             ),
-          ),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF16A34A),
-            foregroundColor: Colors.white,
-            elevation: 0,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+            const SizedBox(width: 10),
+            IconButton.filled(
+              onPressed: _openCustomerChat,
+              tooltip: "Chat with Customer",
+              style: IconButton.styleFrom(
+                backgroundColor: const Color(0xFFFEF3C7),
+                foregroundColor: const Color(0xFFD97706),
+                minimumSize: const Size(48, 48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: const BorderSide(color: Color(0xFFFCD34D)),
+                ),
+              ),
+              icon: const Icon(Icons.chat_bubble_rounded, size: 21),
             ),
-          ),
+          ],
         ),
         const SizedBox(height: 18),
 
@@ -1028,7 +1225,7 @@ class _DeliveryPartnerPriceRangeDialogState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 8),
+        const SizedBox(height: 20),
         Center(
           child: Stack(
             alignment: Alignment.center,
@@ -1106,23 +1303,47 @@ class _DeliveryPartnerPriceRangeDialogState
         ),
         const SizedBox(height: 20),
 
-        // Option to call customer again
-        OutlinedButton.icon(
-          onPressed: _isCancelling ? null : _makeCustomerCall,
-          icon: const Icon(Icons.phone_rounded, size: 18, color: Color(0xFF16A34A)),
-          label: const Text(
-            "Call Customer Again",
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF16A34A),
+        // Option to call or chat with customer again
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _isCancelling ? null : _makeCustomerCall,
+                icon: const Icon(Icons.phone_rounded, size: 18, color: Color(0xFF16A34A)),
+                label: const Text(
+                  "Call Customer Again",
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF16A34A),
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: Color(0xFF16A34A), width: 1.5),
+                  minimumSize: const Size(0, 46),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
             ),
-          ),
-          style: OutlinedButton.styleFrom(
-            side: const BorderSide(color: Color(0xFF16A34A), width: 1.5),
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
+            const SizedBox(width: 10),
+            IconButton.filled(
+              onPressed: _isCancelling ? null : _openCustomerChat,
+              tooltip: "Chat with Customer",
+              style: IconButton.styleFrom(
+                backgroundColor: const Color(0xFFFEF3C7),
+                foregroundColor: const Color(0xFFD97706),
+                minimumSize: const Size(46, 46),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: const BorderSide(color: Color(0xFFFCD34D)),
+                ),
+              ),
+              icon: const Icon(Icons.chat_bubble_rounded, size: 20),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
 

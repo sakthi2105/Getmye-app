@@ -413,12 +413,26 @@ router.post('/cashfree/create-order', async (req, res) => {
     if (custId.length < 3) custId = `cust_${custId}`;
     if (custId.length > 50) custId = custId.substring(0, 50);
 
-    let custPhone = (customer_phone || existingOrder?.customer_phone || '').toString().replace(/\D/g, '');
-    if (custPhone.length > 10) custPhone = custPhone.slice(-10);
-    if (custPhone.length !== 10) custPhone = '9999999999';
+    const normalizeValidPhone = (raw) => {
+      let digits = (raw || '').toString().replace(/\D/g, '');
+      if (digits.length > 10) digits = digits.slice(-10);
+      if (digits.length !== 10 || digits === '9999999999') return '';
+      return digits;
+    };
+
+    // Prefer real customer phone from request, otherwise fall back to the order's DB phone.
+    // Ignore placeholder '9999999999' sent by older app versions.
+    let custPhone = normalizeValidPhone(customer_phone) || normalizeValidPhone(existingOrder?.customer_phone);
+    if (!custPhone) {
+      console.warn(`[Cashfree] No valid 10-digit customer_phone found for order ${order_id}; using fallback.`);
+      custPhone = '9999999999';
+    }
 
     const custName = (customer_name || existingOrder?.customer_name || 'GetMye Customer').toString().trim() || 'Customer';
-    const custEmail = (customer_email || `${custId}@getmye.com`).toString().trim();
+    const rawEmail = (customer_email || '').toString().trim();
+    const custEmail = (rawEmail && rawEmail.toLowerCase() !== '9999999999@getmye.com')
+      ? rawEmail
+      : `${custId}@getmye.com`;
 
     // 4. Generate unique Cashfree order ID (allows retry if customer cancels checkout)
     const sanitizedOrderId = order_id.toString().replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -640,13 +654,29 @@ router.post('/cashfree/create-link', async (req, res) => {
         error: 'Invalid payment amount. Total payable must be greater than ₹0.'
       });
     }
+    const normalizeLinkPhone = (raw) => {
+      let digits = (raw || '').toString().replace(/\D/g, '');
+      if (digits.length > 10) digits = digits.slice(-10);
+      if (digits.length !== 10 || digits === '9999999999') return '';
+      return digits;
+    };
+    let linkPhone = normalizeLinkPhone(customer_phone);
+    if (!linkPhone && order_id) {
+      const existingOrder = await Order.findOne({ order_id }).select('customer_phone').lean();
+      linkPhone = normalizeLinkPhone(existingOrder?.customer_phone);
+    }
+    if (!linkPhone) {
+      console.warn(`[Cashfree] No valid 10-digit customer_phone for payment link order ${order_id}; using fallback.`);
+      linkPhone = '9999999999';
+    }
+
     const payload = {
       link_id: link_id || `cf_${Date.now()}`,
       link_amount: Number(linkAmount.toFixed(2)),
       link_currency: 'INR',
       link_purpose: `Food Order #${order_id || 'GetMye'}`,
       customer_details: {
-        customer_phone: customer_phone || '9999999999',
+        customer_phone: linkPhone,
         customer_name: customer_name || 'Customer'
       }
     };

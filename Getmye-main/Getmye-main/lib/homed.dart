@@ -2017,6 +2017,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                   customerPhone: customerPhone,
                                   itemName: itemName,
                                   budget: budget,
+                                  deliveryAddress: resolvedAddress,
                                 ),
                               );
 
@@ -2030,21 +2031,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                   ),
                                 ).then((_) => _loadPartnerData());
                               } else if (mounted) {
-                                setState(() {
-                                  activeDeliveryOrder = null;
-                                });
-                                await _clearActiveOrderStorage(prefs);
-
-                                final curDeclined = prefs.getStringList('partner_declined_order_ids') ?? [];
-                                if (!curDeclined.contains(orderId)) {
-                                  curDeclined.add(orderId);
-                                  await prefs.setStringList('partner_declined_order_ids', curDeclined);
-                                }
-
-                                AlarmService.silenceOrder(orderId);
-                                AlarmService.stopAlarm();
-                                AppNotificationService.cancelNotification(999);
-
+                                // User closed acknowledgement popup via top-right close icon:
+                                // keep order active and stay on Home page so it reopens when entering the order again.
+                                // (Actual cancellations/reassignments are cleared inside the dialog itself.)
                                 _loadPartnerData();
                               }
                             }
@@ -3883,6 +3872,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     }
     if (stageKey == null) return;
 
+    if (stageKey == 'pr' &&
+        DeliveryPartnerPriceRangeDialog.isDismissedForAutoOpen(orderId)) {
+      return;
+    }
+
     final guardKey = '${orderId}_$stageKey';
     if (_autoOpenedOrderStages.contains(guardKey)) return;
     _autoOpenedOrderStages.add(guardKey);
@@ -4009,6 +4003,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
               customerPhone: deliveryOrder.customerPhone,
               itemName: deliveryOrder.items.isNotEmpty ? deliveryOrder.items.first.name : 'Food Order',
               budget: deliveryOrder.subtotal > 0 ? deliveryOrder.subtotal.toStringAsFixed(0) : '150',
+              deliveryAddress: deliveryOrder.deliveryAddress,
             ),
           );
 

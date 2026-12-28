@@ -1598,6 +1598,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
               if (total != null) _totalBiryaniCount = total;
             });
+            _closedPopupSetState?.call(() {});
           }
 
           // Cache in local storage only when banner data changed
@@ -2263,14 +2264,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _buildCountdownTile(String value, String label) {
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
         decoration: BoxDecoration(
           gradient: const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [Color(0xFF1A355B), Color(0xFF0E2039)],
           ),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.14),
           ),
@@ -2288,17 +2289,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Text(
               value,
               style: const TextStyle(
-                fontSize: 20,
+                fontSize: 17,
                 fontWeight: FontWeight.w900,
                 color: Colors.white,
-                height: 1.1,
+                height: 1.05,
               ),
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 2),
             Text(
               label,
               style: const TextStyle(
-                fontSize: 9.5,
+                fontSize: 9,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFF94A3B8),
                 letterSpacing: 0.7,
@@ -5584,7 +5585,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       child: Column(
                         children: [
                           const Text(
-                            "🎉 FREE BIRYANI – SOLD OUT TODAY!",
+                            "🎉 COMBO OFFER BIRIYANI – SOLD OUT TODAY!",
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 17,
@@ -5595,7 +5596,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                           const SizedBox(height: 8),
                           const Text(
-                            "All 25 FREE BIRYANI orders have been successfully claimed!\nMissed today’s offer? Don’t worry!\nTry your luck again tomorrow! 🍗",
+                            "All 25 COMBO OFFER BIRIYANI orders have been successfully claimed!\nMissed today’s offer? Don’t worry!\nTry your luck again tomorrow! 🍗",
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 14,
@@ -5720,6 +5721,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!fromManualTap && _hasShownClosedPopupThisSession) return;
     _isClosedPopupOpen = true;
     _hasShownClosedPopupThisSession = true;
+    _loadActiveOfferBanner();
 
     showDialog<void>(
       context: context,
@@ -5740,14 +5742,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             return Dialog(
               backgroundColor: Colors.transparent,
               insetPadding: const EdgeInsets.symmetric(
-                horizontal: 20,
-                vertical: 24,
+                horizontal: 22,
+                vertical: 20,
               ),
               child: Container(
-                constraints: const BoxConstraints(maxWidth: 390),
+                constraints: const BoxConstraints(maxWidth: 360),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(26),
+                  borderRadius: BorderRadius.circular(24),
                   boxShadow: [
                     BoxShadow(
                       color: const Color(0xFF0C1B30).withValues(alpha: 0.28),
@@ -5757,30 +5759,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(26),
+                  borderRadius: BorderRadius.circular(24),
                   child: SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // 1. Sleek Navy Hero Header with GetMye Logo
+                        // 1. Live Customer View Banner Image from Admin Portal (compact, no crop)
                         Container(
                           width: double.infinity,
-                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                Color(0xFF0C1B30),
-                                Color(0xFF142B4A),
-                                Color(0xFF1B3A63),
-                              ],
-                            ),
+                          constraints: BoxConstraints(
+                            minHeight: 160,
+                            maxHeight: MediaQuery.sizeOf(context).height * 0.38,
                           ),
-                          child: Column(
+                          color: const Color(0xFF0C1B30),
+                          child: Stack(
+                            alignment: Alignment.center,
                             children: [
-                              Align(
-                                alignment: Alignment.topRight,
+                              SizedBox(
+                                width: double.infinity,
+                                child: _buildBannerImageWidget(
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                              Positioned(
+                                top: 12,
+                                right: 12,
                                 child: InkWell(
                                   onTap: () {
                                     if (mounted) {
@@ -5794,10 +5797,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   },
                                   borderRadius: BorderRadius.circular(20),
                                   child: Container(
-                                    padding: const EdgeInsets.all(6),
+                                    padding: const EdgeInsets.all(7),
                                     decoration: BoxDecoration(
-                                      color: Colors.white.withValues(alpha: 0.14),
+                                      color: Colors.black.withValues(alpha: 0.48),
                                       shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white.withValues(alpha: 0.35),
+                                        width: 1,
+                                      ),
                                     ),
                                     child: const Icon(
                                       Icons.close_rounded,
@@ -5807,93 +5814,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   ),
                                 ),
                               ),
-
-                              // GetMye Logo Emblem Card (Prominent Size)
-                              Container(
-                                width: 92,
-                                height: 92,
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(22),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.6),
-                                    width: 1.5,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.28),
-                                      blurRadius: 20,
-                                      offset: const Offset(0, 6),
-                                    ),
-                                  ],
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: Image.asset(
-                                    'assets/G_LOGO.PNG',
-                                    fit: BoxFit.contain,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-
-                              // Prominent Status Pill
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(24),
-                                  border: Border.all(
-                                    color: const Color(0xFFF96E14).withValues(alpha: 0.65),
-                                    width: 1.2,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const CircleAvatar(
-                                      radius: 4.5,
-                                      backgroundColor: Color(0xFFF96E14),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      _isBeforeStartDate
-                                          ? "OFFER LAUNCHING SOON"
-                                          : "NEXT OFFER SLOT",
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w900,
-                                        color: Colors.white,
-                                        letterSpacing: 1.1,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-
-                              // Title Only
-                              Text(
-                                _offlineTitle,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontSize: 21,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.white,
-                                  letterSpacing: -0.3,
-                                ),
-                              ),
                             ],
                           ),
                         ),
 
                         // 2. Clean White Body
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -5901,12 +5828,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               Container(
                                 width: double.infinity,
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 14,
+                                  horizontal: 12,
+                                  vertical: 9,
                                 ),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFFF4F8FF),
-                                  borderRadius: BorderRadius.circular(18),
+                                  borderRadius: BorderRadius.circular(14),
                                   border: Border.all(
                                     color: const Color(0xFFD6E4F5),
                                   ),
@@ -5918,14 +5845,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           ? "OFFER OPENING DATE & SLOT"
                                           : "TODAY'S OFFER WINDOW",
                                       style: const TextStyle(
-                                        fontSize: 10.5,
+                                        fontSize: 10,
                                         fontWeight: FontWeight.w800,
                                         color: Color(0xFF64748B),
                                         letterSpacing: 0.8,
                                       ),
                                     ),
                                     if (_isBeforeStartDate) ...[
-                                      const SizedBox(height: 8),
+                                      const SizedBox(height: 5),
                                       Row(
                                         mainAxisAlignment:
                                             MainAxisAlignment.center,
@@ -5933,15 +5860,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           const Icon(
                                             Icons.calendar_today_rounded,
                                             color: AppColors.primary,
-                                            size: 18,
+                                            size: 16,
                                           ),
-                                          const SizedBox(width: 7),
+                                          const SizedBox(width: 6),
                                           Text(
                                             _formatScheduleDate(
                                               _scheduleStartDate,
                                             ),
                                             style: const TextStyle(
-                                              fontSize: 21,
+                                              fontSize: 17,
                                               fontWeight: FontWeight.w900,
                                               color: AppColors.primary,
                                               letterSpacing: 0.2,
@@ -5950,15 +5877,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         ],
                                       ),
                                     ],
-                                    const SizedBox(height: 10),
+                                    const SizedBox(height: 6),
                                     Container(
                                       padding: EdgeInsets.symmetric(
                                         horizontal: endFormatted.isNotEmpty ? 14 : 18,
-                                        vertical: endFormatted.isNotEmpty ? 7 : 10,
+                                        vertical: endFormatted.isNotEmpty ? 7 : 8,
                                       ),
                                       decoration: BoxDecoration(
                                         color: Colors.white,
-                                        borderRadius: BorderRadius.circular(24),
+                                        borderRadius: BorderRadius.circular(20),
                                         border: Border.all(
                                           color: const Color(0xFFE2E8F0),
                                         ),
@@ -5969,17 +5896,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           Icon(
                                             Icons.access_time_rounded,
                                             color: const Color(0xFFF96E14),
-                                            size: endFormatted.isNotEmpty ? 16 : 20,
+                                            size: endFormatted.isNotEmpty ? 18 : 22,
                                           ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            endFormatted.isNotEmpty
-                                                ? "$startFormatted – $endFormatted"
-                                                : "Opens at $startFormatted",
-                                            style: TextStyle(
-                                              fontSize: endFormatted.isNotEmpty ? 14.5 : 19,
-                                              fontWeight: FontWeight.w900,
-                                              color: const Color(0xFF0F172A),
+                                          const SizedBox(width: 7),
+                                          Flexible(
+                                            child: FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              child: Text(
+                                                endFormatted.isNotEmpty
+                                                    ? "$startFormatted – $endFormatted"
+                                                    : "Opens at $startFormatted",
+                                                style: TextStyle(
+                                                  fontSize: endFormatted.isNotEmpty ? 17 : 22,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: const Color(0xFF0F172A),
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ],
@@ -5988,37 +5920,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: 16),
+                              const SizedBox(height: 10),
 
                               // 3. Countdown Bento Tiles
                               if (_secondsUntilOpen > 0) ...[
                                 const Text(
                                   "COUNTDOWN TO OPEN",
                                   style: TextStyle(
-                                    fontSize: 10.5,
+                                    fontSize: 10,
                                     fontWeight: FontWeight.w800,
                                     color: Color(0xFF64748B),
                                     letterSpacing: 0.9,
                                   ),
                                 ),
-                                const SizedBox(height: 10),
+                                const SizedBox(height: 6),
                                 Row(
                                   children: [
                                     _buildCountdownTile(
                                       daysLeft.toString().padLeft(2, '0'),
                                       'DAYS',
                                     ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 7),
                                     _buildCountdownTile(
                                       hoursLeft.toString().padLeft(2, '0'),
                                       'HOURS',
                                     ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 7),
                                     _buildCountdownTile(
                                       minsLeft.toString().padLeft(2, '0'),
                                       'MINS',
                                     ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 7),
                                     _buildCountdownTile(
                                       secsLeft.toString().padLeft(2, '0'),
                                       'SECS',
@@ -6029,8 +5961,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 Container(
                                   width: double.infinity,
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                                    horizontal: 12,
+                                    vertical: 8,
                                   ),
                                   decoration: BoxDecoration(
                                     color: const Color(0xFFFEF2F2),
@@ -6043,13 +5975,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     "Offer Currently Paused — Regular Orders Open 24/7",
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w800,
                                       color: Color(0xFFB91C1C),
                                     ),
                                   ),
                                 ),
-                              const SizedBox(height: 18),
+                              const SizedBox(height: 12),
 
                               // 4. Primary "Go to Home" CTA Button (Regular Home Page is open 24/7)
                               SizedBox(
@@ -6067,13 +5999,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   },
                                   icon: const Icon(
                                     Icons.home_rounded,
-                                    size: 18,
+                                    size: 17,
                                   ),
                                   label: const Text(
                                     'Go to Home',
                                     style: TextStyle(
                                       fontWeight: FontWeight.w800,
-                                      fontSize: 14,
+                                      fontSize: 13.5,
                                     ),
                                   ),
                                   style: ElevatedButton.styleFrom(
@@ -6081,10 +6013,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     foregroundColor: Colors.white,
                                     elevation: 0,
                                     padding: const EdgeInsets.symmetric(
-                                      vertical: 13,
+                                      vertical: 10,
                                     ),
                                     shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
+                                      borderRadius: BorderRadius.circular(12),
                                     ),
                                   ),
                                 ),
@@ -6111,11 +6043,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return _buildOffersCarouselBanner();
   }
 
-  Widget _buildBannerImageWidget() {
+  Widget _buildBannerImageWidget({BoxFit fit = BoxFit.cover}) {
     if (_cachedAdminBannerBytes != null) {
       return Image.memory(
         _cachedAdminBannerBytes!,
-        fit: BoxFit.cover,
+        fit: fit,
         alignment: Alignment.center,
         filterQuality: FilterQuality.high,
         gaplessPlayback: true,
@@ -6127,7 +6059,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _adminBannerUrl!.startsWith('http')) {
       return CachedNetworkImage(
         imageUrl: _adminBannerUrl!,
-        fit: BoxFit.cover,
+        fit: fit,
         alignment: Alignment.center,
         filterQuality: FilterQuality.high,
         placeholder: (_, __) => _buildBannerPlaceholder(),
