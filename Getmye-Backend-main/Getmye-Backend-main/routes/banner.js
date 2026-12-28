@@ -69,13 +69,28 @@ router.post('/upload', async (req, res) => {
       is_active
     } = req.body;
 
-    const bannerId = await getNextSequence('banner_id', 'BNR-', 4);
-    const converted = await convertToWebp({
-      image_base64,
-      image_url,
-      folder: 'banners/offer',
-      filenamePrefix: bannerId
-    });
+    let bannerId = await getNextSequence('banner_id', 'BNR-', 4);
+    let converted = { image_base64: image_base64 || null, image_url: image_url || null };
+    try {
+      converted = await convertToWebp({
+        image_base64,
+        image_url,
+        folder: 'banners/offer',
+        filenamePrefix: bannerId
+      });
+    } catch (imgErr) {
+      console.warn('⚠️ Offer banner S3/WebP upload failed, falling back to direct image payload:', imgErr.message);
+      converted = {
+        image_base64: (image_base64 && typeof image_base64 === 'string' && image_base64.trim() !== '') ? image_base64.trim() : null,
+        image_url: (image_url && typeof image_url === 'string' && image_url.trim() !== '') ? image_url.trim() : null
+      };
+    }
+
+    // Ensure banner_id is unique even if Counter sequence is behind existing documents
+    const existingBannerId = await OfferBanner.exists({ banner_id: bannerId });
+    if (existingBannerId) {
+      bannerId = `BNR-${Date.now().toString().slice(-6)}`;
+    }
 
     // If setting active, deactivate existing active banners
     const activeState = is_active !== false;

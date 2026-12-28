@@ -226,6 +226,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<Map<String, dynamic>>? _socketOfferStockSub;
   StreamSubscription<bool>? _socketConnSub;
   String? _activePolledOrderId;
+  bool _hasShownDeliveredScreen = false;
   bool _isCheckingCustomerNotifs = false;
   bool _isShowingPartnerAvailableDialog = false;
   BuildContext? _partnerUnavailableDialogCtx;
@@ -447,6 +448,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _carouselBanners = [];
   bool _isLoadingSlidingBanners = true;
   List<Map<String, dynamic>> _preferredHotels = [];
+  List<Map<String, String>> _foodSuggestions = [];
+  bool _hasLoadedFoodSuggestions = false;
   String? _selectedPreferredHotel;
   int _unreadNotificationCount = 0;
 
@@ -884,11 +887,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _loadCachedSlidingBanners();
     _loadCachedQuickCravings();
     _loadCachedPreferredHotels();
+    _loadCachedFoodSuggestions();
     _loadRemainingBiryaniStock();
     _loadActiveOfferBanner();
     _loadActiveSlidingBanners();
     _loadActiveQuickCravings();
     _loadPreferredHotels();
+    _loadFoodSuggestions();
     _loadUnreadNotificationCount();
     _checkAppScheduleStatus(showOfferCountdownIfOffline: true);
     _startStoreCountdownTimer();
@@ -903,11 +908,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _socketOrderStatusSub = SocketService.instance.onOrderStatusUpdated.listen((
       payload,
     ) {
-      final oid = (payload['order_id'] ?? '').toString();
-      if (mounted &&
-          _activePolledOrderId != null &&
-          _activePolledOrderId == oid) {
-        _pollOrderStatusOnce(_activePolledOrderId!);
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      final activeId = (_activePolledOrderId ?? '').trim().toUpperCase();
+      if (mounted && activeId.isNotEmpty && activeId == oid) {
+        final rawOrder = payload['order'];
+        final preloadedOrder =
+            rawOrder is Map ? Map<String, dynamic>.from(rawOrder) : null;
+        _pollOrderStatusOnce(
+          _activePolledOrderId!,
+          preloadedOrder: preloadedOrder,
+        );
       }
     });
     _socketOrderMsgSub = SocketService.instance.onOrderMessage.listen((
@@ -1015,12 +1025,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadActiveSlidingBanners();
       _loadActiveQuickCravings();
       _loadPreferredHotels();
+      _loadFoodSuggestions();
       _loadUnreadNotificationCount();
       _checkAppScheduleStatus(showOfferCountdownIfOffline: !showDeliveryDetails && !_isPaymentPageOpen);
       _checkCustomerNotifications();
       _checkPendingPartnerAvailablePrompt();
       _startCustomerNotificationPolling(skipImmediateCheck: true);
       _checkFirstTimeOfferStatus();
+      if (!_isPaymentPageOpen &&
+          _activePolledOrderId != null &&
+          _activePolledOrderId!.isNotEmpty) {
+        SocketService.instance.joinOrder(_activePolledOrderId!);
+        _pollOrderStatusOnce(_activePolledOrderId!);
+      }
     }
   }
 
@@ -1710,6 +1727,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  // 🍽️ Load Food Suggestions from local cache first, then refresh from Admin Portal
+  Future<void> _loadCachedFoodSuggestions() async {
+    final cached = await ApiCacheService.getJson('food_suggestions_active');
+    if (cached is List && mounted && !_hasLoadedFoodSuggestions) {
+      final parsed = cached
+          .whereType<Map>()
+          .map((f) => <String, String>{
+                'name': (f['name'] ?? '').toString(),
+                'icon': (f['icon'] ?? '🍽️').toString(),
+                'category': (f['category'] ?? '').toString(),
+              })
+          .where((f) => f['name']!.isNotEmpty)
+          .toList();
+      setState(() {
+        _foodSuggestions = parsed;
+        _hasLoadedFoodSuggestions = true;
+      });
+    }
+  }
+
+  // 🍽️ Load Food Suggestions from Admin Portal
+  Future<void> _loadFoodSuggestions() async {
+    try {
+      final response = await http
+          .get(ApiConfig.foodSuggestionsActive)
+          .timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data is Map<String, dynamic> &&
+            data['success'] == true &&
+            data['foods'] is List) {
+          final List incoming = data['foods'] as List;
+          final parsed = incoming
+              .whereType<Map>()
+              .map((f) => <String, String>{
+                    'name': (f['name'] ?? '').toString(),
+                    'icon': (f['icon'] ?? '🍽️').toString(),
+                    'category': (f['category'] ?? '').toString(),
+                  })
+              .where((f) => f['name']!.isNotEmpty)
+              .toList();
+          await ApiCacheService.setJson('food_suggestions_active', parsed);
+          if (mounted) {
+            setState(() {
+              _foodSuggestions = parsed;
+              _hasLoadedFoodSuggestions = true;
+            });
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   // 🏨 Load Preferred Hotels from local cache first, then refresh from Admin Portal
@@ -7577,15 +7647,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // Dropdown helpers for Food Name, Budget, and Admin-managed Preferred Hotels
   void _showFoodSuggestionsSheet() {
-    final foods = [
-      {'name': 'Biryani', 'icon': '🍗'},
-      {'name': 'Pizza', 'icon': '🍕'},
-      {'name': 'Dosa', 'icon': '🥞'},
-      {'name': 'Burger', 'icon': '🍔'},
-      {'name': 'Fried Rice', 'icon': '🍚'},
-      {'name': 'Chicken Shawarma', 'icon': '🌯'},
-      {'name': 'Hot Momos', 'icon': '🥟'},
-    ];
+    final foods = _activeTimeFoodSuggestions();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -7878,24 +7940,51 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     '500',
   ];
 
+  /// Returns the active meal category key based on current IST time:
+  /// Breakfast: 7:00 AM - 11:00 AM -> 'breakfast'
+  /// Lunch: 11:00 AM - 5:00 PM -> 'lunch'
+  /// Dinner: 5:00 PM - 10:00 PM -> 'snacks_dinner'
+  String? _currentMealCategoryKey() {
+    final ist = DateTime.now().toUtc().add(
+      const Duration(hours: 5, minutes: 30),
+    );
+    final hour = ist.hour;
+    if (hour >= 7 && hour < 11) return 'breakfast';
+    if (hour >= 11 && hour < 17) return 'lunch';
+    if (hour >= 17 && hour < 22) return 'snacks_dinner';
+    return null;
+  }
+
+  List<Map<String, String>> _activeTimeFoodSuggestions() {
+    final activeCategory = _currentMealCategoryKey();
+    if (activeCategory == null || !_hasLoadedFoodSuggestions) {
+      return const [];
+    }
+    return _foodSuggestions
+        .where((f) => (f['category'] ?? '').toLowerCase() == activeCategory)
+        .toList();
+  }
+
   List<Map<String, String>> _filteredFoodSuggestions() {
+    final source = _activeTimeFoodSuggestions();
+    if (source.isEmpty) return const [];
     final query = _itemController.text.trim().toLowerCase();
     if (query.isEmpty) {
-      return _kSouthIndianFoods.take(6).toList();
+      return source;
     }
     final startsWith =
-        _kSouthIndianFoods
+        source
             .where((f) => f['name']!.toLowerCase().startsWith(query))
             .toList();
     final contains =
-        _kSouthIndianFoods
+        source
             .where(
               (f) =>
                   !f['name']!.toLowerCase().startsWith(query) &&
                   f['name']!.toLowerCase().contains(query),
             )
             .toList();
-    return [...startsWith, ...contains].take(6).toList();
+    return [...startsWith, ...contains];
   }
 
   List<String> _filteredBudgetSuggestions() {
@@ -8137,7 +8226,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _buildSeamlessAutocompleteField(
             icon: Icons.restaurant_rounded,
             label: 'Food Name',
-            hint: 'e.g. Biryani, Dosa, Idli...',
+            hint: 'Enter your cravings',
             controller: _itemController,
             focusNode: _foodFocusNode,
             keyboardType: TextInputType.text,
@@ -8145,50 +8234,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 foodMatches.isNotEmpty
                     ? Container(
                       margin: const EdgeInsets.only(top: 6),
+                      constraints: const BoxConstraints(maxHeight: 240),
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: AppColors.border),
                         boxShadow: AppColors.subtleShadow,
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children:
-                            foodMatches.map((f) {
-                              return InkWell(
-                                onTap: () {
-                                  setState(() {
-                                    _itemController.text = f['name']!;
-                                  });
-                                  _foodFocusNode.unfocus();
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Text(
-                                        f['icon']!,
-                                        style: const TextStyle(fontSize: 18),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          f['name']!,
-                                          style: const TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: AppColors.textPrimary,
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children:
+                              foodMatches.map((f) {
+                                return InkWell(
+                                  onTap: () {
+                                    setState(() {
+                                      _itemController.text = f['name']!;
+                                    });
+                                    _foodFocusNode.unfocus();
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Text(
+                                          f['icon']!,
+                                          style: const TextStyle(fontSize: 18),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            f['name']!,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.textPrimary,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              );
-                            }).toList(),
+                                );
+                              }).toList(),
+                        ),
                       ),
                     )
                     : null,
@@ -8691,6 +8783,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _orderSearchStartTime ??= DateTime.now();
     _allBusyHitCount = 0;
     _activePolledOrderId = orderId;
+    _hasShownDeliveredScreen = false;
     SocketService.instance.joinOrder(orderId);
     _clearWaitingPartnerState();
     _searchRiderTimer?.cancel();
@@ -8701,9 +8794,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_isPaymentPageOpen) return;
       searchPollTick++;
       // Rely on instant Socket.IO order:status_updated events when connected;
-      // keep a 10s safety fallback while searching before rider accept.
+      // keep a lightweight safety fallback (10s before accept, 20s after accept).
       if (SocketService.instance.isConnected) {
-        if (hasRiderAccepted || (searchPollTick % 4 != 0)) {
+        final int intervalTicks = hasRiderAccepted ? 8 : 4;
+        if (searchPollTick % intervalTicks != 0) {
           return;
         }
       }
@@ -8711,17 +8805,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _pollOrderStatusOnce(String orderId, {Timer? timer}) async {
-    if (_isPollingRider) return;
-    _isPollingRider = true;
+  Future<void> _pollOrderStatusOnce(
+    String orderId, {
+    Timer? timer,
+    Map<String, dynamic>? preloadedOrder,
+  }) async {
+    final String preloadedStatus =
+        (preloadedOrder?['status'] ?? '').toString().toLowerCase().trim();
+    final bool isTerminalPreload =
+        preloadedStatus == 'delivered' ||
+        preloadedStatus == 'completed' ||
+        preloadedStatus == 'cancelled';
+    if (_isPollingRider && !isTerminalPreload) return;
+    if (!isTerminalPreload) _isPollingRider = true;
     try {
-      final response = await http
-          .get(ApiConfig.orderById(orderId))
-          .timeout(const Duration(seconds: 3));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final order = data['order'];
-        if (order != null) {
+      Map<String, dynamic> data = const {};
+      dynamic order = preloadedOrder;
+      if (order == null) {
+        final response = await http
+            .get(ApiConfig.orderById(orderId))
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200) {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            data = Map<String, dynamic>.from(decoded);
+            order = data['order'];
+          }
+        }
+      }
+      if (order != null) {
+        {
           final st = (order['status']?.toString() ?? '').toLowerCase();
           if (st == 'cancelled') {
             (timer ?? _searchRiderTimer)?.cancel();
@@ -8871,6 +8984,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             await p.setString('active_order_status', 'delivered');
             await p.setString('claimed_offer_ist_date', _todayIstDateKey());
             await p.setBool('has_claimed_first_offer', true);
+            if (_hasShownDeliveredScreen) return;
+            _hasShownDeliveredScreen = true;
+            _activePolledOrderId = null;
             if (mounted) {
               setState(() {
                 _hasClaimedFirstOffer = true;
@@ -9258,7 +9374,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (err) {
       debugPrint("Order status polling error: $err");
     } finally {
-      _isPollingRider = false;
+      if (!isTerminalPreload) _isPollingRider = false;
     }
   }
 

@@ -330,9 +330,15 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
-  Future<void> _pollFromBackend() async {
-    if (_isPollingBackend) return;
-    _isPollingBackend = true;
+  Future<void> _pollFromBackend({Map<String, dynamic>? preloadedOrder}) async {
+    final String preloadedStatus =
+        (preloadedOrder?['status'] ?? '').toString().toLowerCase().trim();
+    final bool isTerminalPreload =
+        preloadedStatus == 'delivered' ||
+        preloadedStatus == 'completed' ||
+        preloadedStatus == 'cancelled';
+    if (_isPollingBackend && !isTerminalPreload) return;
+    if (!isTerminalPreload) _isPollingBackend = true;
     try {
       final prefs = await SharedPreferences.getInstance();
       final currentOrderId = prefs.getString('active_order_id') ?? (orderId.isNotEmpty ? orderId : null);
@@ -345,14 +351,19 @@ class _PaymentPageState extends State<PaymentPage> {
 
       SocketService.instance.joinOrder(currentOrderId);
 
-      // 1. Fetch Order Status from backend MongoDB
+      // 1. Fetch Order Status from backend MongoDB (skip HTTP GET when Socket.IO already pushed the order payload)
       String? orderBillImg;
       try {
-        final orderRes = await http.get(ApiConfig.orderById(currentOrderId)).timeout(const Duration(seconds: 6));
-      if (orderRes.statusCode == 200) {
-        final orderData = jsonDecode(orderRes.body);
-        final order = orderData['order'];
+        dynamic order = preloadedOrder;
+        if (order == null) {
+          final orderRes = await http.get(ApiConfig.orderById(currentOrderId)).timeout(const Duration(seconds: 8));
+          if (orderRes.statusCode == 200) {
+            final orderData = jsonDecode(orderRes.body);
+            order = orderData['order'];
+          }
+        }
         if (order != null) {
+          {
           final status = order['status'] ?? 'pending';
           final rawName = order['partner_name']?.toString() ?? '';
           final pName = (rawName.isNotEmpty && rawName != 'Delivery Partner')
@@ -756,7 +767,7 @@ class _PaymentPageState extends State<PaymentPage> {
       }
     }
   } finally {
-    _isPollingBackend = false;
+    if (!isTerminalPreload) _isPollingBackend = false;
   }
 }
 
@@ -1697,6 +1708,7 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   Future<void> _handleCodSelection() async {
+    if (isOnlinePaid) return;
     final prefs = await SharedPreferences.getInstance();
     final codOtp = await _resolveConsistentOrderOtp(
       prefs,
@@ -1801,7 +1813,10 @@ class _PaymentPageState extends State<PaymentPage> {
       if (!mounted) return;
       final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
       if (orderId.isEmpty || oid == orderId.trim().toUpperCase()) {
-        _pollFromBackend();
+        final rawOrder = payload['order'];
+        final preloadedOrder =
+            rawOrder is Map ? Map<String, dynamic>.from(rawOrder) : null;
+        _pollFromBackend(preloadedOrder: preloadedOrder);
       }
     });
 
@@ -4039,86 +4054,115 @@ class _PaymentPageState extends State<PaymentPage> {
                 ),
               ),
             ],
-            ElevatedButton(
-              onPressed: (!isUnlocked || _isCashfreeProcessing)
-                  ? (isUnlocked ? null : () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Row(
-                            children: [
-                              const Icon(Icons.lock_outline_rounded, color: Colors.white, size: 18),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  "Payment will unlock as soon as $partnerName taps 'Confirm Order and Send to Bill' at the restaurant.",
+            if (isPaid)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFFA7F3D0), width: 1.5),
+                ),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.check_circle_rounded,
+                      color: Color(0xFF047857),
+                      size: 22,
+                    ),
+                    SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        "Payment Completed",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF047857),
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ElevatedButton(
+                onPressed: (!isUnlocked || _isCashfreeProcessing)
+                    ? (isUnlocked ? null : () {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Row(
+                              children: [
+                                const Icon(Icons.lock_outline_rounded, color: Colors.white, size: 18),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    "Payment will unlock as soon as $partnerName taps 'Confirm Order and Send to Bill' at the restaurant.",
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
+                            backgroundColor: const Color(0xFFB45309),
+                            behavior: SnackBarBehavior.floating,
+                            duration: const Duration(seconds: 3),
                           ),
-                          backgroundColor: const Color(0xFFB45309),
-                          behavior: SnackBarBehavior.floating,
-                          duration: const Duration(seconds: 3),
-                        ),
-                      );
-                    })
-                  : _showPaymentOptions,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isPaid
-                    ? const Color(0xFF047857)
-                    : (isUnlocked ? AppColors.primary : const Color(0xFFCBD5E1)),
-                foregroundColor: isUnlocked || isPaid ? Colors.white : const Color(0xFF64748B),
-                elevation: isUnlocked ? 3 : 0,
-                shadowColor: (isPaid ? const Color(0xFF047857) : AppColors.primary).withValues(alpha: 0.35),
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              ),
-              child: _isCashfreeProcessing
-                  ? const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
-                        ),
-                        SizedBox(width: 12),
-                        Text(
-                          "Connecting to Cashfree...",
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white),
-                        ),
-                      ],
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          isPaid
-                              ? Icons.check_circle_rounded
-                              : (isUnlocked ? Icons.payment_rounded : Icons.lock_rounded),
-                          color: isUnlocked || isPaid ? Colors.white : const Color(0xFF64748B),
-                          size: 20,
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
-                            isPaid
-                                ? "Payment Done • View OTP"
-                                : (isUnlocked
-                                    ? "Pay ₹ ${payAmount.toStringAsFixed(0)}"
-                                    : "Waiting for Bill Confirmation • Locked"),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: isUnlocked ? 17 : 14,
-                              fontWeight: FontWeight.w900,
-                              color: isUnlocked || isPaid ? Colors.white : const Color(0xFF64748B),
-                              letterSpacing: 0.3,
+                        );
+                      })
+                    : _showPaymentOptions,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isUnlocked ? AppColors.primary : const Color(0xFFCBD5E1),
+                  foregroundColor: isUnlocked ? Colors.white : const Color(0xFF64748B),
+                  elevation: isUnlocked ? 3 : 0,
+                  shadowColor: AppColors.primary.withValues(alpha: 0.35),
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+                child: _isCashfreeProcessing
+                    ? const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                          ),
+                          SizedBox(width: 12),
+                          Text(
+                            "Connecting to Cashfree...",
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white),
+                          ),
+                        ],
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            isUnlocked ? Icons.payment_rounded : Icons.lock_rounded,
+                            color: isUnlocked ? Colors.white : const Color(0xFF64748B),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              isUnlocked
+                                  ? "Pay ₹ ${payAmount.toStringAsFixed(0)}"
+                                  : "Waiting for Bill Confirmation • Locked",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: isUnlocked ? 17 : 14,
+                                fontWeight: FontWeight.w900,
+                                color: isUnlocked ? Colors.white : const Color(0xFF64748B),
+                                letterSpacing: 0.3,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-            ),
+                        ],
+                      ),
+              ),
           ],
         ),
       ),

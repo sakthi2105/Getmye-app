@@ -101,8 +101,9 @@ class FcmPushService {
     debugPrint('📩 [FCM Foreground] type=$type');
 
     // Socket.IO handles live foreground events without duplicates.
-    // Only trigger fallback checks if Socket.IO is disconnected.
-    if (SocketService.instance.isConnected) return;
+    // Still check order status on terminal pushes ('delivered' / 'cancelled') in case socket missed/lagged during peak load.
+    final bool isTerminalPush = type == 'delivered' || type == 'cancelled';
+    if (SocketService.instance.isConnected && !isTerminalPush) return;
 
     if (type == 'partner_new_order' || type == 'partner_order_cancelled') {
       await AppNotificationService.checkAndNotifyPendingOrders();

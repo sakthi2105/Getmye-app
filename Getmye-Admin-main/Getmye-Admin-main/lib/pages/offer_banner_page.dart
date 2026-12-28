@@ -103,6 +103,13 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
   final _hotelNameController = TextEditingController();
   final _hotelAreaController = TextEditingController();
 
+  // Food Suggestions Manager States (Breakfast, Lunch, Snacks and Dinner)
+  List<dynamic> foodSuggestions = [];
+  bool isLoadingFoods = false;
+  bool isSavingFood = false;
+  String _selectedFoodCategory = 'breakfast'; // 'breakfast', 'lunch', 'snacks_dinner'
+  final _foodNameController = TextEditingController();
+
   // Waiting Page Banners Manager States
   List<dynamic> waitingBanners = [];
   bool isLoadingWaiting = false;
@@ -310,6 +317,9 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
     _slidingOfferPriceController.dispose();
     _slidingOriginalPriceController.dispose();
     _slidingImageUrlController.dispose();
+    _hotelNameController.dispose();
+    _hotelAreaController.dispose();
+    _foodNameController.dispose();
     _slidingBase64Controller.dispose();
     _cravingNameController.dispose();
     _cravingRatingController.dispose();
@@ -1421,6 +1431,11 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                         icon: Icon(Icons.hourglass_top_rounded),
                         label: Text('Waiting Banners', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                       ),
+                      ButtonSegment<int>(
+                        value: 5,
+                        icon: Icon(Icons.fastfood_rounded),
+                        label: Text('Food Suggestions', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      ),
                     ],
                     selected: {_selectedBannerType},
                     onSelectionChanged: (newSelection) {
@@ -1433,6 +1448,8 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                         fetchPreferredHotels();
                       } else if (_selectedBannerType == 4) {
                         fetchWaitingBanners();
+                      } else if (_selectedBannerType == 5) {
+                        fetchFoodSuggestions();
                       }
                     },
                   ),
@@ -1528,9 +1545,12 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
               ] else if (_selectedBannerType == 3) ...[
                 // Preferred Hotels (Dropdown List) Manager
                 _buildPreferredHotelsSection(),
-              ] else ...[
+              ] else if (_selectedBannerType == 4) ...[
                 // Waiting Page Banners (Customer Delivery Partner Waiting Screen)
                 _buildWaitingBannersSection(),
+              ] else ...[
+                // Food Suggestions (Breakfast, Lunch, Snacks & Dinner) Manager
+                _buildFoodSuggestionsSection(),
               ],
             ],
           ),
@@ -5290,6 +5310,379 @@ class _OfferBannerPageState extends State<OfferBannerPage> {
                             onPressed: () => _deleteWaitingBanner(id, name),
                             icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
                             tooltip: 'Delete Banner',
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // 🍽️ FOOD SUGGESTIONS MANAGER (Breakfast, Lunch, Snacks and Dinner)
+  // =========================================================================
+  static const List<Map<String, dynamic>> _foodCategories = [
+    {'id': 'breakfast', 'label': '1. Breakfast', 'short': 'Breakfast', 'icon': Icons.free_breakfast_rounded},
+    {'id': 'lunch', 'label': '2. Lunch', 'short': 'Lunch', 'icon': Icons.lunch_dining_rounded},
+    {'id': 'snacks_dinner', 'label': '3. Snacks and Dinner', 'short': 'Snacks and Dinner', 'icon': Icons.dinner_dining_rounded},
+  ];
+
+  String _foodCategoryLabel(String categoryId) {
+    for (final cat in _foodCategories) {
+      if (cat['id'] == categoryId) return cat['short'] as String;
+    }
+    return categoryId;
+  }
+
+  Future<void> fetchFoodSuggestions() async {
+    setState(() => isLoadingFoods = true);
+    try {
+      final res = await http.get(AdminApiConfig.foodSuggestionsAll).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (mounted) {
+          setState(() {
+            foodSuggestions = (data['foods'] as List?) ?? [];
+            isLoadingFoods = false;
+          });
+        }
+        return;
+      }
+    } catch (_) {}
+    if (mounted) setState(() => isLoadingFoods = false);
+  }
+
+  Future<void> _addFoodSuggestion() async {
+    final name = _foodNameController.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter food item name'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    setState(() => isSavingFood = true);
+    try {
+      final res = await http
+          .post(
+            AdminApiConfig.foodSuggestionsAdd,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'name': name,
+              'category': _selectedFoodCategory,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        _foodNameController.clear();
+        await fetchFoodSuggestions();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Added "$name" to ${_foodCategoryLabel(_selectedFoodCategory)}!'),
+              backgroundColor: AdminColors.success,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to add food item: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => isSavingFood = false);
+    }
+  }
+
+  Future<void> _toggleFoodSuggestion(String id) async {
+    try {
+      final res = await http.patch(AdminApiConfig.foodSuggestionsToggle(id)).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        await fetchFoodSuggestions();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _deleteFoodSuggestion(String id, String name) async {
+    try {
+      final res = await http.delete(AdminApiConfig.foodSuggestionsDelete(id)).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        await fetchFoodSuggestions();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Removed "$name"'), backgroundColor: AdminColors.textPrimary),
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  Widget _buildFoodSuggestionsSection() {
+    final categoryFoods = foodSuggestions
+        .where((f) => (f['category'] ?? '').toString().toLowerCase() == _selectedFoodCategory)
+        .toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AdminColors.primaryLight,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AdminColors.primarySubtle),
+          ),
+          child: const Row(
+            children: [
+              Icon(Icons.fastfood_rounded, color: AdminColors.primary, size: 28),
+              SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Food Name Suggestions Manager',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      'Choose a category (Breakfast, Lunch, or Snacks and Dinner) and add food items shown in the Customer App "Order Anything You Crave For" dropdown.',
+                      style: TextStyle(fontSize: 12.5, color: AdminColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        // 3 Category Tabs: 1. Breakfast, 2. Lunch, 3. Snacks and Dinner
+        Row(
+          children: _foodCategories.map((cat) {
+            final catId = cat['id'] as String;
+            final label = cat['label'] as String;
+            final icon = cat['icon'] as IconData;
+            final isSelected = _selectedFoodCategory == catId;
+            final count = foodSuggestions
+                .where((f) => (f['category'] ?? '').toString().toLowerCase() == catId)
+                .length;
+
+            return Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(right: catId == 'snacks_dinner' ? 0 : 10),
+                child: InkWell(
+                  onTap: () => setState(() => _selectedFoodCategory = catId),
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: isSelected ? AdminColors.primary : Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isSelected ? AdminColors.primary : AdminColors.border,
+                        width: isSelected ? 1.5 : 1,
+                      ),
+                      boxShadow: isSelected
+                          ? [
+                              BoxShadow(
+                                color: AdminColors.primary.withValues(alpha: 0.2),
+                                blurRadius: 10,
+                                offset: const Offset(0, 4),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(icon, size: 20, color: isSelected ? Colors.white : AdminColors.primaryDark),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: isSelected ? Colors.white : AdminColors.textPrimary,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: isSelected ? Colors.white.withValues(alpha: 0.25) : AdminColors.primaryLight,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '$count',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                              color: isSelected ? Colors.white : AdminColors.primaryDark,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 18),
+
+        // Add Food Item Form for Selected Category
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AdminColors.border),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 14,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Add Food Item to ${_foodCategoryLabel(_selectedFoodCategory)}',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _foodNameController,
+                      decoration: InputDecoration(
+                        labelText: 'Food Name *',
+                        hintText: _selectedFoodCategory == 'breakfast'
+                            ? 'e.g. Masala Dosa, Idli & Sambar...'
+                            : _selectedFoodCategory == 'lunch'
+                                ? 'e.g. Biryani (Chicken), Veg Meals...'
+                                : 'e.g. Bajji, Chicken Shawarma, Kothu Parotta...',
+                        prefixIcon: const Icon(Icons.restaurant_rounded, size: 20),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    height: 52,
+                    child: ElevatedButton.icon(
+                      onPressed: isSavingFood ? null : _addFoodSuggestion,
+                      icon: isSavingFood
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.add_rounded),
+                      label: Text(
+                        isSavingFood ? 'Adding...' : 'Add Food',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AdminColors.primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // Food Items List for Selected Category
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AdminColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    '${_foodCategoryLabel(_selectedFoodCategory)} Items (${categoryFoods.length})',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AdminColors.textPrimary),
+                  ),
+                  IconButton(
+                    onPressed: fetchFoodSuggestions,
+                    icon: const Icon(Icons.refresh_rounded, color: AdminColors.primary),
+                    tooltip: 'Refresh Food Items',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (isLoadingFoods)
+                const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+              else if (categoryFoods.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(
+                    child: Text(
+                      'No food items added in this category yet.',
+                      style: TextStyle(color: AdminColors.textSecondary),
+                    ),
+                  ),
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: categoryFoods.length,
+                  separatorBuilder: (_, __) => const Divider(height: 12),
+                  itemBuilder: (context, index) {
+                    final item = categoryFoods[index] as Map<String, dynamic>;
+                    final id = (item['food_id'] ?? item['_id'] ?? '').toString();
+                    final name = (item['name'] ?? '').toString();
+                    final icon = (item['icon'] ?? '🍽️').toString();
+                    final isActive = item['is_active'] == true;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: CircleAvatar(
+                        backgroundColor: isActive ? AdminColors.primaryLight : Colors.grey.shade200,
+                        child: Text(icon, style: const TextStyle(fontSize: 18)),
+                      ),
+                      title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text(
+                        isActive ? 'Visible in Customer App' : 'Hidden from Customer App',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isActive ? AdminColors.success : AdminColors.textMuted,
+                        ),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Switch(
+                            value: isActive,
+                            activeThumbColor: AdminColors.success,
+                            onChanged: (_) => _toggleFoodSuggestion(id),
+                          ),
+                          IconButton(
+                            onPressed: () => _deleteFoodSuggestion(id, name),
+                            icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                            tooltip: 'Delete Food Item',
                           ),
                         ],
                       ),

@@ -54,6 +54,7 @@ class ApiConfig {
   static Uri get orderDecline => Uri.parse('$baseUrl/api/order/decline');
   static Uri get orderUpdateStatus => Uri.parse('$baseUrl/api/order/update-status');
   static Uri get orderVerifyDeliveryOtp => Uri.parse('$baseUrl/api/order/verify-delivery-otp');
+  static Uri get orderActivateQueued => Uri.parse('$baseUrl/api/order/activate-queued');
   static Uri orderById(String id) => Uri.parse('$baseUrl/api/order/$id');
   static Uri orderActive(String userId) => Uri.parse('$baseUrl/api/order/active/$userId');
   static Uri orderUser(String userId) => Uri.parse('$baseUrl/api/order/user/$userId');
@@ -157,6 +158,7 @@ class ApiConfig {
   static Uri get bannerWaitingActive => Uri.parse('$baseUrl/api/banner/waiting/active');
   static Uri get quickCravingsActive => Uri.parse('$baseUrl/api/quick-cravings/active');
   static Uri get preferredHotelsActive => Uri.parse('$baseUrl/api/preferred-hotels/active');
+  static Uri get foodSuggestionsActive => Uri.parse('$baseUrl/api/food-suggestions/active');
 
   // App Operational Schedule Endpoint (Store Online / Offline Window)
   static Uri get scheduleStatus => Uri.parse('$baseUrl/api/app-schedule/status');

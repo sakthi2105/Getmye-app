@@ -886,11 +886,25 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
               itemBuilder: (context, index) {
                 final order = _orders[index];
                 final isCancelled = order.status == "cancelled" || order.status == "CANCELLED";
-                final isQueued = order.status == "Queued" || order.status == "queued_accepted";
+                final bool isQueued = order.status == "Queued" || order.status == "queued_accepted";
                 final isOfferQueued = isQueued && order.isWelcomeOffer;
                 final isAccepted = !isQueued && (order.status == "Accepted" || order.status == "accepted" || order.status == "purchasing_food");
                 final isDeclined = !isAccepted && !isQueued && (order.status == "declined" || order.status == "rejected" || order.status == "Declined" || order.status == "Rejected");
                 final isReady = order.status == "Ready for Pickup" || isAccepted;
+                // Compute queue sequence number (1 for active primary, 2/3 for queued orders)
+                int? queueOrderNumber;
+                if (isAccepted) {
+                  queueOrderNumber = 1;
+                } else if (isQueued) {
+                  final queuedOnly = _orders.where((o) {
+                    final st = o.status.toLowerCase();
+                    return st == 'queued' || st == 'queued_accepted';
+                  }).toList();
+                  final qPos = queuedOnly.indexWhere((o) => o.orderId == order.orderId);
+                  if (qPos != -1) {
+                    queueOrderNumber = 2 + qPos;
+                  }
+                }
                 return Container(
                   margin: const EdgeInsets.only(bottom: 16),
                   decoration: BoxDecoration(
@@ -966,10 +980,36 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                                               ? const Color(0xFF15803D)
                                               : (isReady ? const Color(0xFF2563EB) : const Color(0xFFB45309)))),
                                 ),
+                                if (queueOrderNumber != null) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    width: 22,
+                                    height: 22,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: isOfferQueued
+                                          ? const Color(0xFF78350F)
+                                          : (isAccepted
+                                              ? const Color(0xFF15803D)
+                                              : const Color(0xFF4F46E5)),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Text(
+                                      "$queueOrderNumber",
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(width: 6),
                                 Flexible(
                                   child: Text(
-                                    order.orderId,
+                                    queueOrderNumber != null
+                                        ? "Order $queueOrderNumber • ${order.orderId}"
+                                        : order.orderId,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -3308,8 +3348,30 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   bool _isBroadcasting = false;
   bool _isCheckingCancel = false;
   double _liveGrandTotal = 0.0;
+  bool _isCustomerOnlinePaid = false;
+  String _onlinePaymentMethod = 'Cashfree Gateway';
+  StateSetter? _arrivedSheetSetState;
   bool _hasShownOnlinePaidAlert = false;
   bool _isShowingCancelledDialog = false;
+
+  bool _checkIsOnlinePaid(dynamic orderData) {
+    if (orderData is! Map) return false;
+    final pStatus = (orderData['payment_status'] ?? '').toString().toLowerCase().trim();
+    final pMethod = (orderData['payment_method'] ?? '').toString().toLowerCase().trim();
+    final bool isPaidStatus =
+        pStatus == 'paid' || pStatus == 'success' || orderData['is_paid'] == true;
+    final bool isCodMethod =
+        pMethod.contains('cod') || pMethod.contains('cash on delivery');
+    return isPaidStatus && !isCodMethod;
+  }
+
+  void _refreshArrivedSheetIfOpen() {
+    try {
+      _arrivedSheetSetState?.call(() {});
+    } catch (_) {
+      _arrivedSheetSetState = null;
+    }
+  }
 
   @override
   void initState() {
@@ -3340,6 +3402,17 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
     _socketStatusSub = SocketService.instance.onOrderStatusUpdated.listen((payload) {
       final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
       if (!mounted || oid != widget.order.orderId.trim().toUpperCase()) return;
+      final rawOrder = payload['order'];
+      if (rawOrder is Map && _checkIsOnlinePaid(rawOrder)) {
+        final method = (rawOrder['payment_method'] ?? 'Cashfree Gateway').toString().trim();
+        if (!_isCustomerOnlinePaid || _onlinePaymentMethod != method) {
+          setState(() {
+            _isCustomerOnlinePaid = true;
+            if (method.isNotEmpty) _onlinePaymentMethod = method;
+          });
+          _refreshArrivedSheetIfOpen();
+        }
+      }
       final st = (payload['status'] ?? payload['order']?['status'] ?? '').toString().toLowerCase();
       if (st == 'cancelled') {
         final reason = (payload['cancel_reason'] ?? payload['order']?['cancel_reason'] ?? 'Customer cancelled the order').toString();
@@ -3560,13 +3633,23 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
           }
         }
 
-        // Real-time detection when customer pays online (Cashfree Gateway)
-        final pStatus = (orderData['payment_status'] ?? '').toString().toLowerCase();
-        if ((pStatus == 'paid' || pStatus == 'success') && !_hasShownOnlinePaidAlert) {
+        // Real-time detection when customer completes online payment (Cashfree Gateway / UPI)
+        final bool paidOnlineNow = _checkIsOnlinePaid(orderData);
+        final String method = (orderData['payment_method'] ?? 'Cashfree Gateway').toString().trim();
+        if (mounted && (_isCustomerOnlinePaid != paidOnlineNow || (paidOnlineNow && method.isNotEmpty && _onlinePaymentMethod != method))) {
+          setState(() {
+            _isCustomerOnlinePaid = paidOnlineNow;
+            if (paidOnlineNow && method.isNotEmpty) {
+              _onlinePaymentMethod = method;
+            }
+          });
+          _refreshArrivedSheetIfOpen();
+        }
+        if (paidOnlineNow && !_hasShownOnlinePaidAlert) {
           _hasShownOnlinePaidAlert = true;
           final num? bGrand = orderData['grand_total'];
           final double paidAmt = bGrand != null && bGrand > 0 ? bGrand.toDouble() : widget.totalAmount;
-          final String method = orderData['payment_method'] ?? 'Cashfree Gateway';
+          final String effectiveMethod = method.isNotEmpty ? method : 'Cashfree Gateway';
 
           final curOrdId = widget.order.orderId;
           final prefs = await SharedPreferences.getInstance();
@@ -3581,7 +3664,7 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
             await AppNotificationService.showNotification(
               id: 8877,
               title: "💰 Payment Received: ₹${paidAmt.toStringAsFixed(0)}",
-              body: "Customer successfully paid via $method! Delivery OTP will be provided upon arrival.",
+              body: "Customer successfully paid via $effectiveMethod! Delivery OTP will be provided upon arrival.",
             );
           }
 
@@ -3594,7 +3677,7 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        "Payment Successful! Customer paid ₹${paidAmt.toStringAsFixed(0)} via $method.",
+                        "Payment Successful! Customer paid ₹${paidAmt.toStringAsFixed(0)} via $effectiveMethod.",
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
                     ),
@@ -3621,6 +3704,8 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   }
 
   void _showArrivedBottomSheet() {
+    // Refresh live payment status immediately when sheet opens
+    _checkOrderCancelled();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -3628,7 +3713,11 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          _arrivedSheetSetState = setSheetState;
+          final bool onlinePaid = _isCustomerOnlinePaid;
+          return SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
           child: SingleChildScrollView(
@@ -3648,12 +3737,17 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
                     child: const Icon(Icons.pin_drop_rounded, color: AppColors.primaryDark, size: 24),
                   ),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text("Arrived at Destination", style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
-                        Text("Select customer payment mode to complete order", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                        const Text("Arrived at Destination", style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
+                        Text(
+                          onlinePaid
+                              ? "Online payment completed — verify OTP to finish"
+                              : "Waiting for online payment or collect Cash on Delivery",
+                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                        ),
                       ],
                     ),
                   ),
@@ -3670,92 +3764,107 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text("Bill Amount to Collect", style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                    Text(
+                      onlinePaid ? "Bill Amount (Paid Online)" : "Bill Amount to Collect",
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                    ),
                     Text("₹${(_liveGrandTotal > 0 ? _liveGrandTotal : widget.totalAmount).toStringAsFixed(0)}", style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 20, color: AppColors.primaryDark)),
                   ],
                 ),
               ),
               const SizedBox(height: 16),
-              // Option 1: Verify Online Payment OTP
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(double.infinity, 52),
-                    backgroundColor: const Color(0xFF047857),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                  icon: const Icon(Icons.verified_user_rounded),
-                  label: const Text("Verify Online Payment OTP", style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                  onPressed: () async {
-                    Navigator.pop(ctx);
-                    final prefs = await SharedPreferences.getInstance();
-                    String? savedOtp = prefs.getString('active_cod_otp');
-                    if (savedOtp == null || savedOtp.isEmpty) {
-                      final random = Random();
-                      savedOtp = (1000 + random.nextInt(9000)).toString();
-                      await prefs.setString('active_cod_otp', savedOtp);
-                    }
-                    if (!mounted) return;
-                    final effectiveTot = _liveGrandTotal > 0 ? _liveGrandTotal : widget.totalAmount;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DeliveryCodVerificationPage(
-                          order: widget.order,
-                          totalAmount: effectiveTot,
-                          expectedOtp: savedOtp!,
-                          isOnlinePayment: true,
-                          paymentMethod: "Online UPI",
+              // Online Payment stays completely closed/hidden by default and ONLY opens once customer completes online payment.
+              // Once online payment opens, COD automatically closes/hides.
+              if (onlinePaid) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 52),
+                      backgroundColor: const Color(0xFF047857),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    icon: const Icon(Icons.verified_user_rounded),
+                    label: const Text(
+                      "Verify Online Payment OTP",
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () async {
+                      if (!_isCustomerOnlinePaid) return;
+                      Navigator.pop(ctx);
+                      final prefs = await SharedPreferences.getInstance();
+                      String? savedOtp = prefs.getString('active_cod_otp');
+                      if (savedOtp == null || savedOtp.isEmpty) {
+                        final random = Random();
+                        savedOtp = (1000 + random.nextInt(9000)).toString();
+                        await prefs.setString('active_cod_otp', savedOtp);
+                      }
+                      if (!mounted) return;
+                      final effectiveTot = _liveGrandTotal > 0 ? _liveGrandTotal : widget.totalAmount;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => DeliveryCodVerificationPage(
+                            order: widget.order,
+                            totalAmount: effectiveTot,
+                            expectedOtp: savedOtp!,
+                            isOnlinePayment: true,
+                            paymentMethod: _onlinePaymentMethod.isNotEmpty
+                                ? _onlinePaymentMethod
+                                : "Online Payment",
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              // Option 2: Cash on Delivery (COD) Flow
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(double.infinity, 52),
-                    backgroundColor: const Color(0xFFD97706),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      );
+                    },
                   ),
-                  icon: const Icon(Icons.payments_rounded),
-                  label: const Text("Collect Cash on Delivery (COD)", style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                  onPressed: () async {
-                    Navigator.pop(ctx);
-                    final prefs = await SharedPreferences.getInstance();
-                    String? savedOtp = prefs.getString('active_cod_otp');
-                    if (savedOtp == null || savedOtp.isEmpty) {
-                      final random = Random();
-                      savedOtp = (1000 + random.nextInt(9000)).toString();
-                      await prefs.setString('active_cod_otp', savedOtp);
-                    }
-                    final effectiveTot = _liveGrandTotal > 0 ? _liveGrandTotal : widget.totalAmount;
-                    await prefs.setDouble('active_cod_amount', effectiveTot);
-                    await prefs.setBool('is_cod_selected', true);
+                ),
+              ] else ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 52),
+                      backgroundColor: const Color(0xFFD97706),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    icon: const Icon(Icons.payments_rounded),
+                    label: const Text(
+                      "Collect Cash on Delivery (COD)",
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () async {
+                      if (_isCustomerOnlinePaid) return;
+                      Navigator.pop(ctx);
+                      final prefs = await SharedPreferences.getInstance();
+                      String? savedOtp = prefs.getString('active_cod_otp');
+                      if (savedOtp == null || savedOtp.isEmpty) {
+                        final random = Random();
+                        savedOtp = (1000 + random.nextInt(9000)).toString();
+                        await prefs.setString('active_cod_otp', savedOtp);
+                      }
+                      final effectiveTot = _liveGrandTotal > 0 ? _liveGrandTotal : widget.totalAmount;
+                      await prefs.setDouble('active_cod_amount', effectiveTot);
+                      await prefs.setBool('is_cod_selected', true);
 
-                    if (!mounted) return;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DeliveryCodVerificationPage(
-                          order: widget.order,
-                          totalAmount: effectiveTot,
-                          expectedOtp: savedOtp!,
-                          isOnlinePayment: false,
-                          paymentMethod: "Cash on Delivery (COD)",
+                      if (!mounted || _isCustomerOnlinePaid) return;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => DeliveryCodVerificationPage(
+                            order: widget.order,
+                            totalAmount: effectiveTot,
+                            expectedOtp: savedOtp!,
+                            isOnlinePayment: false,
+                            paymentMethod: "Cash on Delivery (COD)",
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(height: 10),
               // Option 3: View Customer Bill Details
               SizedBox(
@@ -3793,8 +3902,10 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
           ),
         ),
         ),
+      );
+        },
       ),
-    );
+    ).whenComplete(() => _arrivedSheetSetState = null);
   }
 
   @override
@@ -4361,23 +4472,62 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
 
     setState(() => _isVerifying = true);
 
-    bool isValid = (enteredOtp == _effectiveOtp || enteredOtp == widget.expectedOtp);
+    // Always confirm OTP & persist 'delivered' on backend FIRST (with retry)
+    // so partner never shows "Order Completed" when the server failed to save during peak load.
+    bool isValid = false;
+    bool isWrongOtp = false;
+    bool isCancelled = false;
+    String errorMessage = "Server busy or network issue. Could not confirm delivery — please try again.";
 
-    if (!isValid) {
-      // Cross-check with backend endpoint
+    const int maxAttempts = 2;
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        final verifyRes = await http.post(
-          ApiConfig.orderVerifyDeliveryOtp,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'order_id': widget.order.orderId,
-            'entered_otp': enteredOtp,
-          }),
-        );
+        final verifyRes = await http
+            .post(
+              ApiConfig.orderVerifyDeliveryOtp,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'order_id': widget.order.orderId,
+                'entered_otp': enteredOtp,
+                'payment_method': widget.paymentMethod,
+              }),
+            )
+            .timeout(const Duration(seconds: 10));
+
         if (verifyRes.statusCode == 200) {
           isValid = true;
+          break;
         }
-      } catch (_) {}
+
+        Map<String, dynamic>? errBody;
+        try {
+          final decoded = jsonDecode(verifyRes.body);
+          if (decoded is Map) errBody = Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+
+        if (verifyRes.statusCode == 400) {
+          if (errBody?['cancelled'] == true || errBody?['error'] == 'ORDER_CANCELLED') {
+            isCancelled = true;
+            errorMessage = (errBody?['message'] ?? 'Order was cancelled by customer').toString();
+          } else {
+            isWrongOtp = true;
+          }
+          break;
+        }
+
+        if (verifyRes.statusCode == 404) {
+          errorMessage = "Order not found on server. Please refresh and try again.";
+          break;
+        }
+        // Retry once on 5xx peak-time errors
+        if (attempt < maxAttempts) {
+          await Future.delayed(const Duration(milliseconds: 800));
+        }
+      } catch (_) {
+        if (attempt < maxAttempts) {
+          await Future.delayed(const Duration(milliseconds: 800));
+        }
+      }
     }
 
     if (isValid) {
@@ -4447,19 +4597,7 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
       await prefs.setBool('active_order_bill_sent', false);
       await prefs.setString('active_order_status', 'Delivered & Paid');
 
-      // Update backend status to delivered in MongoDB
-      try {
-        await http.post(
-          ApiConfig.orderUpdateStatus,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'order_id': widget.order.orderId,
-            'status': 'delivered',
-            'payment_status': 'success',
-            'payment_method': widget.paymentMethod,
-          }),
-        );
-      } catch (_) {}
+      // Backend already persisted 'delivered' & emitted socket/FCM inside /verify-delivery-otp (no duplicate /update-status call).
 
       // Trigger delivery completed notification for partner
       final bool alreadyNotifiedPartner =
@@ -4496,8 +4634,12 @@ class _DeliveryCodVerificationPageState extends State<DeliveryCodVerificationPag
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text("Invalid OTP ($enteredOtp)! Ask customer for the 4-digit OTP displayed on their screen."),
-          backgroundColor: Colors.red,
+          content: Text(
+            isWrongOtp
+                ? "Invalid OTP ($enteredOtp)! Ask customer for the 4-digit OTP displayed on their screen."
+                : errorMessage,
+          ),
+          backgroundColor: isCancelled ? Colors.red : (isWrongOtp ? Colors.red : const Color(0xFFD97706)),
         ),
       );
     }

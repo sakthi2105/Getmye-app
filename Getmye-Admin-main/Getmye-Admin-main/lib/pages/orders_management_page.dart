@@ -203,56 +203,65 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
   }
 
   Future<void> _confirmAndDeleteOrder(String orderId) async {
-    final confirmed = await showDialog<bool>(
+    final selectedAction = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            const Icon(Icons.cancel_outlined, color: AdminColors.danger),
+            const Icon(Icons.swap_horiz_rounded, color: AdminColors.primaryDark),
             const SizedBox(width: 8),
-            Expanded(child: Text('Cancel Order #$orderId?')),
+            Expanded(child: Text('Update Order #$orderId')),
           ],
         ),
         content: const Text(
-          'This will mark the order as "Cancelled by admin" in the database and immediately exit the order for both the customer and delivery partner.',
+          'Choose a category for this order. The order will remain in the database and move to the selected category.',
           style: TextStyle(fontSize: 13, color: AdminColors.textSecondary),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx, null),
             child: const Text('Back'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AdminColors.success,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, 'delivered'),
+            child: const Text('Delivered'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: AdminColors.danger,
               foregroundColor: Colors.white,
             ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Cancel Order'),
+            onPressed: () => Navigator.pop(ctx, 'cancelled'),
+            child: const Text('Cancelled'),
           ),
         ],
       ),
     );
 
-    if (confirmed != true) return;
+    if (selectedAction == null) return;
 
     try {
-      http.Response? res;
-      try {
-        res = await http
-            .delete(AdminApiConfig.orderDelete(orderId))
-            .timeout(const Duration(seconds: 8));
-      } catch (_) {
-        res = null;
-      }
-
-      // Fallback to POST /api/order/cancel if DELETE /admin/:order_id is unavailable (e.g. live server not redeployed or CORS preflight blocked)
-      if (res == null || res.statusCode == 404 || res.statusCode == 405 || res.statusCode == 502) {
-        final cancelUri = Uri.parse('${AdminApiConfig.baseUrl}/api/order/cancel');
+      final http.Response res;
+      if (selectedAction == 'delivered') {
         res = await http
             .post(
-              cancelUri,
+              AdminApiConfig.orderUpdateStatus,
+              headers: {'Content-Type': 'application/json'},
+              body: json.encode({
+                'order_id': orderId,
+                'status': 'delivered',
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+      } else {
+        res = await http
+            .post(
+              AdminApiConfig.orderCancel,
               headers: {'Content-Type': 'application/json'},
               body: json.encode({
                 'order_id': orderId,
@@ -265,9 +274,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
 
       if (!mounted) return;
       if (res.statusCode == 200) {
+        final label = selectedAction == 'delivered' ? 'Delivered' : 'Cancelled';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Order #$orderId marked as Cancelled by admin'),
+            content: Text('Order #$orderId added to $label'),
             backgroundColor: AdminColors.success,
           ),
         );
@@ -282,7 +292,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
         } catch (_) {}
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to cancel order: $errMsg'),
+            content: Text('Failed to update order: $errMsg'),
             backgroundColor: AdminColors.danger,
           ),
         );
@@ -319,6 +329,24 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
 
   List<dynamic> get offerDeliveredOrders {
     return deliveredOrders.where((ord) => _isOfferOrder(ord)).toList();
+  }
+
+  double _orderAmount(dynamic ord) {
+    if (ord is! Map) return 0;
+    final raw = ord['grand_total'] ?? ord['budget'] ?? 0;
+    if (raw is num) return raw.toDouble();
+    return double.tryParse(raw.toString()) ?? 0;
+  }
+
+  double _sumOrderAmounts(List<dynamic> list) {
+    return list.fold<double>(0, (sum, ord) => sum + _orderAmount(ord));
+  }
+
+  String _formatRupees(double amount) {
+    if (amount == amount.roundToDouble()) {
+      return NumberFormat('#,##,##0', 'en_IN').format(amount.round());
+    }
+    return NumberFormat('#,##,##0.##', 'en_IN').format(amount);
   }
 
   List<dynamic> get filteredOrders {
@@ -885,6 +913,10 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
     final regularCount = regularDeliveredOrders.length;
     final offerCount = offerDeliveredOrders.length;
 
+    final totalAmount = _formatRupees(_sumOrderAmounts(deliveredOrders));
+    final regularAmount = _formatRupees(_sumOrderAmounts(regularDeliveredOrders));
+    final offerAmount = _formatRupees(_sumOrderAmounts(offerDeliveredOrders));
+
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -910,7 +942,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
               children: [
                 _buildDeliveredTypeChip(
                   type: 'all',
-                  label: 'All Separated ($totalCount)',
+                  label: 'All Separated ($totalCount • ₹$totalAmount)',
                   icon: Icons.view_agenda_rounded,
                   activeColor: AdminColors.primaryDark,
                   activeBg: AdminColors.primaryLight,
@@ -918,7 +950,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                 const SizedBox(width: 8),
                 _buildDeliveredTypeChip(
                   type: 'regular',
-                  label: 'Regular Home Page ($regularCount)',
+                  label: 'Regular Home Page ($regularCount • ₹$regularAmount)',
                   icon: Icons.home_rounded,
                   activeColor: const Color(0xFF2563EB),
                   activeBg: const Color(0xFFEFF6FF),
@@ -926,7 +958,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                 const SizedBox(width: 8),
                 _buildDeliveredTypeChip(
                   type: 'offer',
-                  label: '0₹ Offer Page ($offerCount)',
+                  label: '0₹ Offer Page ($offerCount • ₹$offerAmount)',
                   icon: Icons.local_offer_rounded,
                   activeColor: const Color(0xFFB45309),
                   activeBg: const Color(0xFFFEF3C7),
@@ -1052,7 +1084,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                   border: Border.all(color: borderColor),
                 ),
                 child: Text(
-                  '${sectionOrders.length}',
+                  '${sectionOrders.length} • ₹${_formatRupees(_sumOrderAmounts(sectionOrders))}',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w900,
@@ -1214,7 +1246,7 @@ class _OrdersManagementPageState extends State<OrdersManagementPage> {
                   if (status != 'cancelled' && status != 'delivered' && status != 'completed') ...[
                     const SizedBox(width: 6),
                     IconButton(
-                      tooltip: 'Cancel Order (Admin)',
+                      tooltip: 'Mark Delivered or Cancelled',
                       onPressed: orderId.isEmpty ? null : () => _confirmAndDeleteOrder(orderId),
                       icon: const Icon(Icons.delete_outline_rounded, color: AdminColors.danger, size: 20),
                       padding: EdgeInsets.zero,
