@@ -991,6 +991,7 @@ class AppNotificationService {
 
   static final Set<String> _shownAdminNotifIds = <String>{};
   static int _lastAdminNotifPollMs = 0;
+  static int _lastGlobalOrderSyncMs = 0;
 
   static Future<void> _handleCustomerAdminNotification(Map<String, dynamic> payload) async {
     try {
@@ -1410,8 +1411,11 @@ class AppNotificationService {
           syncPendingScheduledNotifications();
           _checkAdminScheduledNotifications();
         }
-        // Pure event-driven when Socket.IO is connected; fallback polls only if socket drops
-        if (SocketService.instance.isConnected) return;
+        // Pure event-driven when Socket.IO is connected; keep a lightweight 25s safety fallback for active orders
+        if (SocketService.instance.isConnected) {
+          if (nowMs - _lastGlobalOrderSyncMs < 25000) return;
+          _lastGlobalOrderSyncMs = nowMs;
+        }
         await checkAndNotifyCustomerOrderStatus();
       },
     );
@@ -1683,7 +1687,7 @@ class AppNotificationService {
 
       final res = await http
           .get(ApiConfig.orderById(activeOrderId))
-          .timeout(const Duration(milliseconds: 2500));
+          .timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final order = data['order'];

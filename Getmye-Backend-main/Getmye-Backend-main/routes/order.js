@@ -28,7 +28,8 @@ const {
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable,
   getStartOfTodayIstUtc,
-  activateNextQueuedOrder
+  activateNextQueuedOrder,
+  promoteQueuedOrder
 } = require('../services/orderDispatchService');
 const {
   buildOrderIdVariants,
@@ -1381,7 +1382,7 @@ router.post('/update-status', async (req, res) => {
     if (partner_phone) updateData.partner_phone = partner_phone;
     if (partner_profile_picture) updateData.partner_profile_picture = partner_profile_picture;
 
-    const existing = await Order.findOne({ order_id });
+    const existing = await Order.findOne({ order_id: { $in: buildOrderIdVariants(order_id) } });
     if (!existing) return res.status(404).json({ error: 'Order not found' });
     if ((status === 'accepted' || status === 'queued_accepted') && !existing.accepted_at) {
       updateData.accepted_at = new Date();
@@ -1395,15 +1396,88 @@ router.post('/update-status', async (req, res) => {
       });
     }
 
+    const isDeliveredTransition = status === 'delivered' || status === 'completed';
+    const wasAlreadyDelivered = existing.status === 'delivered' || existing.status === 'completed';
+
+    // Idempotent guard: avoid duplicate DB writes, notifications, stock decrements, and emits on retry
+    if (isDeliveredTransition && wasAlreadyDelivered) {
+      return res.json({ success: true, already_delivered: true, order: existing });
+    }
+
     const order = await Order.findOneAndUpdate(
-      { order_id, status: { $ne: 'cancelled' } },
+      { order_id: existing.order_id, status: { $ne: 'cancelled' } },
       updateData,
       { returnDocument: 'after' }
     );
 
     if (!order) return res.status(404).json({ error: 'Order not found or was cancelled' });
 
-    if (status === 'accepted' || status === 'queued_accepted' || status === 'delivered' || status === 'completed') {
+    if (isDeliveredTransition) {
+      // Emit socket + FCM and respond immediately so peak-time secondary DB writes cannot delay customer completion
+      emitOrderStatusUpdated(order, { event: 'delivered' });
+      res.json({ success: true, order });
+
+      setImmediate(async () => {
+        try {
+          await decrementOfferStockForAcceptedOrder(Order, order.order_id);
+        } catch (stockErr) {
+          console.error('Error decrementing offer stock in update-status:', stockErr.message);
+        }
+        try {
+          const nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
+          if (nextActiveOrder) {
+            emitOrderStatusUpdated(nextActiveOrder, { event: 'queued_activated' });
+          } else {
+            const remainingQueued = order.partner_id
+              ? await Order.countDocuments({
+                  partner_id: { $in: buildPartnerIdVariants(order.partner_id) },
+                  status: 'queued_accepted'
+                })
+              : 0;
+            if (remainingQueued === 0) {
+              const LiveLocation = require('../models/LiveLocation');
+              if (order.partner_id) {
+                await LiveLocation.updateMany(
+                  { partner_id: order.partner_id },
+                  { status: 'idle', order_id: null, last_updated: new Date() }
+                );
+              }
+              notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: order.partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
+            } else if (remainingQueued >= 2) {
+              emitOrderStatusUpdated(order, { event: 'queued_choice_required', skipFcm: true });
+            }
+          }
+          const Notification = require('../models/Notification');
+          if (order.user_id) {
+            const notifIdCust = await getNextSequence('notification_id', 'NOTIF-', 4);
+            await Notification.create({
+              notification_id: notifIdCust,
+              recipient_id: order.user_id,
+              recipient_type: 'customer',
+              order_id: order.order_id,
+              title: '🎉 Order Delivered!',
+              message: `Your order #${order.order_id} has been delivered successfully. Enjoy your food! Thank you for ordering with GETMYE.`
+            });
+          }
+          if (order.partner_id) {
+            const notifIdPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
+            await Notification.create({
+              notification_id: notifIdPartner,
+              recipient_id: order.partner_id,
+              recipient_type: 'partner',
+              order_id: order.order_id,
+              title: '✅ Delivery Completed!',
+              message: `Great job! Order #${order.order_id} has been delivered successfully.`
+            });
+          }
+        } catch (notifErr) {
+          console.error('Error creating delivered notifications in update-status:', notifErr.message);
+        }
+      });
+      return;
+    }
+
+    if (status === 'accepted' || status === 'queued_accepted') {
       try {
         await decrementOfferStockForAcceptedOrder(Order, order.order_id);
       } catch (stockErr) {
@@ -1411,24 +1485,93 @@ router.post('/update-status', async (req, res) => {
       }
     }
 
-    if (status === 'delivered' || status === 'completed') {
+    emitOrderStatusUpdated(order, { event: status || 'status_updated' });
+    res.json({ success: true, order });
+  } catch (err) {
+    console.error('Error updating order status:', err);
+    res.status(500).json({ error: 'Failed to update status' });
+  }
+});
+
+// POST /api/order/verify-delivery-otp - Partner enters customer OTP (COD or Online) to complete delivery
+router.post('/verify-delivery-otp', async (req, res) => {
+  try {
+    const { order_id, entered_otp, payment_method } = req.body;
+    if (!order_id || !entered_otp) {
+      return res.status(400).json({ error: 'order_id and entered_otp are required' });
+    }
+
+    const order = await Order.findOne({ order_id: { $in: buildOrderIdVariants(order_id) } });
+    if (!order) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    if (order.status === 'cancelled') {
+      return res.status(400).json({
+        success: false,
+        cancelled: true,
+        error: 'ORDER_CANCELLED',
+        message: order.cancel_reason || 'Order was cancelled by customer'
+      });
+    }
+
+    // Idempotent guard: if already delivered (e.g. client retry after slow response), return 200 without duplicating side effects
+    if (order.status === 'delivered' || order.status === 'completed') {
+      emitOrderStatusUpdated(order, { event: 'delivered', skipFcm: true });
+      return res.json({ success: true, already_delivered: true, message: 'Order already delivered.', order });
+    }
+
+    if (order.cod_otp && order.cod_otp.toString().trim() !== entered_otp.toString().trim()) {
+      return res.status(400).json({ success: false, error: 'Incorrect delivery OTP' });
+    }
+
+    order.status = 'delivered';
+    order.delivered_at = new Date();
+    order.payment_status = 'success';
+    if (payment_method && (!order.payment_method || order.payment_method === 'Pending')) {
+      order.payment_method = payment_method;
+    }
+    await order.save();
+
+    // Emit socket + FCM and respond immediately so customer sees completion instantly even during peak load
+    emitOrderStatusUpdated(order, { event: 'delivered' });
+    res.json({ success: true, message: 'OTP verified successfully! Order delivered.', order });
+
+    // Run secondary side effects non-blocking in the background
+    setImmediate(async () => {
       try {
-        // Activate any queued 2nd order for this partner, or set LiveLocation to idle
+        await decrementOfferStockForAcceptedOrder(Order, order.order_id);
+      } catch (stockErr) {
+        console.error('Error decrementing offer stock in verify-delivery-otp:', stockErr.message);
+      }
+
+      try {
         const nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
         if (nextActiveOrder) {
           emitOrderStatusUpdated(nextActiveOrder, { event: 'queued_activated' });
-        }
-        if (!nextActiveOrder) {
-          const LiveLocation = require('../models/LiveLocation');
-          if (order.partner_id) {
-            await LiveLocation.updateMany(
-              { partner_id: order.partner_id },
-              { status: 'idle', order_id: null, last_updated: new Date() }
-            );
+        } else {
+          const remainingQueued = order.partner_id
+            ? await Order.countDocuments({
+                partner_id: { $in: buildPartnerIdVariants(order.partner_id) },
+                status: 'queued_accepted'
+              })
+            : 0;
+          if (remainingQueued === 0) {
+            if (order.partner_id) {
+              const LiveLocation = require('../models/LiveLocation');
+              await LiveLocation.updateMany(
+                { partner_id: order.partner_id },
+                { status: 'idle', order_id: null, last_updated: new Date() }
+              );
+            }
+            notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: order.partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
+          } else if (remainingQueued >= 2) {
+            emitOrderStatusUpdated(order, { event: 'queued_choice_required', skipFcm: true });
           }
-          // Notify waiting customers immediately as soon as partner becomes free
-          notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: order.partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
         }
+      } catch (_) { }
+
+      try {
         const Notification = require('../models/Notification');
         if (order.user_id) {
           const notifIdCust = await getNextSequence('notification_id', 'NOTIF-', 4);
@@ -1453,102 +1596,62 @@ router.post('/update-status', async (req, res) => {
           });
         }
       } catch (notifErr) {
-        console.error('Error creating delivered notifications in update-status:', notifErr.message);
+        console.error('Error saving delivered notification in DB:', notifErr.message);
       }
-    }
-
-    emitOrderStatusUpdated(order, { event: status || 'status_updated' });
-    res.json({ success: true, order });
-  } catch (err) {
-    console.error('Error updating order status:', err);
-    res.status(500).json({ error: 'Failed to update status' });
-  }
-});
-
-// POST /api/order/verify-delivery-otp - Partner enters customer OTP (COD or Online) to complete delivery
-router.post('/verify-delivery-otp', async (req, res) => {
-  try {
-    const { order_id, entered_otp } = req.body;
-    if (!order_id || !entered_otp) {
-      return res.status(400).json({ error: 'order_id and entered_otp are required' });
-    }
-
-    const order = await Order.findOne({ order_id });
-    if (!order) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-
-    if (order.cod_otp && order.cod_otp.toString().trim() !== entered_otp.toString().trim()) {
-      return res.status(400).json({ success: false, error: 'Incorrect delivery OTP' });
-    }
-
-    order.status = 'delivered';
-    order.delivered_at = new Date();
-    order.payment_status = 'success';
-    await order.save();
-
-    try {
-      await decrementOfferStockForAcceptedOrder(Order, order.order_id);
-    } catch (stockErr) {
-      console.error('Error decrementing offer stock in verify-delivery-otp:', stockErr.message);
-    }
-
-    // Activate any queued 2nd order for this partner, or set LiveLocation to idle
-    let nextActiveOrder = null;
-    try {
-      nextActiveOrder = await activateNextQueuedOrder(order.partner_id, order.order_id);
-      if (!nextActiveOrder) {
-        if (order.partner_id) {
-          const LiveLocation = require('../models/LiveLocation');
-          await LiveLocation.updateMany(
-            { partner_id: order.partner_id },
-            { status: 'idle', order_id: null, last_updated: new Date() }
-          );
-        }
-        notifyWaitingCustomersThatPartnerIsAvailable({ partner_id: order.partner_id }).catch(e => console.warn('Notification trigger warn:', e.message));
-      }
-    } catch (_) { }
-
-    // Create notifications for BOTH customer and delivery partner in DB
-    try {
-      const Notification = require('../models/Notification');
-      if (order.user_id) {
-        const notifIdCust = await getNextSequence('notification_id', 'NOTIF-', 4);
-        await Notification.create({
-          notification_id: notifIdCust,
-          recipient_id: order.user_id,
-          recipient_type: 'customer',
-          order_id: order.order_id,
-          title: '🎉 Order Delivered!',
-          message: `Your order #${order.order_id} has been delivered successfully. Enjoy your food! Thank you for ordering with GETMYE.`
-        });
-      }
-      if (order.partner_id) {
-        const notifIdPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
-        await Notification.create({
-          notification_id: notifIdPartner,
-          recipient_id: order.partner_id,
-          recipient_type: 'partner',
-          order_id: order.order_id,
-          title: '✅ Delivery Completed!',
-          message: `Great job! Order #${order.order_id} has been delivered successfully.`
-        });
-      }
-    } catch (notifErr) {
-      console.error('Error saving delivered notification in DB:', notifErr.message);
-    }
-
-    // Notify waiting customers ONLY when partner has no queued next order (already fired above, avoid duplicate)
-
-    if (nextActiveOrder) {
-      emitOrderStatusUpdated(nextActiveOrder, { event: 'queued_activated' });
-    }
-    emitOrderStatusUpdated(order, { event: 'delivered' });
-
-    res.json({ success: true, message: 'OTP verified successfully! Order delivered.', order });
+    });
   } catch (err) {
     console.error('Error verifying delivery OTP:', err);
     res.status(500).json({ error: 'Failed to verify OTP' });
+  }
+});
+
+// POST /api/order/activate-queued - Partner chooses which queued order (e.g. Order #2 or #3) continues as main active order
+router.post('/activate-queued', async (req, res) => {
+  try {
+    const { partner_id, order_id } = req.body;
+    if (!partner_id || !order_id) {
+      return res.status(400).json({ error: 'partner_id and order_id are required' });
+    }
+
+    const partnerVariants = buildPartnerIdVariants(partner_id);
+    const activePrimary = await Order.findOne({
+      partner_id: { $in: partnerVariants },
+      status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit'] }
+    }).select('order_id status').lean();
+
+    if (activePrimary) {
+      return res.status(400).json({
+        success: false,
+        error: 'PRIMARY_ACTIVE',
+        active_order_id: activePrimary.order_id,
+        message: `Please complete active Order #${activePrimary.order_id} first.`
+      });
+    }
+
+    const queuedOrder = await Order.findOne({
+      order_id: { $in: buildOrderIdVariants(order_id) },
+      partner_id: { $in: partnerVariants },
+      status: 'queued_accepted'
+    });
+
+    if (!queuedOrder) {
+      return res.status(404).json({
+        success: false,
+        error: 'Queued order not found or already activated'
+      });
+    }
+
+    const promoted = await promoteQueuedOrder(queuedOrder, partner_id);
+    emitOrderStatusUpdated(promoted, { event: 'queued_activated' });
+
+    res.json({
+      success: true,
+      message: `Order #${promoted.order_id} is now your active order.`,
+      order: promoted
+    });
+  } catch (err) {
+    console.error('Error activating chosen queued order:', err);
+    res.status(500).json({ error: 'Failed to activate selected queued order' });
   }
 });
 

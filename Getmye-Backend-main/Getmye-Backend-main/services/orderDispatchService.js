@@ -1192,6 +1192,71 @@ function calculateDeliveryFee(distanceKm) {
  * - Offer orders (or normal orders with price range already accepted) transition to 'purchasing_food'
  * - Normal orders without price range approval transition to 'accepted' so price acknowledgement runs properly
  */
+async function promoteQueuedOrder(queuedOrder, partnerId, completedOrderId = null) {
+  if (!queuedOrder) return null;
+  const partnerVariants = buildPartnerIdVariants(partnerId || queuedOrder.partner_id);
+  const isWelcomeOffer =
+    queuedOrder.is_welcome_offer === true ||
+    (queuedOrder.order_type || '').toString().toLowerCase().trim() === 'welcome_offer';
+  const isPriceRangeAccepted =
+    (queuedOrder.price_range_status || '').toString().toLowerCase().trim() === 'accepted';
+  const nextStatus = (isWelcomeOffer || isPriceRangeAccepted) ? 'purchasing_food' : 'accepted';
+
+  console.log(`🚀 [Batch Order Activation] Partner ${partnerId}${completedOrderId ? ` completed #${completedOrderId}` : ''}. Activating queued ${isWelcomeOffer ? 'OFFER' : 'NORMAL'} Order #${queuedOrder.order_id} -> ${nextStatus}`);
+  queuedOrder.status = nextStatus;
+  queuedOrder.queued_behind_order_id = null;
+  await queuedOrder.save();
+
+  // Keep secondary tasks resilient and non-fatal
+  setImmediate(async () => {
+    try {
+      await LiveLocation.updateMany(
+        { partner_id: { $in: partnerVariants } },
+        {
+          status: nextStatus === 'purchasing_food' ? 'purchasing' : 'delivering',
+          order_id: queuedOrder.order_id
+        }
+      );
+    } catch (_) { }
+
+    try {
+      if (queuedOrder.user_id) {
+        const notifIdCust = await getNextSequence('notification_id', 'NOTIF-', 4);
+        await Notification.create({
+          notification_id: notifIdCust,
+          recipient_id: queuedOrder.user_id,
+          recipient_type: 'customer',
+          order_id: queuedOrder.order_id,
+          title: '🛵 Partner is Processing Your Order!',
+          message: 'Your delivery partner has completed their previous order and is now proceeding with your order! Live tracking is now active.'
+        });
+      }
+
+      const notifIdPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
+      await Notification.create({
+        notification_id: notifIdPartner,
+        recipient_id: partnerId || queuedOrder.partner_id,
+        recipient_type: 'partner',
+        order_id: queuedOrder.order_id,
+        title: `📦 Order #${queuedOrder.order_id} is Now Active!`,
+        message: nextStatus === 'purchasing_food'
+          ? `Previous order completed! Order #${queuedOrder.order_id} is now active. Please open Order & Customer Bill.`
+          : `Previous order completed! Order #${queuedOrder.order_id} is now active. Please confirm price range with customer and proceed to bill.`
+      });
+    } catch (notifErr) {
+      console.error('Error sending queued order notification:', notifErr.message);
+    }
+  });
+
+  return queuedOrder;
+}
+
+/**
+ * Automatically activate a queued order when a delivery partner completes their active order:
+ * - If exactly 1 queued order remains -> promote it immediately.
+ * - If 2+ queued orders remain (e.g. Order #2 & Order #3 after completing #1) -> leave them queued
+ *   so the delivery partner can choose which order to deliver next via POST /api/order/activate-queued.
+ */
 async function activateNextQueuedOrder(partnerId, completedOrderId) {
   if (!partnerId) return null;
   try {
@@ -1208,64 +1273,27 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
       return null;
     }
 
-    const queuedOrder = await Order.findOne({
+    const queuedOrders = await Order.find({
       partner_id: { $in: partnerVariants },
       status: 'queued_accepted'
     }).sort({ created_at: 1 });
 
-    if (queuedOrder) {
-      const isWelcomeOffer =
-        queuedOrder.is_welcome_offer === true ||
-        (queuedOrder.order_type || '').toString().toLowerCase().trim() === 'welcome_offer';
-      const isPriceRangeAccepted =
-        (queuedOrder.price_range_status || '').toString().toLowerCase().trim() === 'accepted';
-      const nextStatus = (isWelcomeOffer || isPriceRangeAccepted) ? 'purchasing_food' : 'accepted';
-
-      console.log(`🚀 [Batch Order Activation] Partner ${partnerId} completed #${completedOrderId}. Activating queued ${isWelcomeOffer ? 'OFFER' : 'NORMAL'} Order #${queuedOrder.order_id} -> ${nextStatus}`);
-      queuedOrder.status = nextStatus;
-      queuedOrder.queued_behind_order_id = null;
-      await queuedOrder.save();
-
-      try {
-        await LiveLocation.updateMany(
-          { partner_id: { $in: partnerVariants } },
-          {
-            status: nextStatus === 'purchasing_food' ? 'purchasing' : 'delivering',
-            order_id: queuedOrder.order_id
-          }
-        );
-      } catch (_) { }
-
-      try {
-        if (queuedOrder.user_id) {
-          const notifIdCust = await getNextSequence('notification_id', 'NOTIF-', 4);
-          await Notification.create({
-            notification_id: notifIdCust,
-            recipient_id: queuedOrder.user_id,
-            recipient_type: 'customer',
-            order_id: queuedOrder.order_id,
-            title: '🛵 Partner is Processing Your Order!',
-            message: 'Your delivery partner has completed their previous order and is now proceeding with your order! Live tracking is now active.'
-          });
-        }
-
-        const notifIdPartner = await getNextSequence('notification_id', 'NOTIF-', 4);
-        await Notification.create({
-          notification_id: notifIdPartner,
-          recipient_id: partnerId,
-          recipient_type: 'partner',
-          order_id: queuedOrder.order_id,
-          title: `📦 Order #${queuedOrder.order_id} is Now Active!`,
-          message: nextStatus === 'purchasing_food'
-            ? `Previous order completed! Order #${queuedOrder.order_id} is now active. Please open Order & Customer Bill.`
-            : `Previous order completed! Order #${queuedOrder.order_id} is now active. Please confirm price range with customer and proceed to bill.`
-        });
-      } catch (notifErr) {
-        console.error('Error sending queued order notification:', notifErr.message);
-      }
-
-      return queuedOrder;
+    if (queuedOrders.length === 0) {
+      return null;
     }
+
+    // If 2+ queued orders remain, wait for partner choice instead of auto-activating Order #2
+    if (queuedOrders.length >= 2) {
+      console.log(`🧭 [Batch Order Choice] Partner ${partnerId} completed #${completedOrderId}. ${queuedOrders.length} queued orders remain (${queuedOrders.map(q => q.order_id).join(', ')}); awaiting partner choice.`);
+      await Order.updateMany(
+        { _id: { $in: queuedOrders.map(q => q._id) } },
+        { $set: { queued_behind_order_id: null } }
+      );
+      return null;
+    }
+
+    // Only 1 queued order left -> auto-promote immediately
+    return await promoteQueuedOrder(queuedOrders[0], partnerId, completedOrderId);
   } catch (err) {
     console.error('Error in activateNextQueuedOrder:', err);
   }
@@ -1414,5 +1442,6 @@ module.exports = {
   checkAndNotifyWaitingCustomersIfPartnerAvailable,
   getStartOfTodayIstUtc,
   calculateDeliveryFee,
-  activateNextQueuedOrder
+  activateNextQueuedOrder,
+  promoteQueuedOrder
 };
