@@ -13,9 +13,62 @@ class AdminApiConfig {
   static const String defaultLanUrl = 'http://192.168.29.164:5000';
   static const String defaultLiveCustomDomain = 'https://api.getmye.com';
 
-  // Default mode starts as LOCAL so local testing works out of the box
-  static AdminMode _currentMode = AdminMode.local;
-  static String _baseUrl = defaultLocalhostUrl;
+  // Optional compile-time overrides via --dart-define
+  static const String _envAdminMode =
+      String.fromEnvironment('ADMIN_MODE', defaultValue: '');
+  static const String _envApiBaseUrl =
+      String.fromEnvironment('API_BASE_URL', defaultValue: '');
+
+  static AdminMode _resolveInitialMode() {
+    switch (_envAdminMode.trim().toLowerCase()) {
+      case 'live':
+        return AdminMode.live;
+      case 'lan':
+        return AdminMode.lan;
+      case 'custom':
+        return AdminMode.custom;
+      case 'local':
+        return AdminMode.local;
+      default:
+        return _envApiBaseUrl.trim().isNotEmpty
+            ? AdminMode.live
+            : AdminMode.local;
+    }
+  }
+
+  static String _normalizeUrl(String newUrl) {
+    String trimmed = newUrl.trim();
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      trimmed = 'http://$trimmed';
+    }
+    return trimmed;
+  }
+
+  static String get liveBaseUrl => _envApiBaseUrl.trim().isNotEmpty
+      ? _normalizeUrl(_envApiBaseUrl)
+      : defaultLiveCustomDomain;
+
+  static String _resolveInitialBaseUrl() {
+    if (_envApiBaseUrl.trim().isNotEmpty) {
+      return _normalizeUrl(_envApiBaseUrl);
+    }
+    switch (_resolveInitialMode()) {
+      case AdminMode.lan:
+        return defaultLanUrl;
+      case AdminMode.live:
+        return defaultLiveCustomDomain;
+      case AdminMode.local:
+      case AdminMode.custom:
+        return defaultLocalhostUrl;
+    }
+  }
+
+  // Default mode starts as LOCAL unless overridden via --dart-define
+  static AdminMode _currentMode = _resolveInitialMode();
+  static String _baseUrl = _resolveInitialBaseUrl();
 
   static final ValueNotifier<AdminMode> modeNotifier =
       ValueNotifier<AdminMode>(_currentMode);
@@ -48,7 +101,7 @@ class AdminApiConfig {
         _baseUrl = defaultLanUrl;
         break;
       case AdminMode.live:
-        _baseUrl = customUrl ?? defaultLiveCustomDomain;
+        _baseUrl = customUrl != null ? _normalizeUrl(customUrl) : liveBaseUrl;
         break;
       case AdminMode.custom:
         if (customUrl != null) setBaseUrl(customUrl);
@@ -58,14 +111,7 @@ class AdminApiConfig {
   }
 
   static void setBaseUrl(String newUrl) {
-    String trimmed = newUrl.trim();
-    while (trimmed.endsWith('/')) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      trimmed = 'http://$trimmed';
-    }
-    _baseUrl = trimmed;
+    _baseUrl = _normalizeUrl(newUrl);
     modeNotifier.value = _currentMode;
   }
 
