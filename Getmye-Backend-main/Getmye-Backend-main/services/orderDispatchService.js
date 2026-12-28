@@ -243,7 +243,7 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
     }).select('partner_id is_online latitude longitude last_updated').lean(),
     Order.find({
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
-    }).select('partner_id status bill_confirmed accepted_at').lean(),
+    }).select('partner_id status bill_confirmed accepted_at created_at').lean(),
     Order.find(pendingQuery).select('current_assigned_partner_id').lean()
   ]);
 
@@ -374,7 +374,9 @@ async function getOnlinePartnerState(excludeOrderId = null, { onlyTesterPartners
       primaryOrders[0].bill_confirmed !== true;
 
     const lastAcceptedMs = orders.reduce((maxMs, o) => {
-      const ts = o.accepted_at ? new Date(o.accepted_at).getTime() : 0;
+      const ts = o.accepted_at
+        ? new Date(o.accepted_at).getTime()
+        : (o.created_at ? new Date(o.created_at).getTime() : 0);
       return ts > maxMs ? ts : maxMs;
     }, 0);
     const inAcceptCooldown =
@@ -687,7 +689,7 @@ async function checkAndReassignExpiredOrders() {
     let reassignedCount = 0;
     let cachedPublicFallbackStats = null;
     let cachedTesterFallbackStats = null;
-    for (const order of expiredOrders) {
+    for (let order of expiredOrders) {
       let reservedPartnerId = null;
       try {
         const timedOutPartnerId = order.current_assigned_partner_id;
@@ -854,7 +856,18 @@ async function checkAndReassignExpiredOrders() {
           });
         }
         if (nextPartner) {
-          emitPartnerNewOrder(nextPartner.partner_id, order);
+          const blockState = await getPartnerAcceptBlockState(nextPartner.partner_id, {
+            excludeOrderId: order.order_id
+          });
+          if (blockState.blocked) {
+            console.log(`🛡️ [Cooldown Guard] Unassigning Order #${order.order_id} from ${nextPartner.partner_id} (reason=${blockState.reason}, remaining=${blockState.cooldownRemainingSeconds}s)`);
+            await Order.updateOne(
+              { order_id: order.order_id, status: 'pending', current_assigned_partner_id: nextPartner.partner_id },
+              { $set: { current_assigned_partner_id: null, assignment_expires_at: null } }
+            );
+          } else {
+            emitPartnerNewOrder(nextPartner.partner_id, order);
+          }
         } else if (order.status === 'cancelled') {
           emitOrderStatusUpdated(order, { event: 'cancelled' });
         }
@@ -1259,6 +1272,126 @@ async function activateNextQueuedOrder(partnerId, completedOrderId) {
   return null;
 }
 
+/**
+ * Live MongoDB guard checking whether a partner is currently blocked from receiving
+ * any new pending order assignment, Socket event, or FCM alarm push (e.g. during
+ * the 60-second queue accept cooldown, late-stage delivery, or max 3 active orders).
+ */
+async function getPartnerAcceptBlockState(partnerId, { excludeOrderId = null } = {}) {
+  if (!partnerId) {
+    return {
+      blocked: true,
+      reason: 'missing_partner_id',
+      activeOrderCount: 0,
+      cooldownRemainingSeconds: 0,
+      nextOrderAvailableAt: null
+    };
+  }
+
+  const rawId = partnerId.toString().trim();
+  const variantSet = new Set(buildPartnerIdVariants(rawId));
+  try {
+    const dp = await DeliveryPerson.findOne({
+      $or: [
+        { DP_id: { $in: Array.from(variantSet) } },
+        { mobile_number: rawId }
+      ]
+    }).select('DP_id mobile_number').lean();
+    if (dp && dp.DP_id) {
+      for (const v of buildPartnerIdVariants(dp.DP_id)) variantSet.add(v);
+    }
+    if (dp && dp.mobile_number) {
+      variantSet.add(dp.mobile_number.toString().trim());
+    }
+  } catch (_) {}
+
+  const orderQuery = {
+    partner_id: { $in: Array.from(variantSet) },
+    status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
+  };
+  if (excludeOrderId) {
+    orderQuery.order_id = { $ne: excludeOrderId };
+  }
+
+  const activeOrders = await Order.find(orderQuery)
+    .select('order_id status bill_confirmed accepted_at created_at')
+    .lean();
+
+  if (activeOrders.length === 0) {
+    return {
+      blocked: false,
+      reason: null,
+      activeOrderCount: 0,
+      cooldownRemainingSeconds: 0,
+      nextOrderAvailableAt: null
+    };
+  }
+
+  if (activeOrders.length >= MAX_ACTIVE_ORDERS_PER_PARTNER) {
+    return {
+      blocked: true,
+      reason: 'max_active_orders',
+      activeOrderCount: activeOrders.length,
+      cooldownRemainingSeconds: 0,
+      nextOrderAvailableAt: null
+    };
+  }
+
+  const hasLateStage = activeOrders.some(
+    o => ['bill_sent', 'picked_up', 'in_transit'].includes(o.status) || o.bill_confirmed === true
+  );
+  if (hasLateStage) {
+    return {
+      blocked: true,
+      reason: 'late_stage',
+      activeOrderCount: activeOrders.length,
+      cooldownRemainingSeconds: 0,
+      nextOrderAvailableAt: null
+    };
+  }
+
+  const lastAcceptedMs = activeOrders.reduce((maxMs, o) => {
+    const ts = o.accepted_at
+      ? new Date(o.accepted_at).getTime()
+      : (o.created_at ? new Date(o.created_at).getTime() : 0);
+    return ts > maxMs ? ts : maxMs;
+  }, 0);
+  const nowMs = Date.now();
+  if (lastAcceptedMs > 0 && nowMs < lastAcceptedMs + BATCH_ACCEPT_COOLDOWN_MS) {
+    const cooldownEndMs = lastAcceptedMs + BATCH_ACCEPT_COOLDOWN_MS;
+    return {
+      blocked: true,
+      reason: 'accept_cooldown',
+      activeOrderCount: activeOrders.length,
+      cooldownRemainingSeconds: Math.ceil((cooldownEndMs - nowMs) / 1000),
+      nextOrderAvailableAt: new Date(cooldownEndMs).toISOString()
+    };
+  }
+
+  const primaryOrders = activeOrders.filter(o => o.status !== 'queued_accepted');
+  const primaryPreBill =
+    primaryOrders.length === 1 &&
+    ['accepted', 'purchasing_food'].includes(primaryOrders[0].status) &&
+    primaryOrders[0].bill_confirmed !== true;
+  if (!primaryPreBill) {
+    return {
+      blocked: true,
+      reason: 'busy_active_order',
+      activeOrderCount: activeOrders.length,
+      cooldownRemainingSeconds: 0,
+      nextOrderAvailableAt: null
+    };
+  }
+
+  return {
+    blocked: false,
+    reason: null,
+    activeOrderCount: activeOrders.length,
+    cooldownRemainingSeconds: 0,
+    nextOrderAvailableAt: null
+  };
+}
+
 module.exports = {
   KUMBAKONAM_GEOFENCE,
   MAX_ACTIVE_ORDERS_PER_PARTNER,
@@ -1274,6 +1407,7 @@ module.exports = {
   assignNextClosestPartner,
   assignPartnerForNewOrder,
   releasePartnerReservation,
+  getPartnerAcceptBlockState,
   checkAndReassignExpiredOrders,
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable,

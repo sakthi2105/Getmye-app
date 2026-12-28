@@ -147,6 +147,17 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       }
     });
     _orderAlertSubscription = AppNotificationService.onNewOrderReceived.listen((order) async {
+      final prefs = await SharedPreferences.getInstance();
+      final savedCooldownUntilMs =
+          prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+      if (savedCooldownUntilMs > _nextOrderCooldownUntilMs) {
+        _nextOrderCooldownUntilMs = savedCooldownUntilMs;
+      }
+      if (_nextOrderCooldownUntilMs > 0 &&
+          DateTime.now().millisecondsSinceEpoch < _nextOrderCooldownUntilMs) {
+        AlarmService.stopAlarm();
+        return;
+      }
       final hasLoc = await _isDeviceLocationAvailable();
       if (mounted && isOnline && hasLoc && !_isShowingIncomingModal && _canAcceptMoreOrdersFromState()) {
         _showIncomingOrderModal(order);
@@ -209,7 +220,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     final int activeCount =
         (activeDeliveryOrder != null ? 1 : 0) + queuedDeliveryOrders.length;
     if (activeCount >= _maxActiveOrdersPerPartner) return false;
-    if (activeCount > 0 &&
+    if (_nextOrderCooldownUntilMs > 0 &&
         DateTime.now().millisecondsSinceEpoch < _nextOrderCooldownUntilMs) {
       return false;
     }
@@ -1054,25 +1065,27 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
         final int cooldownRemainingSeconds =
             (data['cooldown_remaining_seconds'] as num?)?.toInt() ?? 0;
-        final String nextAvailableIso =
-            (data['next_order_available_at'] ?? '').toString().trim();
         final int nowMs = DateTime.now().millisecondsSinceEpoch;
+        final int savedCooldownUntilMs =
+            prefs.getInt('partner_next_order_cooldown_until_ms') ?? 0;
+        if (savedCooldownUntilMs > _nextOrderCooldownUntilMs) {
+          _nextOrderCooldownUntilMs = savedCooldownUntilMs;
+        }
         if (cooldownRemainingSeconds > 0 && activeCountFromList > 0) {
-          final parsedNext = DateTime.tryParse(nextAvailableIso)?.millisecondsSinceEpoch;
-          _nextOrderCooldownUntilMs =
-              parsedNext ?? (nowMs + cooldownRemainingSeconds * 1000);
+          // Use relative duration from server so device clock skew cannot cut cooldown short
+          _nextOrderCooldownUntilMs = nowMs + cooldownRemainingSeconds * 1000;
           await prefs.setInt(
             'partner_next_order_cooldown_until_ms',
             _nextOrderCooldownUntilMs,
           );
-        } else if (cooldownRemainingSeconds <= 0 &&
-            (activeCountFromList == 0 || nowMs >= _nextOrderCooldownUntilMs)) {
+        } else if (activeCountFromList == 0 ||
+            (cooldownRemainingSeconds <= 0 && nowMs >= _nextOrderCooldownUntilMs)) {
           _nextOrderCooldownUntilMs = 0;
           await prefs.remove('partner_next_order_cooldown_until_ms');
         }
         final bool inAcceptCooldown =
-            activeCountFromList > 0 &&
-            (cooldownRemainingSeconds > 0 || nowMs < _nextOrderCooldownUntilMs);
+            cooldownRemainingSeconds > 0 ||
+            (_nextOrderCooldownUntilMs > 0 && nowMs < _nextOrderCooldownUntilMs);
 
         final bool backendCanAccept = data['can_accept_new_order'] != false;
         final String curActiveStatus =
@@ -1774,13 +1787,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             if (acceptRes.statusCode == 200) {
                               acceptSuccess = true;
                               final resData = jsonDecode(acceptRes.body);
-                              final nextIso = (resData['next_order_available_at'] ?? '').toString().trim();
                               final cooldownSec =
                                   (resData['next_order_cooldown_seconds'] as num?)?.toInt() ??
                                   _nextOrderAcceptCooldownSeconds;
                               nextCooldownUntilMs =
-                                  DateTime.tryParse(nextIso)?.millisecondsSinceEpoch ??
-                                  (DateTime.now().millisecondsSinceEpoch + cooldownSec * 1000);
+                                  DateTime.now().millisecondsSinceEpoch + cooldownSec * 1000;
                               if (resData['order'] != null && resData['order'] is Map) {
                                 final oObj = Map<String, dynamic>.from(resData['order']);
                                 acceptedOrderMap = oObj;
@@ -3142,6 +3153,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
               ...queuedDeliveryOrders.asMap().entries.map((entry) {
                 final qIdx = entry.key;
                 final qOrder = entry.value;
+                final bool isOfferQueued = _isOfferOrderMap(qOrder);
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                   child: InkWell(
@@ -3150,23 +3162,63 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                     child: Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFFEEF2FF), Color(0xFFE0E7FF)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
+                        gradient: isOfferQueued
+                            ? const LinearGradient(
+                                colors: [
+                                  Color(0xFFFFE066),
+                                  Color(0xFFFFC107),
+                                  Color(0xFFD97706),
+                                ],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              )
+                            : const LinearGradient(
+                                colors: [Color(0xFFEEF2FF), Color(0xFFE0E7FF)],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFF6366F1), width: 1.2),
+                        border: Border.all(
+                          color: isOfferQueued
+                              ? const Color(0xFFD97706)
+                              : const Color(0xFF6366F1),
+                          width: isOfferQueued ? 1.4 : 1.2,
+                        ),
+                        boxShadow: isOfferQueued
+                            ? [
+                                BoxShadow(
+                                  color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ]
+                            : null,
                       ),
                       child: Row(
                         children: [
                           Container(
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF4F46E5),
+                              color: isOfferQueued
+                                  ? const Color(0xFF78350F).withValues(alpha: 0.16)
+                                  : const Color(0xFF4F46E5),
                               borderRadius: BorderRadius.circular(12),
+                              border: isOfferQueued
+                                  ? Border.all(
+                                      color: const Color(0xFFFFF8E1).withValues(alpha: 0.75),
+                                      width: 1.2,
+                                    )
+                                  : null,
                             ),
-                            child: const Icon(Icons.layers_rounded, color: Colors.white, size: 22),
+                            child: Icon(
+                              isOfferQueued
+                                  ? Icons.local_offer_rounded
+                                  : Icons.layers_rounded,
+                              color: isOfferQueued
+                                  ? const Color(0xFF78350F)
+                                  : Colors.white,
+                              size: 22,
+                            ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -3179,10 +3231,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                       : "Queued Next: #${qOrder['order_id'] ?? ''}",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontWeight: FontWeight.w800,
                                     fontSize: 14,
-                                    color: Color(0xFF312E81),
+                                    color: isOfferQueued
+                                        ? const Color(0xFF451A03)
+                                        : const Color(0xFF312E81),
                                   ),
                                 ),
                                 const SizedBox(height: 2),
@@ -3190,9 +3244,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                                   "${qOrder['item_name'] ?? 'Order'} • Starts after previous delivery",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 11.5,
-                                    color: Color(0xFF4338CA),
+                                    color: isOfferQueued
+                                        ? const Color(0xFF78350F)
+                                        : const Color(0xFF4338CA),
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -3206,13 +3262,20 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF4F46E5),
+                                color: isOfferQueued
+                                    ? const Color(0xFF78350F)
+                                    : const Color(0xFF4F46E5),
                                 borderRadius: BorderRadius.circular(10),
+                                border: isOfferQueued
+                                    ? Border.all(color: const Color(0xFFFFF3C4))
+                                    : null,
                               ),
-                              child: const Text(
+                              child: Text(
                                 "View",
                                 style: TextStyle(
-                                  color: Colors.white,
+                                  color: isOfferQueued
+                                      ? const Color(0xFFFFF8E1)
+                                      : Colors.white,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 13,
                                 ),

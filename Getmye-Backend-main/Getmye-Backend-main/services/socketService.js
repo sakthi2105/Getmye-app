@@ -195,18 +195,39 @@ function toPlain(doc) {
 function emitPartnerNewOrder(partnerId, orderDoc) {
   if (!partnerId || !orderDoc) return;
   const order = toPlain(orderDoc);
-  // Non-blocking FCM push so partner gets alerted even if app is minimized or closed
-  sendPartnerNewOrderPush(partnerId, order).catch(() => {});
-  if (!io) return;
-  const rooms = getPartnerRoomNames(partnerId);
-  if (rooms.length > 0) {
-    let target = io;
-    rooms.forEach((r) => {
-      target = target.to(r);
-    });
-    target.emit('partner:new_order', { order, partner_id: partnerId });
-  }
-  emitOrderStatusUpdated(order, { event: 'assigned' });
+  // Strict cooldown/capacity guard: never send Socket event or FCM alarm push
+  // while partner is inside the 60s queue accept cooldown, late-stage, or at max 3 active orders.
+  Promise.resolve()
+    .then(async () => {
+      try {
+        const { getPartnerAcceptBlockState } = require('./orderDispatchService');
+        const block = await getPartnerAcceptBlockState(partnerId, {
+          excludeOrderId: order.order_id
+        });
+        if (block && block.blocked) {
+          console.log(`🛡️ [Cooldown Guard] Blocked partner:new_order & FCM alarm for ${partnerId} on #${order.order_id} (reason=${block.reason}, remaining=${block.cooldownRemainingSeconds}s)`);
+          return;
+        }
+      } catch (guardErr) {
+        console.warn('⚠️ [Cooldown Guard] Check error (blocking emit safely):', guardErr.message);
+        return;
+      }
+
+      // Non-blocking FCM push so partner gets alerted even if app is minimized or closed
+      sendPartnerNewOrderPush(partnerId, order).catch(() => {});
+      if (io) {
+        const rooms = getPartnerRoomNames(partnerId);
+        if (rooms.length > 0) {
+          let target = io;
+          rooms.forEach((r) => {
+            target = target.to(r);
+          });
+          target.emit('partner:new_order', { order, partner_id: partnerId });
+        }
+      }
+      emitOrderStatusUpdated(order, { event: 'assigned' });
+    })
+    .catch(() => {});
 }
 
 function emitPartnerOrderUnassigned(partnerId, payload = {}) {

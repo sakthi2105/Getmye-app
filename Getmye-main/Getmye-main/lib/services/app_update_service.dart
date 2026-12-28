@@ -49,10 +49,10 @@ class AppUpdateService {
   static const String defaultPlayStoreUrl =
       'https://play.google.com/store/apps/details?id=com.getmye.app';
   static const String _marketUrl = 'market://details?id=com.getmye.app';
-  static const String fallbackVersionName = '1.0.10';
-  static const int fallbackVersionCode = 12;
-  static const String defaultMinVersion = '1.0.10';
-  static const int defaultMinBuild = 12;
+  static const String fallbackVersionName = '1.0.11';
+  static const int fallbackVersionCode = 13;
+  static const String defaultMinVersion = '1.0.11';
+  static const int defaultMinBuild = 13;
 
   bool isForceUpdateUiActive = false;
   bool _lastServerCheckSucceeded = false;

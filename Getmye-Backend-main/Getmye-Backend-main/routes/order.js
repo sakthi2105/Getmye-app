@@ -24,6 +24,7 @@ const {
   assignNextClosestPartner,
   assignPartnerForNewOrder,
   releasePartnerReservation,
+  getPartnerAcceptBlockState,
   getPartnerAvailabilityStats,
   notifyWaitingCustomersThatPartnerIsAvailable,
   getStartOfTodayIstUtc,
@@ -216,7 +217,22 @@ router.post('/create', async (req, res) => {
     }
 
     if (assignedPartner && assignedPartner.partner_id) {
-      emitPartnerNewOrder(assignedPartner.partner_id, newOrder);
+      const blockState = await getPartnerAcceptBlockState(assignedPartner.partner_id, {
+        excludeOrderId: newOrder.order_id
+      });
+      if (blockState.blocked) {
+        console.log(`🛡️ [Cooldown Guard] Unassigning newly created Order #${newOrder.order_id} from ${assignedPartner.partner_id} (reason=${blockState.reason}, remaining=${blockState.cooldownRemainingSeconds}s)`);
+        await Order.updateOne(
+          { order_id: newOrder.order_id, status: 'pending', current_assigned_partner_id: assignedPartner.partner_id },
+          { $set: { current_assigned_partner_id: null, assignment_expires_at: null } }
+        );
+        newOrder.current_assigned_partner_id = null;
+        newOrder.assignment_expires_at = null;
+        assignedPartner = null;
+        emitOrderStatusUpdated(newOrder, { event: 'created' });
+      } else {
+        emitPartnerNewOrder(assignedPartner.partner_id, newOrder);
+      }
     } else {
       emitOrderStatusUpdated(newOrder, { event: 'created' });
     }
@@ -312,7 +328,7 @@ router.get('/pending', async (req, res) => {
       const activePartnerOrders = await Order.find({
         partner_id: { $in: partnerMatchList },
         status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
-      }).select('order_id status bill_confirmed accepted_at').lean();
+      }).select('order_id status bill_confirmed accepted_at created_at').lean();
 
       activeOrderCount = activePartnerOrders.length;
       const hasLateStage = activePartnerOrders.some(
@@ -327,7 +343,9 @@ router.get('/pending', async (req, res) => {
       // Enforce 60-second cooldown gap after each accepted order (until 3 orders are accepted)
       if (activePartnerOrders.length >= 1 && activePartnerOrders.length < MAX_ACTIVE_ORDERS) {
         const lastAcceptedMs = activePartnerOrders.reduce((maxMs, o) => {
-          const ts = o.accepted_at ? new Date(o.accepted_at).getTime() : 0;
+          const ts = o.accepted_at
+            ? new Date(o.accepted_at).getTime()
+            : (o.created_at ? new Date(o.created_at).getTime() : 0);
           return ts > maxMs ? ts : maxMs;
         }, 0);
         if (lastAcceptedMs > 0) {
@@ -683,7 +701,7 @@ router.post('/accept', async (req, res) => {
       partner_id: { $in: partnerVariantList },
       order_id: { $ne: order_id },
       status: { $in: ['accepted', 'purchasing_food', 'bill_sent', 'picked_up', 'in_transit', 'queued_accepted'] }
-    }).sort({ created_at: -1 }).select('order_id status bill_confirmed accepted_at').lean();
+    }).sort({ created_at: -1 }).select('order_id status bill_confirmed accepted_at created_at').lean();
 
     const MAX_ACTIVE_ORDERS = MAX_ACTIVE_ORDERS_PER_PARTNER || 3;
     const ACCEPT_COOLDOWN_MS = BATCH_ACCEPT_COOLDOWN_MS || 60 * 1000;
@@ -714,7 +732,9 @@ router.post('/accept', async (req, res) => {
 
       if (existingActiveOrders.length > 0 && existingActiveOrders.length < MAX_ACTIVE_ORDERS) {
         const lastAcceptedMs = existingActiveOrders.reduce((maxMs, o) => {
-          const ts = o.accepted_at ? new Date(o.accepted_at).getTime() : 0;
+          const ts = o.accepted_at
+            ? new Date(o.accepted_at).getTime()
+            : (o.created_at ? new Date(o.created_at).getTime() : 0);
           return ts > maxMs ? ts : maxMs;
         }, 0);
         if (lastAcceptedMs > 0) {
@@ -987,7 +1007,21 @@ router.post('/price-range/respond', async (req, res) => {
         emitPartnerOrderUnassigned(currentPartnerId, { order_id: order.order_id, reason: 'price_range_declined' });
       }
       if (nextPartner && nextPartner.partner_id) {
-        emitPartnerNewOrder(nextPartner.partner_id, order);
+        const blockState = await getPartnerAcceptBlockState(nextPartner.partner_id, {
+          excludeOrderId: order.order_id
+        });
+        if (blockState.blocked) {
+          await Order.updateOne(
+            { order_id: order.order_id, status: 'pending', current_assigned_partner_id: nextPartner.partner_id },
+            { $set: { current_assigned_partner_id: null, assignment_expires_at: null } }
+          );
+          order.current_assigned_partner_id = null;
+          order.assignment_expires_at = null;
+          nextPartner = null;
+          emitOrderStatusUpdated(order, { event: 'reassigned' });
+        } else {
+          emitPartnerNewOrder(nextPartner.partner_id, order);
+        }
       } else {
         emitOrderStatusUpdated(order, { event: 'reassigned' });
       }
@@ -1296,7 +1330,20 @@ router.post('/decline', async (req, res) => {
 
     emitPartnerOrderUnassigned(pId, { order_id: order.order_id, reason: 'declined' });
     if (nextPartner && nextPartner.partner_id) {
-      emitPartnerNewOrder(nextPartner.partner_id, order);
+      const blockState = await getPartnerAcceptBlockState(nextPartner.partner_id, {
+        excludeOrderId: order.order_id
+      });
+      if (blockState.blocked) {
+        await Order.updateOne(
+          { order_id: order.order_id, status: 'pending', current_assigned_partner_id: nextPartner.partner_id },
+          { $set: { current_assigned_partner_id: null, assignment_expires_at: null } }
+        );
+        order.current_assigned_partner_id = null;
+        order.assignment_expires_at = null;
+        nextPartner = null;
+      } else {
+        emitPartnerNewOrder(nextPartner.partner_id, order);
+      }
     } else if (order.status === 'cancelled') {
       emitOrderStatusUpdated(order, { event: 'cancelled' });
     }
@@ -1336,6 +1383,9 @@ router.post('/update-status', async (req, res) => {
 
     const existing = await Order.findOne({ order_id });
     if (!existing) return res.status(404).json({ error: 'Order not found' });
+    if ((status === 'accepted' || status === 'queued_accepted') && !existing.accepted_at) {
+      updateData.accepted_at = new Date();
+    }
     if (existing.status === 'cancelled') {
       return res.status(400).json({
         error: 'ORDER_CANCELLED',
