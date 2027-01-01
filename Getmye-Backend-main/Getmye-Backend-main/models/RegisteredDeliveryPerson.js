@@ -14,7 +14,8 @@ const RegisteredDeliveryPersonSchema = new mongoose.Schema({
   },
   password: {
     type: String,
-    default: '123456'
+    default: '',
+    select: false
   },
   name: {
     type: String,

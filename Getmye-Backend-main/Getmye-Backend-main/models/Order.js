@@ -293,6 +293,9 @@ const OrderSchema = new mongoose.Schema({
 });
 
 OrderSchema.index({ partner_id: 1, created_at: -1 });
+OrderSchema.index({ partner_id: 1, delivered_at: -1 });
+OrderSchema.index({ partner_id: 1, cancelled_at: -1 });
+OrderSchema.index({ partner_id: 1, updated_at: -1 });
 OrderSchema.index({ partner_id: 1, status: 1 });
 OrderSchema.index({ user_id: 1, created_at: -1 });
 OrderSchema.index({ status: 1, current_assigned_partner_id: 1 });

@@ -341,15 +341,24 @@ class _PaymentPageState extends State<PaymentPage> {
     if (!isTerminalPreload) _isPollingBackend = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final currentOrderId = prefs.getString('active_order_id') ?? (orderId.isNotEmpty ? orderId : null);
+      final preloadedOrderId = (preloadedOrder?['order_id'] ?? '').toString().trim();
+      final currentOrderId = (prefs.getString('active_order_id') ?? '').trim().isNotEmpty
+          ? prefs.getString('active_order_id')!.trim()
+          : (orderId.isNotEmpty ? orderId : (preloadedOrderId.isNotEmpty ? preloadedOrderId : null));
       final activeStatus = prefs.getString('active_order_status');
 
-      // If there is no active order ID or order is already delivered, do not poll
-      if (currentOrderId == null || currentOrderId.isEmpty || activeStatus == 'delivered' || activeStatus == 'completed') {
+      // Never drop a terminal Socket.IO update ('delivered' / 'completed' / 'cancelled')
+      // even if HomePage or notification service already updated SharedPreferences!
+      if (currentOrderId == null ||
+          currentOrderId.isEmpty ||
+          (!isTerminalPreload &&
+              (activeStatus == 'delivered' || activeStatus == 'completed'))) {
         return;
       }
 
-      SocketService.instance.joinOrder(currentOrderId);
+      if (!isTerminalPreload) {
+        SocketService.instance.joinOrder(currentOrderId);
+      }
 
       // 1. Fetch Order Status from backend MongoDB (skip HTTP GET when Socket.IO already pushed the order payload)
       String? orderBillImg;
@@ -456,11 +465,16 @@ class _PaymentPageState extends State<PaymentPage> {
             await prefs.remove('active_order_id');
             await prefs.setString('active_order_status', 'delivered');
 
-            if (oldStatus != 'delivered' && !_isPaymentSuccessShown) {
+            final String normDoneId = currentOrderId.trim().toUpperCase();
+            final bool alreadyPresentedGlobally =
+                AppNotificationService.lastDeliveredScreenOrderId == normDoneId;
+
+            if (!_isPaymentSuccessShown && !alreadyPresentedGlobally) {
               _isPaymentSuccessShown = true;
+              AppNotificationService.lastDeliveredScreenOrderId = normDoneId;
               _pollTimer?.cancel();
               if (mounted) {
-                Navigator.pushReplacement(
+                Navigator.pushAndRemoveUntil(
                   context,
                   MaterialPageRoute(
                     builder: (_) => FullScreenPaymentSuccessScreen(
@@ -472,9 +486,11 @@ class _PaymentPageState extends State<PaymentPage> {
                       isDeliveryPartner: false,
                     ),
                   ),
+                  (route) => false,
                 );
               }
             } else {
+              _pollTimer?.cancel();
               if (mounted) {
                 setState(() {
                   hasActiveOrder = false;
@@ -666,8 +682,14 @@ class _PaymentPageState extends State<PaymentPage> {
       debugPrint("Error polling order from backend: $e");
     }
 
-    // 2. Fetch Bill Data from backend MongoDB
-    try {
+    // 2. Fetch Bill Data from backend MongoDB (skip redundant GET on live socket status events
+    // unless entering bill phase or bill items aren't loaded yet)
+    final bool needsBillFetch =
+        preloadedOrder == null ||
+        orderStatus == 'bill_sent' ||
+        billItems.isEmpty ||
+        !isBillConfirmed;
+    if (needsBillFetch) try {
       final billRes = await http.get(ApiConfig.billByOrder(currentOrderId)).timeout(const Duration(seconds: 5));
       if (billRes.statusCode == 200) {
         final billData = jsonDecode(billRes.body);
@@ -738,12 +760,14 @@ class _PaymentPageState extends State<PaymentPage> {
       debugPrint("Error polling bill from backend: $e");
     }
 
-    // 3. Fetch Live Tracking Location once partner has accepted or is on the road
-    if (orderStatus == 'accepted' ||
-        orderStatus == 'purchasing_food' ||
-        orderStatus == 'bill_sent' ||
-        orderStatus == 'picked_up' ||
-        orderStatus == 'in_transit') {
+    // 3. Fetch Live Tracking Location only when Socket.IO is disconnected or every few ticks
+    if ((orderStatus == 'accepted' ||
+            orderStatus == 'purchasing_food' ||
+            orderStatus == 'bill_sent' ||
+            orderStatus == 'picked_up' ||
+            orderStatus == 'in_transit') &&
+        preloadedOrder == null &&
+        (!SocketService.instance.isConnected || (_pollTickCount % 4 == 0))) {
       try {
         final effectivePid = partnerId ?? prefs.getString('active_order_partner_id') ?? 'DP001';
         final locRes = await http.get(ApiConfig.trackingByPartner(effectivePid)).timeout(const Duration(seconds: 2));
@@ -886,9 +910,9 @@ class _PaymentPageState extends State<PaymentPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text("Choose Payment Method", style: AppTypography.screenHeading),
+                          Text("Payment Method", style: AppTypography.screenHeading),
                           SizedBox(height: 2),
-                          Text("Cashfree Online Gateway or Cash on Delivery", style: AppTypography.secondary),
+                          Text("Cash on Delivery (online payment currently unavailable)", style: AppTypography.secondary),
                         ],
                       ),
                     ),
@@ -911,95 +935,7 @@ class _PaymentPageState extends State<PaymentPage> {
                 ),
                 const SizedBox(height: 20),
 
-                // 1. Cashfree Payment Gateway Card
-                InkWell(
-                  onTap: _isCashfreeProcessing
-                      ? null
-                      : () {
-                          Navigator.pop(ctx);
-                          _handleCashfreePayment(payAmount);
-                        },
-                  borderRadius: BorderRadius.circular(18),
-                  child: Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF0C1B30), Color(0xFF142B4A)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFF142B4A).withValues(alpha: 0.28),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: Row(
-                      children: [
-                        _buildCashfreeLogo(),
-                        const SizedBox(width: 14),
-                        const Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      "Cashfree Payment Gateway",
-                                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  SizedBox(width: 6),
-                                  Icon(Icons.verified_rounded, color: Color(0xFF60A5FA), size: 16),
-                                ],
-                              ),
-                              SizedBox(height: 3),
-                              Text(
-                                "UPI (GPay, PhonePe, Paytm), Cards, NetBanking",
-                                style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 12),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFF2563EB), Color(0xFF1D4ED8)],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(0xFF2563EB).withValues(alpha: 0.35),
-                                blurRadius: 6,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
-                          ),
-                          child: const Text(
-                            "Pay Online",
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 16),
-
-                // 2. Cash on Delivery (COD) Card
+                // Cash on Delivery (COD) Card (online payment temporarily removed)
                 InkWell(
                   onTap: () {
                     Navigator.pop(ctx);
@@ -1863,17 +1799,16 @@ class _PaymentPageState extends State<PaymentPage> {
     _pollFromBackend();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
       _pollTickCount++;
-      // Event-driven via Socket.IO when connected; poll every 2.5s if socket drops, or 15s safety sync
-      if (SocketService.instance.isConnected && (_pollTickCount % 6 != 0)) {
+      // Event-driven via Socket.IO when connected; poll every 2.5s if socket drops, or 7.5s safety sync
+      if (SocketService.instance.isConnected && (_pollTickCount % 3 != 0)) {
         return;
       }
       _pollFromBackend();
     });
-    // Auto open Cashfree if requested
+    // Online payment temporarily disabled — ignore autoOpenCashfree requests.
     if (widget.autoOpenCashfree) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        final amount = widget.autoAmount ?? totalAmount;
-        _handleCashfreePayment(amount);
+        if (mounted) _showPaymentOptions();
       });
     }
   }

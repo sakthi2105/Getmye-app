@@ -85,7 +85,7 @@ class TermsPage extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    "Please read these Terms and Conditions carefully before using the GetMye application and related delivery services. By accessing or using the platform, you agree to be bound by these Terms.",
+                    "Please read these Terms and Conditions carefully before using the GetMye application and related delivery services, operated by Coderead Software Training Academy Private Limited. By accessing or using the platform, you agree to be bound by these Terms.",
                     style: TextStyle(
                       fontSize: 13,
                       color: AppColors.textSecondary,
@@ -109,7 +109,7 @@ class TermsPage extends StatelessWidget {
               number: "2",
               title: "Orders & Pricing",
               content:
-                  "• GetMye acts as an intermediary connecting you with merchants and independent delivery partners.\n• An order is confirmed once accepted by the vendor and assigned to a delivery partner.\n• Prices are shown in INR and include applicable taxes and delivery charges.",
+                  "• Food Delivery Only: GetMye solely purchases food items from third-party hotels and restaurants and delivers them to customers. GetMye does not prepare, cook, manufacture, or sell its own food.\n• No Medicines or Drugs: This platform is strictly for food delivery only. We do not purchase, sell, or deliver medicines, pharmaceutical products, prescription drugs, narcotics, or any controlled or prohibited substances.\n• Food Quality Responsibility: Food preparation, quality, hygiene, packaging, ingredients, and allergen safety are solely the responsibility of the respective hotel or restaurant.\n• An order is confirmed once accepted by the hotel/restaurant and assigned to a delivery partner.\n• Prices are shown in INR and include applicable taxes and delivery charges.",
             ),
 
             _buildSection(
@@ -144,11 +144,18 @@ class TermsPage extends StatelessWidget {
               number: "7",
               title: "Prohibited Conduct",
               content:
-                  "• Users must not place fake or speculative orders.\n• Any abusive behavior towards delivery partners, merchants, or customer support will result in immediate account termination.",
+                  "• Users must not place fake or speculative orders.\n• Users must not request the purchase or delivery of medicines, prescription drugs, narcotics, or any non-food or prohibited items (including through delivery instructions or custom notes).\n• Any abusive behavior towards delivery partners, merchants, or customer support will result in immediate account termination.",
             ),
 
             _buildSection(
               number: "8",
+              title: "Intellectual Property",
+              content:
+                  "• All trademarks, logos, app interfaces, designs, text, graphics, and software related to GetMye are the exclusive intellectual property of Coderead Software Training Academy Private Limited and its licensors.",
+            ),
+
+            _buildSection(
+              number: "9",
               title: "Governing Law & Jurisdiction",
               content:
                   "• These Terms are governed by the laws of India.\n• Any legal disputes shall be subject to the exclusive jurisdiction of the competent courts in Kumbakonam / Thanjavur, Tamil Nadu.",
@@ -176,6 +183,7 @@ class TermsPage extends StatelessWidget {
                     ),
                   ),
                   SizedBox(height: 8),
+                  Text("Legal Entity: Coderead Software Training Academy Private Limited", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   Text("Platform: GetMye", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   Text("Officer: Sivasakthi", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   Text("Email: sivasakthi@coderead.in", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),

@@ -47,15 +47,55 @@ function getOrderRoomName(orderId) {
 function getCustomerRoomNames(userId, phone) {
   const rooms = new Set();
   if (userId && userId.toString().trim()) {
-    rooms.add(`customer_${userId.toString().trim().toLowerCase()}`);
+    const rawId = userId.toString().trim().toLowerCase();
+    rooms.add(`customer_${rawId}`);
+    buildPhoneVariants(rawId).forEach((v) => {
+      const clean = v.toString().trim().toLowerCase();
+      if (clean) {
+        rooms.add(`customer_${clean}`);
+        rooms.add(`customer_phone_${clean}`);
+      }
+    });
   }
   if (phone && phone.toString().trim()) {
     const p = phone.toString().trim().toLowerCase();
     rooms.add(`customer_${p}`);
     rooms.add(`customer_phone_${p}`);
+    buildPhoneVariants(p).forEach((v) => {
+      const clean = v.toString().trim().toLowerCase();
+      if (clean) {
+        rooms.add(`customer_${clean}`);
+        rooms.add(`customer_phone_${clean}`);
+      }
+    });
   }
   return Array.from(rooms);
 }
+
+/**
+ * Strips bulky fields (messages array, assignment_history, and legacy base64 blobs)
+ * from order payloads sent over Socket.IO so real-time updates arrive instantly.
+ */
+function sanitizeOrderForSocket(order) {
+  if (!order || typeof order !== 'object') return order;
+  const slim = { ...order };
+  delete slim.messages;
+  delete slim.assignment_history;
+  if (typeof slim.partner_profile_picture === 'string' && slim.partner_profile_picture.length > 2000 && !slim.partner_profile_picture.startsWith('http')) {
+    delete slim.partner_profile_picture;
+  }
+  if (typeof slim.bill_image_url === 'string' && slim.bill_image_url.length > 2000 && !slim.bill_image_url.startsWith('http')) {
+    delete slim.bill_image_url;
+  }
+  if (Array.isArray(slim.bill_images)) {
+    slim.bill_images = slim.bill_images.filter((u) => typeof u === 'string' && (u.startsWith('http') || u.length <= 2000));
+  }
+  return slim;
+}
+
+// Throttle async MongoDB writes for high-frequency WebSocket GPS tracking updates
+const _lastTrackingDbWriteMs = new Map();
+const TRACKING_DB_WRITE_INTERVAL_MS = 4000;
 
 function initSocket(httpServer) {
   io = new Server(httpServer, {
@@ -64,6 +104,7 @@ function initSocket(httpServer) {
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
     },
     transports: ['websocket', 'polling'],
+    perMessageDeflate: false,
     pingInterval: 15000,
     pingTimeout: 20000
   });
@@ -112,10 +153,70 @@ function initSocket(httpServer) {
       if (room) socket.leave(room);
     });
 
-    socket.on('join_tracking_partner', (payload) => {
+    socket.on('join_tracking_partner', async (payload) => {
       const pId = typeof payload === 'string' ? payload : payload?.partnerId || payload?.partner_id;
       const key = normalizePartnerKey(pId);
-      if (key) socket.join(`partner_track_${key}`);
+      if (key) {
+        socket.join(`partner_track_${key}`);
+        // Push the partner's latest known coordinates immediately so the map snaps right away
+        try {
+          const LiveLocation = require('../models/LiveLocation');
+          const loc = await LiveLocation.findOne({
+            partner_id: { $in: buildPartnerIdVariants(pId) }
+          }).sort({ last_updated: -1 }).lean();
+          if (loc && loc.latitude != null && loc.longitude != null) {
+            socket.emit('tracking:location_updated', { partner_id: loc.partner_id, location: loc });
+          }
+        } catch (_) {}
+      }
+    });
+
+    // Direct WebSocket live GPS stream: broadcast to customer instantly, persist to MongoDB asynchronously
+    socket.on('tracking:update', (payload) => {
+      try {
+        if (!payload || typeof payload !== 'object') return;
+        const pId = (payload.partner_id || payload.partnerId || '').toString().trim();
+        const lat = Number(payload.latitude);
+        const lng = Number(payload.longitude);
+        if (!pId || Number.isNaN(lat) || Number.isNaN(lng)) return;
+
+        const orderId = (payload.order_id || payload.orderId || '').toString().trim() || null;
+        const isOnlineVal = payload.is_online !== undefined ? Boolean(payload.is_online) : true;
+        const loc = {
+          partner_id: pId,
+          order_id: orderId,
+          latitude: lat,
+          longitude: lng,
+          heading: Number(payload.heading) || 0,
+          speed: Number(payload.speed) || 0,
+          status: payload.status || (isOnlineVal ? 'in_transit' : 'offline'),
+          is_online: isOnlineVal,
+          last_updated: new Date()
+        };
+
+        // 1. Broadcast immediately over WebSocket (zero DB wait!)
+        emitTrackingUpdate(loc);
+
+        // 2. Persist to MongoDB in the background (throttled per partner to reduce load)
+        const key = normalizePartnerKey(pId) || pId.toLowerCase();
+        const nowMs = Date.now();
+        const prevMs = _lastTrackingDbWriteMs.get(key) || 0;
+        if (nowMs - prevMs >= TRACKING_DB_WRITE_INTERVAL_MS || payload.force_db === true) {
+          _lastTrackingDbWriteMs.set(key, nowMs);
+          setImmediate(async () => {
+            try {
+              const LiveLocation = require('../models/LiveLocation');
+              const variants = buildPartnerIdVariants(pId);
+              const existing = await LiveLocation.findOne({ partner_id: { $in: variants } }).select('partner_id').lean();
+              await LiveLocation.findOneAndUpdate(
+                { partner_id: existing ? existing.partner_id : pId },
+                { $set: loc },
+                { upsert: true }
+              );
+            } catch (_) {}
+          });
+        }
+      } catch (_) {}
     });
 
     socket.on('join_admin', () => {
@@ -275,7 +376,8 @@ function emitOrderStatusUpdated(orderDoc, extra = {}) {
     sendCustomerOrderStatusPush(order, extra).catch(() => {});
   }
   if (!io) return;
-  const payload = { order_id: order.order_id, status: order.status, order, ...extra };
+  const slimOrder = sanitizeOrderForSocket(order);
+  const payload = { order_id: order.order_id, status: order.status, order: slimOrder, ...extra };
 
   const targets = new Set();
   const orderRoom = getOrderRoomName(order.order_id);
@@ -329,7 +431,7 @@ function emitTrackingUpdate(locationDoc) {
   targets.forEach((r) => {
     emitter = emitter.to(r);
   });
-  emitter.emit('tracking:location_updated', { location: loc });
+  emitter.emit('tracking:location_updated', { partner_id: loc.partner_id, location: loc });
 }
 
 function emitCustomerPartnerAvailable(recipientId, payload = {}) {

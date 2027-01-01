@@ -515,26 +515,13 @@ class _NewOrdersPageState extends State<NewOrdersPage> {
                   status == 'picked_up' ||
                   status == 'in_transit' ||
                   status == 'Accepted');
-          final assignedPartner = (o['current_assigned_partner_id'] ?? '').toString().trim().toLowerCase();
-          final assignedDigits = assignedPartner.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
           final myPId = pId.trim().toLowerCase();
           final myDigits = myPId.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
-          final bool isAssignedToMe = assignedPartner.isNotEmpty && (
-              assignedPartner == myPId ||
-              (myDigits.isNotEmpty && assignedDigits.isNotEmpty && myDigits == assignedDigits)
-          );
           final List declinedList = (o['declined_partners'] as List?)
               ?.map((e) => e.toString().toLowerCase().trim())
               .toList() ?? [];
           final bool isDeclinedInBackend = declinedList.contains(myPId) ||
               (myDigits.isNotEmpty && declinedList.any((d) => d.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '') == myDigits));
-
-          if (isAssignedToMe && !isDeclinedInBackend && (_declinedOrderIds.contains(oId) || savedDeclined.contains(oId))) {
-            _declinedOrderIds.remove(oId);
-            savedDeclined.remove(oId);
-            await prefs.setStringList('partner_declined_order_ids', savedDeclined);
-            await prefs.remove('order_${oId}_status');
-          }
 
           final isDeclined = !isAccepted &&
               (_declinedOrderIds.contains(oId) ||
@@ -3433,14 +3420,12 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
       }
     });
 
-    // Broadcast live location to backend (every 4s + instant on 15m move); order status/cancel via Socket.IO + fallback
+    // Broadcast live location to customer in real-time (every 2s over WebSocket + instant on 8m move)
     _broadcastLocation();
     _checkOrderCancelled();
     _trackingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       _trackingTickCount++;
-      if (_trackingTickCount % 2 == 0) {
-        _broadcastLocation();
-      }
+      _broadcastLocation();
       if (!SocketService.instance.isConnected || (_trackingTickCount % 4 == 0)) {
         _checkOrderCancelled();
       }
@@ -3542,14 +3527,14 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
     _gpsStreamSubscription = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.high,
-        distanceFilter: 15,
+        distanceFilter: 8,
       ),
     ).listen((Position pos) {
       if (mounted) {
         final newLoc = LatLng(pos.latitude, pos.longitude);
         final dLat = (newLoc.latitude - _driverLocation.latitude).abs();
         final dLng = (newLoc.longitude - _driverLocation.longitude).abs();
-        if (dLat > 0.0001 || dLng > 0.0001) {
+        if (dLat > 0.00005 || dLng > 0.00005) {
           setState(() {
             _driverLocation = newLoc;
           });
@@ -3570,13 +3555,27 @@ class _DeliveryNavigationMapPageState extends State<DeliveryNavigationMapPage> {
   }
 
   void _broadcastLocation() {
+    final pId = _partnerId ?? 'DP001';
+    // Prefer direct WebSocket streaming (~20ms to customer map; backend persists async to MongoDB)
+    final bool emittedViaSocket = SocketService.instance.emitTrackingUpdate(
+      partnerId: pId,
+      orderId: widget.order.orderId,
+      latitude: _driverLocation.latitude,
+      longitude: _driverLocation.longitude,
+      heading: 45.0,
+      speed: 25.0,
+      status: 'in_transit',
+      isOnline: true,
+    );
+    if (emittedViaSocket) return;
+
     if (_isBroadcasting) return;
     _isBroadcasting = true;
     http.post(
       ApiConfig.trackingUpdate,
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode({
-        'partner_id': _partnerId ?? 'DP001',
+        'partner_id': pId,
         'order_id': widget.order.orderId,
         'latitude': _driverLocation.latitude,
         'longitude': _driverLocation.longitude,

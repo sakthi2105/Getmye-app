@@ -1185,7 +1185,8 @@ router.post('/decline', async (req, res) => {
       return res.status(400).json({ error: 'order_id is required' });
     }
 
-    const order = await Order.findOne({ order_id });
+    const rawOrderId = order_id.toString().trim();
+    const order = await Order.findOne({ order_id: { $in: buildOrderIdVariants(rawOrderId) } });
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
     if (order.status !== 'pending') {
@@ -1197,14 +1198,12 @@ router.post('/decline', async (req, res) => {
     }
 
     const pId = (partner_id || 'DP001').toString().trim();
-    if (!order.declined_partners) order.declined_partners = [];
-    if (!isPartnerInList(pId, order.declined_partners)) {
-      order.declined_partners.push(pId);
-    }
+    // Collect ALL variants of this partner's ID so MongoDB $nin in /pending always excludes them immediately
+    const declinedVariantSet = new Set(buildPartnerIdVariants(pId));
+    declinedVariantSet.add(pId);
     if (order.current_assigned_partner_id && partnerIdsMatch(order.current_assigned_partner_id, pId)) {
-      if (!isPartnerInList(order.current_assigned_partner_id, order.declined_partners)) {
-        order.declined_partners.push(order.current_assigned_partner_id);
-      }
+      buildPartnerIdVariants(order.current_assigned_partner_id).forEach((v) => declinedVariantSet.add(v));
+      declinedVariantSet.add(order.current_assigned_partner_id);
     }
     try {
       const dpDoc = await DeliveryPerson.findOne({
@@ -1213,12 +1212,48 @@ router.post('/decline', async (req, res) => {
           { mobile_number: { $in: buildPhoneVariants(pId) } }
         ]
       }).select('DP_id').lean();
-      if (dpDoc && dpDoc.DP_id && !isPartnerInList(dpDoc.DP_id, order.declined_partners)) {
-        order.declined_partners.push(dpDoc.DP_id);
+      if (dpDoc && dpDoc.DP_id) {
+        buildPartnerIdVariants(dpDoc.DP_id).forEach((v) => declinedVariantSet.add(v));
+        declinedVariantSet.add(dpDoc.DP_id);
       }
     } catch (_) { }
-    order.declined_by = pId;
-    order.decline_reason = decline_reason || 'Partner declined';
+    const declinedVariants = Array.from(declinedVariantSet).filter(Boolean);
+
+    // Atomically persist decline & clear current_assigned_partner_id FIRST
+    // so concurrent /pending polls or background reassignment can NEVER re-offer this order to this partner!
+    const wasAssignedToDecliner = Boolean(
+      order.current_assigned_partner_id && partnerIdsMatch(order.current_assigned_partner_id, pId)
+    );
+    const immediateUpdate = {
+      $addToSet: { declined_partners: { $each: declinedVariants } },
+      $set: {
+        declined_by: pId,
+        decline_reason: decline_reason || 'Partner declined',
+        ...(wasAssignedToDecliner ? { current_assigned_partner_id: null, assignment_expires_at: null } : {})
+      }
+    };
+    const updatedAfterDecline = await Order.findOneAndUpdate(
+      { _id: order._id, status: 'pending' },
+      immediateUpdate,
+      { returnDocument: 'after' }
+    );
+    if (!updatedAfterDecline) {
+      const fresh = await Order.findById(order._id).lean();
+      return res.json({
+        success: true,
+        message: `Order is not pending (current status: ${fresh?.status || 'unknown'})`,
+        order: fresh || order
+      });
+    }
+    Object.assign(order, {
+      declined_partners: updatedAfterDecline.declined_partners,
+      declined_by: updatedAfterDecline.declined_by,
+      decline_reason: updatedAfterDecline.decline_reason,
+      current_assigned_partner_id: updatedAfterDecline.current_assigned_partner_id,
+      assignment_expires_at: updatedAfterDecline.assignment_expires_at
+    });
+    // Notify partner socket immediately to dismiss any ringing alarm/popup
+    emitPartnerOrderUnassigned(pId, { order_id: order.order_id, reason: 'declined' });
 
     // Mark current partner offer in history as declined
     if (order.assignment_history && order.assignment_history.length > 0) {
@@ -1322,14 +1357,33 @@ router.post('/decline', async (req, res) => {
           }
         }
       }
-      await order.save();
+      const finalReassignSet = {
+        current_assigned_partner_id: order.current_assigned_partner_id,
+        assignment_expires_at: order.assignment_expires_at,
+        assignment_history: order.assignment_history || []
+      };
+      if (order.status === 'cancelled') {
+        Object.assign(finalReassignSet, {
+          status: 'cancelled',
+          cancel_reason: order.cancel_reason,
+          cancelled_at: order.cancelled_at,
+          cancelled_by: order.cancelled_by
+        });
+      }
+      await Order.findOneAndUpdate(
+        { _id: order._id, status: 'pending' },
+        {
+          $set: finalReassignSet,
+          $addToSet: { declined_partners: { $each: declinedVariants } }
+        },
+        { returnDocument: 'after' }
+      );
     } finally {
       if (nextPartner && nextPartner.partner_id) {
         releasePartnerReservation(nextPartner.partner_id, order.order_id);
       }
     }
 
-    emitPartnerOrderUnassigned(pId, { order_id: order.order_id, reason: 'declined' });
     if (nextPartner && nextPartner.partner_id) {
       const blockState = await getPartnerAcceptBlockState(nextPartner.partner_id, {
         excludeOrderId: order.order_id
@@ -1501,37 +1555,56 @@ router.post('/verify-delivery-otp', async (req, res) => {
       return res.status(400).json({ error: 'order_id and entered_otp are required' });
     }
 
-    const order = await Order.findOne({ order_id: { $in: buildOrderIdVariants(order_id) } });
-    if (!order) {
+    const existing = await Order.findOne({ order_id: { $in: buildOrderIdVariants(order_id) } })
+      .select('-messages -assignment_history')
+      .lean();
+    if (!existing) {
       return res.status(404).json({ error: 'Order not found' });
     }
 
-    if (order.status === 'cancelled') {
+    if (existing.status === 'cancelled') {
       return res.status(400).json({
         success: false,
         cancelled: true,
         error: 'ORDER_CANCELLED',
-        message: order.cancel_reason || 'Order was cancelled by customer'
+        message: existing.cancel_reason || 'Order was cancelled by customer'
       });
     }
 
     // Idempotent guard: if already delivered (e.g. client retry after slow response), return 200 without duplicating side effects
-    if (order.status === 'delivered' || order.status === 'completed') {
-      emitOrderStatusUpdated(order, { event: 'delivered', skipFcm: true });
-      return res.json({ success: true, already_delivered: true, message: 'Order already delivered.', order });
+    if (existing.status === 'delivered' || existing.status === 'completed') {
+      emitOrderStatusUpdated(existing, { event: 'delivered', skipFcm: true });
+      return res.json({ success: true, already_delivered: true, message: 'Order already delivered.', order: existing });
     }
 
-    if (order.cod_otp && order.cod_otp.toString().trim() !== entered_otp.toString().trim()) {
+    if (existing.cod_otp && existing.cod_otp.toString().trim() !== entered_otp.toString().trim()) {
       return res.status(400).json({ success: false, error: 'Incorrect delivery OTP' });
     }
 
-    order.status = 'delivered';
-    order.delivered_at = new Date();
-    order.payment_status = 'success';
-    if (payment_method && (!order.payment_method || order.payment_method === 'Pending')) {
-      order.payment_method = payment_method;
+    const updateSet = {
+      status: 'delivered',
+      delivered_at: new Date(),
+      payment_status: 'success'
+    };
+    if (payment_method && (!existing.payment_method || existing.payment_method === 'Pending')) {
+      updateSet.payment_method = payment_method;
     }
-    await order.save();
+
+    // Atomic update avoids full-document Mongoose validation & dirty diff overhead
+    const order = await Order.findOneAndUpdate(
+      { _id: existing._id, status: { $nin: ['delivered', 'completed', 'cancelled'] } },
+      { $set: updateSet },
+      { returnDocument: 'after', projection: '-messages -assignment_history' }
+    ).lean();
+
+    if (!order) {
+      const latest = await Order.findById(existing._id).select('-messages -assignment_history').lean();
+      if (latest && (latest.status === 'delivered' || latest.status === 'completed')) {
+        emitOrderStatusUpdated(latest, { event: 'delivered', skipFcm: true });
+        return res.json({ success: true, already_delivered: true, message: 'Order already delivered.', order: latest });
+      }
+      return res.status(400).json({ success: false, cancelled: true, error: 'ORDER_CANCELLED', message: 'Order was cancelled.' });
+    }
 
     // Emit socket + FCM and respond immediately so customer sees completion instantly even during peak load
     emitOrderStatusUpdated(order, { event: 'delivered' });
@@ -1560,7 +1633,7 @@ router.post('/verify-delivery-otp', async (req, res) => {
             if (order.partner_id) {
               const LiveLocation = require('../models/LiveLocation');
               await LiveLocation.updateMany(
-                { partner_id: order.partner_id },
+                { partner_id: { $in: buildPartnerIdVariants(order.partner_id) } },
                 { status: 'idle', order_id: null, last_updated: new Date() }
               );
             }
@@ -1944,37 +2017,90 @@ router.post('/cancel', async (req, res) => {
   }
 });
 
-// GET /api/order/partner/:partner_id - Get all orders handled by delivery partner (delivery history)
-// GET /api/order/partner/:partner_id - Get all orders handled by delivery partner (delivery history) with pagination
+// Short-lived in-memory cache mapping raw partnerId -> expanded DP_id/mobile variants
+// to avoid hitting DeliveryPerson collection on every history filter request.
+const _partnerVariantCache = new Map();
+const PARTNER_VARIANT_CACHE_TTL_MS = 10 * 60 * 1000;
+
+async function resolvePartnerMatchListCached(partnerId) {
+  const key = partnerId.toLowerCase();
+  const cached = _partnerVariantCache.get(key);
+  if (cached && Date.now() - cached.ts < PARTNER_VARIANT_CACHE_TTL_MS) {
+    return cached.list;
+  }
+
+  const partnerMatchSet = new Set(buildPartnerIdVariants(partnerId));
+  buildPhoneVariants(partnerId).forEach((v) => partnerMatchSet.add(v));
+  try {
+    const dpDoc = await DeliveryPerson.findOne({
+      $or: [
+        { DP_id: { $in: buildPartnerIdVariants(partnerId) } },
+        { mobile_number: { $in: buildPhoneVariants(partnerId) } }
+      ]
+    }).select('DP_id mobile_number').lean();
+    if (dpDoc) {
+      if (dpDoc.DP_id) buildPartnerIdVariants(dpDoc.DP_id).forEach((v) => partnerMatchSet.add(v));
+      if (dpDoc.mobile_number) buildPhoneVariants(dpDoc.mobile_number).forEach((v) => partnerMatchSet.add(v));
+    }
+  } catch (_) {}
+
+  const list = Array.from(partnerMatchSet);
+  _partnerVariantCache.set(key, { list, ts: Date.now() });
+  return list;
+}
+
+// GET /api/order/partner/:partner_id - Get all orders handled by delivery partner (delivery history) with fast indexed date filters
 router.get('/partner/:partner_id', async (req, res) => {
   try {
     const partnerId = (req.params.partner_id || '').trim();
     const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 50));
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit) || 100));
     const skip = (page - 1) * limit;
+    const startDateRaw = req.query.start_date ? new Date(req.query.start_date.toString()) : null;
+    const endDateRaw = req.query.end_date ? new Date(req.query.end_date.toString()) : null;
+    const hasValidStart = startDateRaw && !isNaN(startDateRaw.getTime());
+    const hasValidEnd = endDateRaw && !isNaN(endDateRaw.getTime());
 
-    // Build resilient query strictly for this partner
-    let query;
+    // Build indexed query strictly for this partner (cached DP_id + mobile variants)
+    const conditions = [];
     if (!partnerId || partnerId === 'all') {
-      query = { status: { $in: ['delivered', 'cancelled', 'in_transit', 'picked_up', 'bill_sent', 'purchasing_food', 'accepted', 'queued_accepted'] } };
+      conditions.push({ status: { $in: ['delivered', 'completed', 'cancelled', 'in_transit', 'picked_up', 'bill_sent', 'purchasing_food', 'accepted', 'queued_accepted'] } });
     } else {
-      query = {
-        partner_id: { $in: buildPartnerIdVariants(partnerId) }
-      };
+      const partnerMatchList = await resolvePartnerMatchListCached(partnerId);
+      conditions.push({ partner_id: { $in: partnerMatchList } });
     }
 
-    // High performance projection: select only lightweight metadata fields (skip massive base64 images)
-    const projection = 'order_id user_id customer_name customer_phone delivery_address item_name quantity budget partner_id partner_name partner_phone status queued_behind_order_id is_batch_order decline_reason delivery_fee item_total tip_amount grand_total payment_method payment_status cancel_reason accepted_at item_added_at bill_sent_at delivery_fee_locked_at arrived_at_customer_at picked_up_at delivered_at cod_otp price_range price_range_status created_at updated_at items';
+    if (hasValidStart || hasValidEnd) {
+      const range = {};
+      if (hasValidStart) range.$gte = startDateRaw;
+      if (hasValidEnd) range.$lte = endDateRaw;
+      conditions.push({
+        $or: [
+          { delivered_at: range },
+          { cancelled_at: range },
+          { created_at: range },
+          { updated_at: range }
+        ]
+      });
+    }
 
-    let orders = await Order.find(query)
+    const query = conditions.length === 1 ? conditions[0] : { $and: conditions };
+
+    // Slim list projection (~70% smaller JSON payload); full items & bill images load on order tap
+    const projection = 'order_id customer_name customer_phone delivery_address item_name quantity budget partner_id status is_welcome_offer order_type delivery_fee item_total tip_amount grand_total payment_method payment_status cancel_reason cancelled_by cancelled_at delivered_at created_at updated_at';
+
+    const orders = await Order.find(query)
       .select(projection)
-      .sort({ _id: -1 })
+      .sort({ created_at: -1 })
       .skip(skip)
       .limit(limit)
-      .allowDiskUse(true)
       .lean();
 
-    const total = await Order.countDocuments(query);
+    // Avoid redundant countDocuments query when result fits within the requested page limit
+    const total = orders.length < limit
+      ? skip + orders.length
+      : await Order.countDocuments(query);
+
     res.json({
       success: true,
       page,
@@ -1996,6 +2122,7 @@ const handleGetOrder = async (req, res) => {
     const order = await Order.findOne({
       order_id: { $in: buildOrderIdVariants(rawId) }
     })
+      .select('-messages -assignment_history')
       .lean();
     if (!order) return res.status(404).json({ error: 'Order not found' });
     const enrichedOrder = await enrichOrderWithPartner(order, req);
@@ -2023,24 +2150,26 @@ const handlePostOrderMessage = async (req, res) => {
       return res.status(400).json({ error: 'sender and text are required' });
     }
     const rawId = (req.params.order_id || '').toString().trim();
-    const order = await Order.findOne({
-      order_id: { $in: buildOrderIdVariants(rawId) }
-    });
-    if (!order) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
     const newMsg = {
       sender,
-      sender_name: sender_name || (sender === 'customer' ? order.customer_name : (order.partner_name || 'Delivery Partner')),
+      sender_name: sender_name || (sender === 'customer' ? 'Customer' : 'Delivery Partner'),
       text,
       time: time || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       timestamp: new Date()
     };
-    if (!order.messages) order.messages = [];
-    order.messages.push(newMsg);
-    await order.save();
+    const order = await Order.findOneAndUpdate(
+      { order_id: { $in: buildOrderIdVariants(rawId) } },
+      { $push: { messages: newMsg } },
+      {
+        returnDocument: 'after',
+        projection: 'order_id user_id customer_phone partner_id customer_name partner_name messages'
+      }
+    ).lean();
+    if (!order) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
     emitOrderMessage(order.order_id, newMsg, order);
-    res.json({ success: true, message: newMsg, messages: order.messages });
+    res.json({ success: true, message: newMsg, messages: order.messages || [] });
   } catch (err) {
     console.error('Error posting order message:', err);
     res.status(500).json({ error: 'Failed to post message' });

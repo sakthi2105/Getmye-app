@@ -751,6 +751,7 @@ async function checkAndReassignExpiredOrders() {
               : (stats.all_busy ? 'all_busy' : 'no_partner_available');
 
             // Atomically cancel only if still pending & unassigned so a concurrent partner accept is never overwritten
+            // Use $addToSet for declined_partners/timed_out_partners so concurrent declines are preserved
             const cancelledOrderDoc = await Order.findOneAndUpdate(
               { _id: order._id, status: 'pending', partner_id: null },
               {
@@ -761,9 +762,11 @@ async function checkAndReassignExpiredOrders() {
                   assignment_expires_at: null,
                   cancelled_at: now,
                   cancelled_by: 'system_no_partner',
-                  declined_partners: order.declined_partners || [],
-                  timed_out_partners: order.timed_out_partners || [],
                   assignment_history: order.assignment_history || []
+                },
+                $addToSet: {
+                  declined_partners: { $each: order.declined_partners || [] },
+                  timed_out_partners: { $each: order.timed_out_partners || [] }
                 }
               },
               { returnDocument: 'after' }
@@ -845,7 +848,31 @@ async function checkAndReassignExpiredOrders() {
           }
         }
         if (order.status !== 'cancelled') {
-          await order.save();
+          // Guard against overwriting a concurrent decline that happened while choosing nextPartner
+          const saveFilter = { _id: order._id, status: 'pending' };
+          if (nextPartner && nextPartner.partner_id) {
+            saveFilter.declined_partners = { $nin: buildPartnerIdVariants(nextPartner.partner_id) };
+          }
+          const savedDoc = await Order.findOneAndUpdate(
+            saveFilter,
+            {
+              $set: {
+                current_assigned_partner_id: order.current_assigned_partner_id,
+                assignment_expires_at: order.assignment_expires_at,
+                assignment_history: order.assignment_history || []
+              },
+              $addToSet: {
+                timed_out_partners: { $each: order.timed_out_partners || [] }
+              }
+            },
+            { returnDocument: 'after' }
+          );
+          if (!savedDoc) {
+            // Concurrent decline or accept won the race; do not re-emit stale partner offer
+            console.log(`🛡️ [Order Dispatch] Skipped stale reassign save for ${order.order_id} (concurrent decline/accept).`);
+            continue;
+          }
+          order = savedDoc;
         }
         reassignedCount++;
 

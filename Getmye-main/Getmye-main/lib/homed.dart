@@ -467,8 +467,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       final bool socketLive = SocketService.instance.isConnected;
       if (isOnline) {
         if (activeDeliveryOrder != null) {
-          // Active delivery in progress: keep 4-second live GPS HTTP tracking for customer map
-          if (_pollCount % 4 == 0) {
+          // Active delivery in progress: stream live GPS via WebSocket (every 2s, HTTP fallback if socket drops)
+          if (_pollCount % 2 == 0) {
             _updateLiveLocationToBackend();
           }
         } else if (socketLive) {
@@ -608,6 +608,19 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
       if (pos != null) _lastKnownPosition = pos;
       final lat = _lastKnownPosition?.latitude ?? 10.9601;
       final lng = _lastKnownPosition?.longitude ?? 79.3845;
+      final String statusStr = activeDeliveryOrder != null ? 'delivering' : 'idle';
+      final String? activeOrderId = activeDeliveryOrder?['order_id']?.toString();
+      final bool emittedViaSocket = SocketService.instance.emitTrackingUpdate(
+        partnerId: pId,
+        orderId: activeOrderId,
+        latitude: lat,
+        longitude: lng,
+        status: statusStr,
+        isOnline: isOnline,
+      );
+      if (emittedViaSocket && activeDeliveryOrder != null) {
+        return;
+      }
       await http.post(
         ApiConfig.trackingUpdate,
         headers: {'Content-Type': 'application/json'},
@@ -616,8 +629,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
           'latitude': lat,
           'longitude': lng,
           'is_online': isOnline,
-          'status': activeDeliveryOrder != null ? 'delivering' : 'idle',
-          'order_id': activeDeliveryOrder?['order_id'],
+          'status': statusStr,
+          'order_id': activeOrderId,
         }),
       ).timeout(const Duration(seconds: 3));
     } catch (_) {
@@ -1135,13 +1148,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
 
                 final bool isDeclinedInBackend = declinedList.any((d) => _isPartnerIdEqual(d, pId));
 
-                // If backend reassigned or looped back the order to me, clear previous local decline & silence state!
-                if (isAssignedToMe && !isDeclinedInBackend && declinedIds.contains(id)) {
-                  declinedIds.remove(id);
-                  prefs.setStringList('partner_declined_order_ids', declinedIds);
-                  AlarmService.clearOrderSilenced(id);
-                }
-
+                // Never clear a partner's local decline just because a stale poll/socket still lists them
+                // (that caused declined orders to immediately pop back up while /decline was in flight!).
                 final bool isDeclined = declinedIds.contains(id) || isDeclinedInBackend;
                 final bool isSameAsActive =
                     (partnerActiveId != null && partnerActiveId.isNotEmpty && id == partnerActiveId) ||
@@ -1312,8 +1320,13 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                 _currentIncomingModalOrderId = null;
                 try {
                   final prefs = await SharedPreferences.getInstance();
+                  final declined = prefs.getStringList('partner_declined_order_ids') ?? [];
+                  if (!declined.contains(orderId)) {
+                    declined.add(orderId);
+                    await prefs.setStringList('partner_declined_order_ids', declined);
+                  }
                   final pId = prefs.getString('d_id') ?? prefs.getString('partner_id') ?? 'DP001';
-                  http.post(
+                  await http.post(
                     ApiConfig.orderDecline,
                     headers: {'Content-Type': 'application/json'},
                     body: jsonEncode({
@@ -1321,9 +1334,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
                       'decline_reason': 'Partner offer timed out',
                       'partner_id': pId,
                     }),
-                  ).catchError((_) => http.Response('', 500));
+                  ).timeout(const Duration(seconds: 6)).catchError((_) => http.Response('', 500));
                 } catch (_) {}
-                _checkPendingOrders();
+                _checkPendingOrders(forceResync: true);
               }
             });
 
@@ -2365,12 +2378,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
     String todayDelivKey,
   ) async {
     try {
-      final res = await http.get(ApiConfig.orderPartner(partnerId)).timeout(const Duration(seconds: 5));
+      final res = await http.get(ApiConfig.orderPartner(partnerId, limit: 500)).timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final List orders = data['orders'] ?? [];
         final now = DateTime.now();
-        final todayStr = "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
 
         int deliveredCount = 0;
         int todayDeliveredCount = 0;
@@ -2378,16 +2390,21 @@ class _DeliveryHomePageState extends State<DeliveryHomePage> {
         double todayEarn = 0.0;
 
         for (final o in orders) {
-          final st = (o['status'] ?? '').toString().toLowerCase();
-          if (st == 'delivered') {
+          final st = (o['status'] ?? '').toString().toLowerCase().trim();
+          // Count all delivered/completed orders including offer biryani orders
+          if (st == 'delivered' || st == 'completed' || st.startsWith('delivered')) {
             deliveredCount++;
             final fee = (o['delivery_fee'] != null)
                 ? (double.tryParse(o['delivery_fee'].toString()) ?? 0.0)
                 : 0.0;
             earnings += fee;
 
-            final deliveredAt = o['delivered_at']?.toString() ?? '';
-            if (deliveredAt.startsWith(todayStr)) {
+            final rawDelivered = (o['delivered_at'] ?? o['created_at'] ?? '').toString();
+            final dt = DateTime.tryParse(rawDelivered)?.toLocal();
+            if (dt != null &&
+                dt.year == now.year &&
+                dt.month == now.month &&
+                dt.day == now.day) {
               todayDeliveredCount++;
               todayEarn += fee;
             }

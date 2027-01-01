@@ -77,15 +77,24 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
         final rawMsg = payload['message'];
         if (rawMsg is Map) {
           final incoming = Map<String, dynamic>.from(rawMsg);
-          final inSender = (incoming['sender'] ?? '').toString();
-          final inText = (incoming['text'] ?? '').toString();
-          final inTs = (incoming['timestamp'] ?? '').toString();
-          final alreadyExists = _messages.any((m) =>
-              (m['sender'] ?? '').toString() == inSender &&
-              (m['text'] ?? '').toString() == inText &&
-              ((inTs.isNotEmpty && (m['timestamp'] ?? '').toString() == inTs) ||
-               (m['time'] ?? '').toString() == (incoming['time'] ?? '').toString()));
-          if (!alreadyExists && mounted) {
+          final inSender = (incoming['sender'] ?? '').toString().trim();
+          final inText = (incoming['text'] ?? '').toString().trim();
+          final inTs = (incoming['timestamp'] ?? '').toString().trim();
+          final inTime = (incoming['time'] ?? '').toString().trim();
+          final alreadyExists = _messages.any((m) {
+            final mSender = (m['sender'] ?? '').toString().trim();
+            final mText = (m['text'] ?? '').toString().trim();
+            final mTs = (m['timestamp'] ?? '').toString().trim();
+            final mTime = (m['time'] ?? '').toString().trim();
+            if (mSender != inSender || mText != inText) return false;
+            if (inTs.isNotEmpty && mTs == inTs) return true;
+            if (inTime.isNotEmpty && mTime == inTime) return true;
+            return false;
+          });
+          if (alreadyExists) {
+            return;
+          }
+          if (mounted) {
             setState(() {
               _messages.add(incoming);
               _isLoading = false;

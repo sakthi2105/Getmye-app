@@ -17,10 +17,10 @@ class SocketService {
   String? _joinedPartnerId;
   String? _joinedCustomerId;
   String? _joinedCustomerPhone;
-  String? _joinedOrderId;
+  final Set<String> _joinedOrderIds = <String>{};
   String? _joinedTrackingPartnerId;
 
-  bool get isConnected => _isConnected;
+  bool get isConnected => _isConnected || (_socket?.connected ?? false);
   String? get joinedPartnerId => _joinedPartnerId;
 
   final StreamController<bool> _connectionController =
@@ -82,8 +82,9 @@ class SocketService {
           .setTransports(['websocket', 'polling'])
           .enableAutoConnect()
           .enableReconnection()
-          .setReconnectionDelay(1000)
-          .setReconnectionDelayMax(5000)
+          .setReconnectionDelay(500)
+          .setReconnectionDelayMax(3000)
+          .setTimeout(8000)
           .build(),
     );
 
@@ -93,6 +94,14 @@ class SocketService {
       AlarmService.setSocketConnected(true);
       _rejoinAllRooms();
       debugPrint('🔌 [SocketService] Connected to $targetUrl');
+    });
+
+    socket.onReconnect((_) {
+      _isConnected = true;
+      _connectionController.add(true);
+      AlarmService.setSocketConnected(true);
+      _rejoinAllRooms();
+      debugPrint('🔌 [SocketService] Reconnected to $targetUrl');
     });
 
     socket.onDisconnect((_) {
@@ -166,7 +175,7 @@ class SocketService {
 
   void _rejoinAllRooms() {
     final socket = _socket;
-    if (socket == null || !_isConnected) return;
+    if (socket == null || !isConnected) return;
 
     if (_joinedPartnerId != null && _joinedPartnerId!.isNotEmpty) {
       socket.emit('join_partner', {'partnerId': _joinedPartnerId});
@@ -178,8 +187,10 @@ class SocketService {
         'phone': _joinedCustomerPhone ?? '',
       });
     }
-    if (_joinedOrderId != null && _joinedOrderId!.isNotEmpty) {
-      socket.emit('join_order', {'orderId': _joinedOrderId});
+    for (final orderId in _joinedOrderIds) {
+      if (orderId.isNotEmpty) {
+        socket.emit('join_order', {'orderId': orderId});
+      }
     }
     if (_joinedTrackingPartnerId != null &&
         _joinedTrackingPartnerId!.isNotEmpty) {
@@ -249,7 +260,7 @@ class SocketService {
       _socket?.emit('leave_partner', {'partnerId': _joinedPartnerId});
     }
     _joinedPartnerId = clean;
-    if (_isConnected) {
+    if (isConnected) {
       _socket?.emit('join_partner', {'partnerId': clean});
     }
   }
@@ -260,7 +271,7 @@ class SocketService {
     if (_joinedPartnerId == clean) {
       _joinedPartnerId = null;
     }
-    if (_isConnected) {
+    if (isConnected) {
       _socket?.emit('leave_partner', {'partnerId': clean});
     }
   }
@@ -272,33 +283,26 @@ class SocketService {
     _ensureInitialized();
     _joinedCustomerId = u;
     _joinedCustomerPhone = p;
-    if (_isConnected) {
+    if (isConnected) {
       _socket?.emit('join_customer', {'userId': u, 'phone': p});
     }
   }
 
   void joinOrder(String orderId) {
-    final clean = orderId.trim();
+    final clean = orderId.trim().toUpperCase();
     if (clean.isEmpty) return;
     _ensureInitialized();
-    if (_joinedOrderId != null &&
-        _joinedOrderId!.isNotEmpty &&
-        _joinedOrderId != clean) {
-      _socket?.emit('leave_order', {'orderId': _joinedOrderId});
-    }
-    _joinedOrderId = clean;
-    if (_isConnected) {
+    final bool isNew = _joinedOrderIds.add(clean);
+    if (isConnected && (isNew || _socket?.connected == true)) {
       _socket?.emit('join_order', {'orderId': clean});
     }
   }
 
   void leaveOrder(String orderId) {
-    final clean = orderId.trim();
+    final clean = orderId.trim().toUpperCase();
     if (clean.isEmpty) return;
-    if (_joinedOrderId == clean) {
-      _joinedOrderId = null;
-    }
-    if (_isConnected) {
+    _joinedOrderIds.remove(clean);
+    if (isConnected) {
       _socket?.emit('leave_order', {'orderId': clean});
     }
   }
@@ -307,15 +311,46 @@ class SocketService {
     final clean = partnerId.trim();
     if (clean.isEmpty) return;
     _ensureInitialized();
+    final bool changed = _joinedTrackingPartnerId != clean;
     _joinedTrackingPartnerId = clean;
-    if (_isConnected) {
+    if (isConnected && changed) {
       _socket?.emit('join_tracking_partner', {'partnerId': clean});
     }
   }
 
+  /// Sends live GPS coordinates directly over the open WebSocket for instant
+  /// (~20ms) delivery to the customer map. Returns true if emitted via socket.
+  bool emitTrackingUpdate({
+    required String partnerId,
+    String? orderId,
+    required double latitude,
+    required double longitude,
+    double heading = 0.0,
+    double speed = 0.0,
+    String status = 'in_transit',
+    bool isOnline = true,
+    bool forceDb = false,
+  }) {
+    final clean = partnerId.trim();
+    if (clean.isEmpty || !isConnected) return false;
+    final payload = <String, dynamic>{
+      'partner_id': clean,
+      'order_id': orderId,
+      'latitude': latitude,
+      'longitude': longitude,
+      'heading': heading,
+      'speed': speed,
+      'status': status,
+      'is_online': isOnline,
+      'force_db': forceDb,
+    };
+    _socket?.emit('tracking:update', payload);
+    return true;
+  }
+
   void emitHeartbeat(String partnerId, {double? latitude, double? longitude}) {
     final clean = partnerId.trim();
-    if (clean.isEmpty || !_isConnected) return;
+    if (clean.isEmpty || !isConnected) return;
     final payload = <String, dynamic>{'partnerId': clean};
     if (latitude != null && longitude != null) {
       payload['latitude'] = latitude;

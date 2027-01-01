@@ -923,10 +923,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _socketOrderMsgSub = SocketService.instance.onOrderMessage.listen((
       payload,
     ) {
-      final oid = (payload['order_id'] ?? '').toString();
-      if (mounted && oid.isNotEmpty) {
-        _fetchInOrderChat();
+      final oid = (payload['order_id'] ?? '').toString().trim().toUpperCase();
+      final activeId = (_activePolledOrderId ?? '').trim().toUpperCase();
+      if (!mounted || oid.isEmpty || (activeId.isNotEmpty && oid != activeId)) {
+        return;
       }
+      final rawMsg = payload['message'];
+      if (rawMsg is Map) {
+        final incoming = Map<String, dynamic>.from(rawMsg);
+        final inSender = (incoming['sender'] ?? '').toString();
+        final inText = (incoming['text'] ?? '').toString();
+        final inTs = (incoming['timestamp'] ?? '').toString();
+        final exists = _inOrderChatMessages.any((m) =>
+            (m['sender'] ?? '').toString() == inSender &&
+            (m['text'] ?? '').toString() == inText &&
+            ((inTs.isNotEmpty && (m['timestamp'] ?? '').toString() == inTs) ||
+                (m['time'] ?? '').toString() == (incoming['time'] ?? '').toString()));
+        if (!exists) {
+          setState(() {
+            _inOrderChatMessages = [..._inOrderChatMessages, incoming];
+          });
+          return;
+        }
+      }
+      _fetchInOrderChat();
     });
     _socketTrackingSub = SocketService.instance.onTrackingUpdated.listen((
       payload,
@@ -3023,7 +3043,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: AppColors.primary,
                   ),
                   title: const Text(
-                    "UPI Payment & Wallet",
+                    "Order Payment & Bill",
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
@@ -8794,10 +8814,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_isPaymentPageOpen) return;
       searchPollTick++;
       // Rely on instant Socket.IO order:status_updated events when connected;
-      // keep a lightweight safety fallback (10s before accept, 20s after accept).
+      // keep a lightweight safety fallback (7.5s) in case mobile TCP silently stalls.
       if (SocketService.instance.isConnected) {
-        final int intervalTicks = hasRiderAccepted ? 8 : 4;
-        if (searchPollTick % intervalTicks != 0) {
+        if (searchPollTick % 3 != 0) {
           return;
         }
       }
@@ -8984,8 +9003,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             await p.setString('active_order_status', 'delivered');
             await p.setString('claimed_offer_ist_date', _todayIstDateKey());
             await p.setBool('has_claimed_first_offer', true);
-            if (_hasShownDeliveredScreen) return;
+            final String normDoneId = curOId.trim().toUpperCase();
+            final bool alreadyPresentedGlobally =
+                AppNotificationService.lastDeliveredScreenOrderId == normDoneId;
+            if (_hasShownDeliveredScreen || alreadyPresentedGlobally) return;
             _hasShownDeliveredScreen = true;
+            AppNotificationService.lastDeliveredScreenOrderId = normDoneId;
             _activePolledOrderId = null;
             if (mounted) {
               setState(() {
@@ -9005,7 +9028,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final String payMethod =
                   order['payment_method']?.toString() ?? 'Payment Successful';
 
-              Navigator.push(
+              Navigator.pushAndRemoveUntil(
                 context,
                 MaterialPageRoute(
                   builder:
@@ -9018,6 +9041,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         isDeliveryPartner: false,
                       ),
                 ),
+                (route) => false,
               );
             }
             return;

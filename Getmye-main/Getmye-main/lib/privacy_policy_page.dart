@@ -85,7 +85,7 @@ class PrivacyPolicyPage extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    "We are committed to protecting your personal data and ensuring transparent data practices. This policy outlines how GetMye collects, uses, and safeguards your information.",
+                    "We are committed to protecting your personal data and ensuring transparent data practices. This policy outlines how GetMye, a product of Coderead Software Training Academy Private Limited, collects, uses, and safeguards your information.",
                     style: TextStyle(
                       fontSize: 13,
                       color: AppColors.textSecondary,
@@ -162,6 +162,7 @@ class PrivacyPolicyPage extends StatelessWidget {
                     ),
                   ),
                   SizedBox(height: 8),
+                  Text("Legal Entity: Coderead Software Training Academy Private Limited", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   Text("App: GetMye", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   Text("Contact Person: Sivasakthi", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   Text("Email: sivasakthi@coderead.in", style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),

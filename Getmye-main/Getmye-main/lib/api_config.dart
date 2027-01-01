@@ -66,7 +66,25 @@ class ApiConfig {
     }
     return uri;
   }
-  static Uri orderPartner(String partnerId) => Uri.parse('$baseUrl/api/order/partner/$partnerId');
+  static Uri orderPartner(
+    String partnerId, {
+    DateTime? startDate,
+    DateTime? endDate,
+    int? limit,
+  }) {
+    final uri = Uri.parse('$baseUrl/api/order/partner/$partnerId');
+    final params = <String, String>{};
+    if (startDate != null) {
+      params['start_date'] = startDate.toUtc().toIso8601String();
+    }
+    if (endDate != null) {
+      params['end_date'] = endDate.toUtc().toIso8601String();
+    }
+    if (limit != null && limit > 0) {
+      params['limit'] = limit.toString();
+    }
+    return params.isNotEmpty ? uri.replace(queryParameters: params) : uri;
+  }
   static Uri get orderCancel => Uri.parse('$baseUrl/api/order/cancel');
   static Uri get orderArrivedAtLocation => Uri.parse('$baseUrl/api/order/arrived-at-location');
   static Uri orderMessages(String orderId) => Uri.parse('$baseUrl/api/order/$orderId/messages');

@@ -3,7 +3,7 @@
 **Effective Date:** October 15, 2026  
 **Last Updated:** October 15, 2026
 
-Welcome to **GetMye** ("we," "our," or "us"). We are committed to protecting your privacy and ensuring your personal information is handled in a safe and responsible manner. This Privacy Policy outlines how we collect, use, disclose, and safeguard your information when you use our mobile application (**GetMye**) and related backend services.
+Welcome to **GetMye**, a product of **Coderead Software Training Academy Private Limited** ("we," "our," or "us"). We are committed to protecting your privacy and ensuring your personal information is handled in a safe and responsible manner. This Privacy Policy outlines how we collect, use, disclose, and safeguard your information when you use our mobile application (**GetMye**) and related backend services.
 
 Please read this Privacy Policy carefully. By downloading, installing, accessing, or using GetMye, you agree to the collection and use of information in accordance with this policy.
 
@@ -90,7 +90,8 @@ We may update our Privacy Policy periodically to reflect changes in our practice
 
 If you have questions, concerns, or grievances regarding this Privacy Policy or our data handling practices, please contact our Grievance Officer:
 
-- **Entity / App Name:** GetMye
+- **Legal Entity:** Coderead Software Training Academy Private Limited
+- **App Name:** GetMye
 - **Contact Person:** Sivasakthi
 - **Email:** [sivasakthi@coderead.in](mailto:sivasakthi@coderead.in)
 - **Phone:** [+91 9344701545](tel:+919344701545)

@@ -30,6 +30,9 @@ class AppNotificationService {
   static bool isPartnerDashboardActive = false;
   static bool isAppInForeground = true;
   static bool _socketListenersAttached = false;
+  // Shared guard so PaymentPage and HomePage never stack duplicate completion screens
+  // and whichever listener receives 'delivered' first always shows the screen immediately.
+  static String? lastDeliveredScreenOrderId;
 
   static Timer? _globalChatPollingTimer;
   static int _lastCustomerNotifPollMs = 0;
@@ -977,7 +980,10 @@ class AppNotificationService {
     });
 
     SocketService.instance.onOrderStatusUpdated.listen((payload) async {
-      await checkAndNotifyCustomerOrderStatus();
+      final rawOrder = payload['order'];
+      final preloadedOrder =
+          rawOrder is Map ? Map<String, dynamic>.from(rawOrder) : null;
+      await checkAndNotifyCustomerOrderStatus(preloadedOrder: preloadedOrder);
     });
 
     SocketService.instance.onCustomerPartnerAvailable.listen((payload) async {
@@ -1558,9 +1564,17 @@ class AppNotificationService {
     }
   }
 
-  static Future<void> checkAndNotifyCustomerOrderStatus() async {
-    if (_isPollingCustomerOrder) return;
-    _isPollingCustomerOrder = true;
+  static Future<void> checkAndNotifyCustomerOrderStatus({
+    Map<String, dynamic>? preloadedOrder,
+  }) async {
+    final String preloadedStatus =
+        (preloadedOrder?['status'] ?? '').toString().toLowerCase().trim();
+    final bool isTerminalPreload =
+        preloadedStatus == 'delivered' ||
+        preloadedStatus == 'completed' ||
+        preloadedStatus == 'cancelled';
+    if (_isPollingCustomerOrder && !isTerminalPreload) return;
+    if (!isTerminalPreload) _isPollingCustomerOrder = true;
     try {
       final prefs = await SharedPreferences.getInstance();
       final bool isLoggedIn = prefs.getBool('is_logged_in') ?? false;
@@ -1568,6 +1582,95 @@ class AppNotificationService {
 
       final String accountType = prefs.getString('account_type') ?? 'customer';
       if (accountType != 'customer') return;
+
+      // Fast-path when Socket.IO already pushed the order payload (no extra HTTP GET needed)
+      if (preloadedOrder != null) {
+        final String preloadedOrderId =
+            (preloadedOrder['order_id'] ?? prefs.getString('active_order_id') ?? '')
+                .toString()
+                .trim();
+        if (preloadedOrderId.isNotEmpty) {
+          final st = preloadedStatus;
+          final pName =
+              (preloadedOrder['partner_name'] != null &&
+                      preloadedOrder['partner_name'].toString().trim().isNotEmpty)
+                  ? preloadedOrder['partner_name'].toString().trim()
+                  : 'Delivery Partner';
+          final pPhone =
+              (preloadedOrder['partner_phone'] != null &&
+                      preloadedOrder['partner_phone'].toString().trim().isNotEmpty)
+                  ? preloadedOrder['partner_phone'].toString().trim()
+                  : '';
+
+          if (st == 'delivered' || st == 'completed') {
+            final bool alreadyNotifiedDelivered =
+                prefs.getBool('has_notified_delivered_$preloadedOrderId') ?? false;
+            if (!alreadyNotifiedDelivered) {
+              await prefs.setBool(
+                'has_notified_delivered_$preloadedOrderId',
+                true,
+              );
+              await showOrderDeliveredCustomerNotification(
+                orderId: preloadedOrderId,
+                partnerName: pName,
+              );
+            }
+            await AlarmService.stopCustomerOrderListeningService();
+            return;
+          } else if (st == 'cancelled') {
+            await AlarmService.stopCustomerOrderListeningService();
+            return;
+          } else if (st == 'accepted' ||
+              st == 'purchasing_food' ||
+              st == 'bill_sent' ||
+              st == 'picked_up' ||
+              st == 'in_transit') {
+            final bool alreadyNotifiedAccepted =
+                prefs.getBool('has_notified_partner_accepted_$preloadedOrderId') ??
+                false;
+            if (!alreadyNotifiedAccepted) {
+              await prefs.setBool(
+                'has_notified_partner_accepted_$preloadedOrderId',
+                true,
+              );
+              await prefs.setBool('active_order_partner_accepted', true);
+              await prefs.setString('active_order_status', st);
+              await prefs.setString('active_order_partner_name', pName);
+              if (pPhone.isNotEmpty) {
+                await prefs.setString('active_order_partner_phone', pPhone);
+              }
+              await showOrderAcceptedNotification(
+                orderId: preloadedOrderId,
+                partnerName: pName,
+                partnerPhone: pPhone,
+              );
+            }
+            if (st == 'bill_sent' &&
+                ((preloadedOrder['bill_confirmed'] == true) ||
+                    (preloadedOrder['bill_image_url'] != null &&
+                        preloadedOrder['bill_image_url'].toString().trim().isNotEmpty) ||
+                    (preloadedOrder['bill_images'] is List &&
+                        (preloadedOrder['bill_images'] as List).isNotEmpty))) {
+              final bool alreadyNotifiedBill =
+                  prefs.getBool('has_notified_bill_ack_$preloadedOrderId') ?? false;
+              if (!alreadyNotifiedBill) {
+                await prefs.setBool('has_notified_bill_ack_$preloadedOrderId', true);
+                final num? gTot =
+                    preloadedOrder['grand_total'] ?? preloadedOrder['total_amount'];
+                final List? itms =
+                    preloadedOrder['items'] is List ? preloadedOrder['items'] : null;
+                await showBillAcknowledgementNotification(
+                  orderId: preloadedOrderId,
+                  partnerName: pName,
+                  grandTotal: gTot?.toDouble(),
+                  itemCount: itms?.length,
+                );
+              }
+            }
+            return;
+          }
+        }
+      }
 
       // Check for waiting customer notifications ONLY when waiting for a partner (every 1s for fast alert)
       final bool isWaitingPartner =
@@ -1851,7 +1954,7 @@ class AppNotificationService {
       }
     } catch (_) {
     } finally {
-      _isPollingCustomerOrder = false;
+      if (!isTerminalPreload) _isPollingCustomerOrder = false;
     }
   }
 }

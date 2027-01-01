@@ -13,6 +13,7 @@ if (dns.setDefaultResultOrder) {
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const { createRateLimiter } = require('../utils/rateLimit');
+const { hashPassword, verifyPassword } = require('../utils/password');
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
@@ -449,10 +450,11 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'This email ID is already registered with another account. Please use a different email.' });
     }
     const userId = await getNextSequence('user_id', 'usr_', 3);
+    const hashedPassword = await hashPassword(password);
     const user = await Profile.create({
       user_id: userId,
       mobile_number: cleanMobile,
-      password: password.toString().trim(),
+      password: hashedPassword,
       name: (name || '').trim(),
       email: cleanEmail
     });
@@ -478,16 +480,24 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Mobile number and password are required' });
     }
     const cleanMobile = mobile_number.toString().trim();
-    const user = await Profile.findOne({ mobile_number: cleanMobile });
+    const user = await Profile.findOne({ mobile_number: cleanMobile }).select('+password');
     if (!user) {
       return res.status(404).json({ error: 'Account not found. Please create a new account.' });
     }
-    if (user.password && user.password !== password.toString().trim()) {
-      return res.status(401).json({ error: 'Incorrect password. Please try again.' });
-    }
-    if (!user.password) {
-      // First time password setup for existing users
-      user.password = password.toString().trim();
+    const cleanInputPassword = password.toString().trim();
+    if (user.password) {
+      const { match, needsRehash } = await verifyPassword(cleanInputPassword, user.password);
+      if (!match) {
+        return res.status(401).json({ error: 'Incorrect password. Please try again.' });
+      }
+      // Transparently upgrade legacy plain-text password to salted scrypt hash on login
+      if (needsRehash) {
+        user.password = await hashPassword(cleanInputPassword);
+        await user.save();
+      }
+    } else {
+      // First time password setup for existing users (stored securely as salted scrypt hash)
+      user.password = await hashPassword(cleanInputPassword);
       await user.save();
     }
     const resolvedPic = resolveStoredImageValue(user.profile_picture, { rawBase64Fallback: true });
@@ -726,7 +736,7 @@ router.post('/forgot-password/reset-password', verifyOtpRateLimiter, async (req,
       return res.status(check.status).json({ error: check.error });
     }
 
-    account.password = cleanPass;
+    account.password = await hashPassword(cleanPass);
     account.reset_otp = null;
     account.reset_otp_expires_at = null;
     account.reset_otp_sent_at = null;

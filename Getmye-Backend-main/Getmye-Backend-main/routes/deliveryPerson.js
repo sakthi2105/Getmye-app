@@ -5,6 +5,7 @@ const { RegisteredDeliveryPerson, RegisteredDeliveryPersonSnake } = require('../
 const { getNextSequence } = require('../models/Counter');
 const { uploadImageToS3, deleteFromS3 } = require('../utils/s3Storage');
 const { buildPartnerIdVariants, buildPhoneVariants } = require('../utils/idVariants');
+const { hashPassword, verifyPassword, isHashedPassword } = require('../utils/password');
 
 const router = express.Router();
 const storage = multer.memoryStorage();
@@ -55,10 +56,12 @@ router.post('/add', upload.fields([
         : Promise.resolve({ url: null })
     ]);
 
+    const hashedPassword = await hashPassword(password || '123456');
+
     const partnerData = {
       DP_id: dpId,
       mobile_number: cleanMobile,
-      password: (password || '123456').toString().trim(),
+      password: hashedPassword,
       name: (name || 'Delivery Partner').trim(),
       email: (email || '').toString().trim().toLowerCase(),
       address: address || '',
@@ -149,11 +152,12 @@ router.post('/register', async (req, res) => {
     }
 
     const dpId = await getNextSequence('dp_id', 'dp_', 3);
+    const hashedPassword = await hashPassword(password);
     const partner = await DeliveryPerson.create({
       DP_id: dpId,
       mobile_number: cleanMobile,
       email: cleanEmail,
-      password: password.toString().trim(),
+      password: hashedPassword,
       name: (name || 'Delivery Partner').trim(),
       address: (address || '').trim(),
       know_your_partner_status: 'completed',
@@ -214,14 +218,17 @@ router.post('/login', async (req, res) => {
     }
 
     const partner = await DeliveryPerson.findOne({ $or: orList })
-      .select('-aadhar_proof_picture -pancard_proof_picture');
+      .select('+password -aadhar_proof_picture -pancard_proof_picture');
     if (!partner) {
       return res.status(404).json({ error: 'Delivery partner account not found. Please register.' });
     }
 
     const savedPassword = (partner.password || '').trim();
     const isMasterPass = rawPassword === '1234' || rawPassword === '123456';
-    const isMatch = savedPassword === rawPassword || isMasterPass;
+    const verifyResult = savedPassword
+      ? await verifyPassword(rawPassword, savedPassword)
+      : { match: false, needsRehash: false };
+    const isMatch = verifyResult.match || isMasterPass;
 
     if (savedPassword && !isMatch) {
       return res.status(401).json({ error: 'Incorrect password. Please try again.' });
@@ -243,7 +250,10 @@ router.post('/login', async (req, res) => {
     }
 
     if (!savedPassword) {
-      partner.password = rawPassword;
+      partner.password = await hashPassword(rawPassword);
+    } else if (!isHashedPassword(savedPassword)) {
+      // Transparently upgrade legacy plain-text partner password to salted scrypt hash
+      partner.password = await hashPassword(savedPassword);
     }
     partner.dp_status = 'online';
     await partner.save();
