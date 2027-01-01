@@ -43,11 +43,24 @@ class _CustomerBottomNavBarState extends State<CustomerBottomNavBar> {
   void _onItemTapped(BuildContext context, int index) {
     if (index == widget.currentIndex) return;
 
+    if (index == 0) {
+      if (Navigator.canPop(context)) {
+        Navigator.popUntil(context, (route) => route.isFirst);
+      } else {
+        Navigator.pushAndRemoveUntil(
+          context,
+          PageRouteBuilder(
+            pageBuilder: (_, __, ___) => const HomePage(),
+            transitionDuration: Duration.zero,
+          ),
+          (route) => false,
+        );
+      }
+      return;
+    }
+
     Widget destination;
     switch (index) {
-      case 0:
-        destination = const HomePage();
-        break;
       case 1:
         destination = const ProfilePage();
         break;
@@ -61,20 +74,15 @@ class _CustomerBottomNavBarState extends State<CustomerBottomNavBar> {
         destination = const HomePage();
     }
 
-    if (index == 0) {
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (_) => const HomePage()),
-        (route) => false,
-      );
+    final route = PageRouteBuilder(
+      pageBuilder: (_, __, ___) => destination,
+      transitionDuration: Duration.zero,
+    );
+
+    if (widget.currentIndex == 0) {
+      Navigator.push(context, route);
     } else {
-      Navigator.push(
-        context,
-        PageRouteBuilder(
-          pageBuilder: (_, __, ___) => destination,
-          transitionDuration: Duration.zero,
-        ),
-      );
+      Navigator.pushReplacement(context, route);
     }
   }
 

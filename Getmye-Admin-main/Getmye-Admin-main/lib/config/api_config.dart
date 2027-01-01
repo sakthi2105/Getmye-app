@@ -217,6 +217,10 @@ class AdminApiConfig {
   // Scheduled Customer Notifications Endpoints
   static Uri get scheduledNotificationsList => Uri.parse('$_baseUrl/api/scheduled-notifications');
   static Uri get scheduledNotificationsCreate => Uri.parse('$_baseUrl/api/scheduled-notifications');
+  static Uri get scheduledNotificationsRangeCreate =>
+      Uri.parse('$_baseUrl/api/scheduled-notifications/range');
   static Uri scheduledNotificationsDelete(String id) =>
       Uri.parse('$_baseUrl/api/scheduled-notifications/${Uri.encodeComponent(id)}');
+  static Uri scheduledNotificationsBatchDelete(String batchId) =>
+      Uri.parse('$_baseUrl/api/scheduled-notifications/batch/${Uri.encodeComponent(batchId)}');
 }
