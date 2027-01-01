@@ -207,6 +207,14 @@ class _PaymentPageState extends State<PaymentPage> {
   LatLng _customerLocation = const LatLng(10.9601, 79.3845);
   bool _isPollingBackend = false;
 
+  // Delivered orders list & date filter (shown when no active order)
+  bool _isLoadingDeliveredOrders = true;
+  bool _isRefreshingDeliveredOrders = false;
+  List<dynamic> _deliveredOrders = [];
+  dynamic _selectedDeliveredOrder;
+  String _selectedDateFilter = 'all'; // 'all', 'today', 'yesterday', 'custom'
+  DateTime? _customFilterDate;
+
   double get totalAmount => itemTotal + deliveryEarnings + tipAmount;
 
   Future<void> _updateTipAmount(double newTip) async {
@@ -1728,6 +1736,10 @@ class _PaymentPageState extends State<PaymentPage> {
 
 
   void _handleBackNavigation() {
+    if (_selectedDeliveredOrder != null) {
+      setState(() => _selectedDeliveredOrder = null);
+      return;
+    }
     if (Navigator.canPop(context)) {
       Navigator.pop(context);
     } else {
@@ -1795,6 +1807,7 @@ class _PaymentPageState extends State<PaymentPage> {
       onError: _onCashfreeNativeError,
     );
     _loadInitialPrefs();
+    _fetchDeliveredOrders();
     _attachSocketListeners();
     _pollFromBackend();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
@@ -1858,16 +1871,9 @@ class _PaymentPageState extends State<PaymentPage> {
             icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20, color: AppColors.textPrimary),
             onPressed: _handleBackNavigation,
           ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: AppColors.primary),
-            tooltip: 'Refresh Status',
-            onPressed: _pollFromBackend,
-          ),
-        ],
       ),
       body: !isOrderActive
-          ? _buildTryNewOrderView()
+          ? _buildDeliveredOrdersView()
           : (!isPartnerAccepted
               ? _buildWaitingForPartnerView()
               : SingleChildScrollView(
@@ -2113,147 +2119,234 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
-  // 1. Banner State: Try a New Order (Shown before order placed or after order is delivered/completed/cancelled)
-  Widget _buildTryNewOrderView() {
-    return SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+  Future<void> _fetchDeliveredOrders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final mobile = prefs.getString('mobile_number') ?? prefs.getString('user_mobile') ?? '';
+    final userId = prefs.getString('user_id') ?? (mobile.isNotEmpty ? mobile : 'USR-001');
+    final cacheKey = 'cached_delivered_orders_$userId';
+
+    // Load cached delivered orders immediately so UI renders without waiting for network
+    if (_deliveredOrders.isEmpty) {
+      final cachedJson = prefs.getString(cacheKey);
+      if (cachedJson != null && cachedJson.isNotEmpty) {
+        try {
+          final List decoded = jsonDecode(cachedJson);
+          if (mounted) {
+            setState(() {
+              _deliveredOrders = decoded;
+              _isLoadingDeliveredOrders = false;
+            });
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (mounted && _deliveredOrders.isEmpty) {
+      setState(() => _isLoadingDeliveredOrders = true);
+    } else if (mounted) {
+      setState(() => _isRefreshingDeliveredOrders = true);
+    }
+
+    try {
+      final res = await http
+          .get(ApiConfig.orderUser(userId))
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final List orders = data['orders'] ?? [];
+        final delivered = orders.where((o) {
+          final st = (o['status'] ?? '').toString().trim().toLowerCase();
+          return st == 'delivered';
+        }).toList();
+        await prefs.setString(cacheKey, jsonEncode(delivered));
+        if (mounted) {
+          setState(() {
+            _deliveredOrders = delivered;
+            _isLoadingDeliveredOrders = false;
+            _isRefreshingDeliveredOrders = false;
+          });
+        }
+        return;
+      }
+    } catch (e) {
+      debugPrint("Error fetching delivered orders: $e");
+    }
+
+    if (mounted) {
+      setState(() {
+        _isLoadingDeliveredOrders = false;
+        _isRefreshingDeliveredOrders = false;
+      });
+    }
+  }
+
+  String _formatHistoryDateTime(dynamic dateVal) {
+    if (dateVal == null) return "Recent Order";
+    try {
+      final dt = DateTime.parse(dateVal.toString()).toLocal();
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      final mName = months[dt.month - 1];
+      final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+      final m = dt.minute.toString().padLeft(2, '0');
+      final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+      return "${dt.day.toString().padLeft(2, '0')} $mName ${dt.year}, $h:$m $ampm";
+    } catch (_) {
+      return dateVal.toString();
+    }
+  }
+
+  String _formatShortDate(DateTime dt) {
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return "${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}";
+  }
+
+  bool _isSameCalendarDay(DateTime a, DateTime b) {
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+  }
+
+  List<dynamic> _getFilteredDeliveredOrders() {
+    if (_selectedDateFilter == 'all') return _deliveredOrders;
+
+    final now = DateTime.now();
+    DateTime? targetDate;
+    if (_selectedDateFilter == 'today') {
+      targetDate = now;
+    } else if (_selectedDateFilter == 'yesterday') {
+      targetDate = now.subtract(const Duration(days: 1));
+    } else if (_selectedDateFilter == 'custom' && _customFilterDate != null) {
+      targetDate = _customFilterDate;
+    }
+
+    if (targetDate == null) return _deliveredOrders;
+
+    return _deliveredOrders.where((order) {
+      final rawDate = order['delivered_at'] ?? order['created_at'];
+      if (rawDate == null) return false;
+      try {
+        final dt = DateTime.parse(rawDate.toString()).toLocal();
+        return _isSameCalendarDay(dt, targetDate!);
+      } catch (_) {
+        return false;
+      }
+    }).toList();
+  }
+
+  Future<void> _pickCustomFilterDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _customFilterDate ?? now,
+      firstDate: DateTime(2024),
+      lastDate: now,
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: AppColors.primary,
+              onPrimary: Colors.white,
+              onSurface: AppColors.textPrimary,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _customFilterDate = picked;
+        _selectedDateFilter = 'custom';
+      });
+    }
+  }
+
+  // 1. Delivered Orders View with Date Filter (Shown when no active order is running)
+  Widget _buildDeliveredOrdersView() {
+    if (_selectedDeliveredOrder != null) {
+      return _buildDeliveredOrderFullDetailsView(_selectedDeliveredOrder);
+    }
+
+    final filteredOrders = _getFilteredDeliveredOrders();
+
+    return Column(
+      children: [
+        // Date Filter Bar (Always stays visible, even while refreshing)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
+          ),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [
-                      Color(0xFFFEF3C7), // warm amber tint
-                      Color(0xFFFFEDD5), // warm orange tint
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    "Delivered Orders",
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary,
+                    ),
                   ),
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: const Color(0xFFFDBA74).withValues(alpha: 0.6), width: 1.5),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFF97316).withValues(alpha: 0.12),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEA580C),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.bolt_rounded, color: Colors.white, size: 16),
-                          SizedBox(width: 4),
-                          Text(
-                            "Superfast Delivery",
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.3,
-                            ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_isRefreshingDeliveredOrders) ...[
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.primary,
                           ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Container(
-                      width: 84,
-                      height: 84,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFFEA580C).withValues(alpha: 0.18),
-                            blurRadius: 18,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: const Icon(
-                        Icons.fastfood_rounded,
-                        size: 44,
-                        color: Color(0xFFEA580C),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      "Try a New Order",
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.textPrimary,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      "Craving your favorite dishes?\nExplore tasty meals from top restaurants and get them delivered to your doorstep!",
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: AppColors.textSecondary,
-                        height: 1.4,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _buildFeatureBadge("⚡ Hot Food"),
-                        _buildFeatureBadge("🛵 Free Delivery"),
-                        _buildFeatureBadge("📍 Live GPS"),
+                        ),
+                        const SizedBox(width: 8),
                       ],
-                    ),
-                    const SizedBox(height: 22),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 50,
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
-                          foregroundColor: Colors.white,
-                          elevation: 2,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
+                      Text(
+                        "${filteredOrders.length} ${filteredOrders.length == 1 ? 'order' : 'orders'}",
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textSecondary,
                         ),
-                        icon: const Icon(Icons.restaurant_rounded, size: 20),
-                        label: const Text(
-                          "Order Now",
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.3,
-                          ),
-                        ),
-                        onPressed: () {
-                          Navigator.pushAndRemoveUntil(
-                            context,
-                            MaterialPageRoute(builder: (_) => const HomePage()),
-                            (route) => false,
-                          );
-                        },
                       ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _buildDateFilterChip(
+                      label: "All",
+                      isSelected: _selectedDateFilter == 'all',
+                      onTap: () => setState(() => _selectedDateFilter = 'all'),
+                    ),
+                    const SizedBox(width: 8),
+                    _buildDateFilterChip(
+                      label: "Today",
+                      isSelected: _selectedDateFilter == 'today',
+                      onTap: () => setState(() => _selectedDateFilter = 'today'),
+                    ),
+                    const SizedBox(width: 8),
+                    _buildDateFilterChip(
+                      label: "Yesterday",
+                      isSelected: _selectedDateFilter == 'yesterday',
+                      onTap: () => setState(() => _selectedDateFilter = 'yesterday'),
+                    ),
+                    const SizedBox(width: 8),
+                    _buildDateFilterChip(
+                      label: _selectedDateFilter == 'custom' && _customFilterDate != null
+                          ? _formatShortDate(_customFilterDate!)
+                          : "Pick Date",
+                      icon: Icons.calendar_today_rounded,
+                      isSelected: _selectedDateFilter == 'custom',
+                      onTap: _pickCustomFilterDate,
                     ),
                   ],
                 ),
@@ -2261,24 +2354,738 @@ class _PaymentPageState extends State<PaymentPage> {
             ],
           ),
         ),
+
+        // Delivered Orders List (Order History design template)
+        Expanded(
+          child: (_isLoadingDeliveredOrders && _deliveredOrders.isEmpty)
+              ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+              : RefreshIndicator(
+            onRefresh: _fetchDeliveredOrders,
+            color: AppColors.primary,
+            child: filteredOrders.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      SizedBox(height: MediaQuery.of(context).size.height * 0.18),
+                      Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(20),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryLight,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.receipt_long_rounded,
+                                size: 54,
+                                color: AppColors.primaryDark,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              _selectedDateFilter == 'all'
+                                  ? "No Delivered Orders Yet"
+                                  : "No Orders Found",
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 32),
+                              child: Text(
+                                _selectedDateFilter == 'all'
+                                    ? "Your delivered food orders will be displayed here."
+                                    : "No delivered orders found for the selected date.",
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      16,
+                      16,
+                      16 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    itemCount: filteredOrders.length,
+                    itemBuilder: (context, index) {
+                      final order = filteredOrders[index];
+                      final orderIdText = order['order_id'] ?? 'ORD-000';
+                      final food = order['item_name'] ?? 'Food item';
+                      final num grandTotal = order['grand_total'] ?? order['budget'] ?? 0;
+                      final partner = order['partner_name'] ?? 'Delivery Partner';
+                      final status = (order['status'] ?? 'delivered').toString().toUpperCase();
+                      final isDelivered = status == 'DELIVERED';
+                      final createdAt = order['delivered_at'] ?? order['created_at'];
+
+                      return InkWell(
+                        onTap: () {
+                          setState(() {
+                            _selectedDeliveredOrder = order;
+                          });
+                        },
+                        borderRadius: BorderRadius.circular(18),
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: isDelivered ? const Color(0xFF86EFAC) : AppColors.border,
+                            width: isDelivered ? 1.2 : 1,
+                          ),
+                          boxShadow: AppColors.subtleShadow,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: isDelivered ? const Color(0xFFDCFCE7) : AppColors.primaryLight,
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            status,
+                                            style: TextStyle(
+                                              color: isDelivered ? const Color(0xFF15803D) : AppColors.primaryDark,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            orderIdText,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                              color: AppColors.textSecondary,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    "₹${grandTotal.toStringAsFixed(0)}",
+                                    style: const TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w900,
+                                      color: AppColors.primaryDark,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                food,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  const Icon(Icons.two_wheeler_rounded, size: 16, color: AppColors.textSecondary),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      "Rider: $partner",
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        color: AppColors.textSecondary,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const Divider(height: 20),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      _formatHistoryDateTime(createdAt),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.background,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      order['payment_method'] ?? 'COD',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOrderDetailRow(
+    String label,
+    String value, {
+    bool isBold = false,
+    Color? valueColor,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: isBold ? FontWeight.w700 : FontWeight.w500,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: isBold ? 15 : 13,
+                fontWeight: isBold ? FontWeight.w800 : FontWeight.w600,
+                color: valueColor ?? AppColors.textPrimary,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildFeatureBadge(String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.8),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFFDBA74).withValues(alpha: 0.4)),
-      ),
-      child: Text(
-        label,
-        style: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: Color(0xFFC2410C),
+  Widget _buildDeliveredOrderFullDetailsView(dynamic order) {
+    final String orderIdText = (order['order_id'] ?? 'ORD-000').toString();
+    final String food = (order['item_name'] ?? 'Food item').toString();
+    final int qty = int.tryParse(order['quantity']?.toString() ?? '') ?? 1;
+    final String hotel = (order['preferred_hotel'] ?? order['hotel_name'] ?? '').toString().trim();
+    final String partner = (order['partner_name'] ?? 'Delivery Partner').toString();
+    final String partnerPhone = (order['partner_phone'] ?? '').toString().trim();
+    final String address = (order['delivery_address'] ?? '').toString().trim();
+    final String paymentMethod = (order['payment_method'] ?? 'COD').toString();
+    final String paymentStatus = (order['payment_status'] ?? 'paid').toString().toUpperCase();
+    final num grandTotal = order['grand_total'] ?? order['budget'] ?? 0;
+    final num itemTotal = order['item_total'] ?? order['budget'] ?? grandTotal;
+    final num deliveryFee = order['delivery_fee'] ?? order['delivery_earnings'] ?? 0;
+    final num tip = order['tip_amount'] ?? 0;
+    final dynamic createdAt = order['created_at'];
+    final dynamic deliveredAt = order['delivered_at'];
+    final String billImgUrl = (order['bill_image_url'] ?? '').toString().trim();
+    final List<dynamic> orderedItems =
+        order['ordered_items'] is List ? (order['ordered_items'] as List) : [];
+
+    return Column(
+      children: [
+        // Top Bar to return to Delivered Orders list
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
+          ),
+          child: InkWell(
+            onTap: () => setState(() => _selectedDeliveredOrder = null),
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.arrow_back_rounded, size: 20, color: AppColors.primaryDark),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'All Delivered Orders',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primaryDark,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    orderIdText,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // Full-Page Customer-Friendly Order Details
+        Expanded(
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              24 + MediaQuery.paddingOf(context).bottom,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Delivered Status Hero Card
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0FDF4),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0xFF86EFAC), width: 1.2),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 46,
+                        height: 46,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF16A34A),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.check_rounded, color: Colors.white, size: 26),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Order Delivered',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF15803D),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              deliveredAt != null
+                                  ? 'Delivered on ${_formatHistoryDateTime(deliveredAt)}'
+                                  : (createdAt != null
+                                      ? 'Ordered on ${_formatHistoryDateTime(createdAt)}'
+                                      : orderIdText),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF166534),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // 2. What You Ordered
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.border),
+                    boxShadow: AppColors.subtleShadow,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.restaurant_menu_rounded, size: 18, color: AppColors.primaryDark),
+                          SizedBox(width: 8),
+                          Text(
+                            'Your Order',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 20),
+                      Text(
+                        qty > 1 ? '$food (x$qty)' : food,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      if (hotel.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.storefront_rounded, size: 15, color: AppColors.textSecondary),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                hotel,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (orderedItems.isNotEmpty) ...[
+                        const Divider(height: 18),
+                        ...orderedItems.map((it) {
+                          final name = (it is Map ? (it['name'] ?? it['item_name'] ?? '') : it).toString();
+                          final iQty = it is Map ? (it['quantity'] ?? 1) : 1;
+                          final iPrice = it is Map ? (it['price'] ?? it['amount']) : null;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '$name  x$iQty',
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                if (iPrice != null)
+                                  Text(
+                                    '₹$iPrice',
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // 3. Delivery Partner & Address
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.border),
+                    boxShadow: AppColors.subtleShadow,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.two_wheeler_rounded, size: 18, color: AppColors.primaryDark),
+                          SizedBox(width: 8),
+                          Text(
+                            'Delivery Details',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 20),
+                      _buildOrderDetailRow('Delivery Partner', partner),
+                      if (partnerPhone.isNotEmpty)
+                        _buildOrderDetailRow('Partner Phone', partnerPhone),
+                      if (address.isNotEmpty)
+                        _buildOrderDetailRow('Delivered To', address),
+                      if (createdAt != null)
+                        _buildOrderDetailRow('Order Time', _formatHistoryDateTime(createdAt)),
+                      if (deliveredAt != null)
+                        _buildOrderDetailRow('Delivered Time', _formatHistoryDateTime(deliveredAt)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // 4. Bill & Payment Summary
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.border),
+                    boxShadow: AppColors.subtleShadow,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.receipt_long_rounded, size: 18, color: AppColors.primaryDark),
+                          SizedBox(width: 8),
+                          Text(
+                            'Bill Summary',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 20),
+                      _buildOrderDetailRow('Item Total', '₹${itemTotal.toStringAsFixed(0)}'),
+                      _buildOrderDetailRow(
+                        'Delivery Fee',
+                        deliveryFee > 0 ? '₹${deliveryFee.toStringAsFixed(0)}' : 'FREE',
+                        valueColor: deliveryFee > 0 ? null : const Color(0xFF15803D),
+                      ),
+                      if (tip > 0)
+                        _buildOrderDetailRow('Rider Tip', '₹${tip.toStringAsFixed(0)}'),
+                      const Divider(height: 18),
+                      _buildOrderDetailRow(
+                        'Total Paid',
+                        '₹${grandTotal.toStringAsFixed(0)}',
+                        isBold: true,
+                        valueColor: AppColors.primaryDark,
+                      ),
+                      const SizedBox(height: 6),
+                      _buildOrderDetailRow('Payment Mode', paymentMethod),
+                      _buildOrderDetailRow(
+                        'Payment Status',
+                        paymentStatus,
+                        valueColor: const Color(0xFF15803D),
+                      ),
+                    ],
+                  ),
+                ),
+
+                if (billImgUrl.startsWith('http')) ...[
+                  const SizedBox(height: 16),
+                  InkWell(
+                    onTap: () {
+                      showDialog<void>(
+                        context: context,
+                        builder: (dlgCtx) => Dialog(
+                          backgroundColor: Colors.black,
+                          insetPadding: const EdgeInsets.all(12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Stack(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: InteractiveViewer(
+                                  child: Image.network(
+                                    billImgUrl,
+                                    fit: BoxFit.contain,
+                                    errorBuilder: (_, __, ___) => const Padding(
+                                      padding: EdgeInsets.all(24),
+                                      child: Text(
+                                        'Unable to load receipt',
+                                        style: TextStyle(color: Colors.white),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                top: 8,
+                                right: 8,
+                                child: CircleAvatar(
+                                  backgroundColor: Colors.black54,
+                                  child: IconButton(
+                                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                                    onPressed: () => Navigator.pop(dlgCtx),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: AppColors.subtleShadow,
+                      ),
+                      child: Row(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.network(
+                              billImgUrl,
+                              width: 68,
+                              height: 68,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Container(
+                                width: 68,
+                                height: 68,
+                                color: AppColors.background,
+                                child: const Icon(Icons.receipt_long_rounded, color: AppColors.textSecondary),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Bill Receipt',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                SizedBox(height: 4),
+                                Text(
+                                  'Tap to view full receipt',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: AppColors.textSecondary,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.open_in_full_rounded,
+                            size: 18,
+                            color: AppColors.primaryDark,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDateFilterChip({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+    IconData? icon,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected ? AppColors.primary : AppColors.background,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected ? AppColors.primary : AppColors.border,
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: 13,
+                color: isSelected ? Colors.white : AppColors.textSecondary,
+              ),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: isSelected ? Colors.white : AppColors.textPrimary,
+              ),
+            ),
+          ],
         ),
       ),
     );

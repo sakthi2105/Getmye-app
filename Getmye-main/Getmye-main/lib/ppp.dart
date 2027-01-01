@@ -4037,48 +4037,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // Top Blue Header (Location & Profile bar, and regular carousel when not compact)
+  // Top White Header (GETMYE wordmark, Location picker button & Notifications)
   Widget _buildWineHeader(BuildContext context, {bool isCompact = false}) {
     final topPadding = MediaQuery.of(context).padding.top;
-    return Container(
-      width: double.infinity,
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color(0xFF0C1B30), // Deep Midnight Navy
-            Color(0xFF142B4A), // Primary Navy Blue (#142B4A)
-            Color(0xFF19355C), // Rich Navy
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark.copyWith(
+        statusBarColor: Colors.transparent,
+      ),
+      child: Container(
+        width: double.infinity,
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          border: Border(
+            bottom: BorderSide(color: Color(0xFFE2E8F0), width: 1),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Color(0x0A0F172A),
+              blurRadius: 8,
+              offset: Offset(0, 2),
+            ),
           ],
         ),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0x1A142B4A),
-            blurRadius: 10,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
-      padding: EdgeInsets.only(
-        top: topPadding + 6,
-        left: 16,
-        right: 16,
-        bottom: isCompact ? 12 : 18,
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildLocationAndProfileRow(),
-              if (!isCompact) ...[
-                const SizedBox(height: 14),
-                _buildRegularOffersCarouselBanner(),
+        padding: EdgeInsets.only(
+          top: topPadding + 10,
+          left: 16,
+          right: 16,
+          bottom: isCompact ? 12 : 18,
+        ),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildLocationAndProfileRow(),
+                if (!isCompact) ...[
+                  const SizedBox(height: 14),
+                  _buildRegularOffersCarouselBanner(),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -4088,117 +4087,94 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _buildLocationAndProfileRow() {
     return Row(
       children: [
-        // Brand Logo (Long press toggles First-Time / Regular view for easy testing)
+        // GETMYE Wordmark Logo (Long press preserves testing toggle)
         GestureDetector(
           onLongPress: _toggleFirstTimeOfferForTesting,
-          child: Container(
-            height: 38,
-            width: 38,
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(11),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.15),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset('assets/G_LOGO.PNG', fit: BoxFit.contain),
+          child: Image.asset(
+            'assets/getmye_wordmark.png',
+            height: 24,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+          ),
+        ),
+        const Spacer(),
+        // Location Picker Button -> Opens existing _showLocationPickerSheet popup
+        Tooltip(
+          message: _currentAddressShort,
+          child: InkWell(
+            onTap: _showLocationPickerSheet,
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFFE2E8F0), width: 1),
+              ),
+              alignment: Alignment.center,
+              child: _isFetchingLiveLocation
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          Color(0xFFF97316),
+                        ),
+                      ),
+                    )
+                  : const Icon(
+                      Icons.location_on_rounded,
+                      color: Color(0xFFF97316),
+                      size: 20,
+                    ),
             ),
           ),
         ),
         const SizedBox(width: 10),
-        // Location address & picker trigger
-        Expanded(
-          child: InkWell(
-            onTap: _showLocationPickerSheet,
-            borderRadius: BorderRadius.circular(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _currentAddressShort,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    if (_isFetchingLiveLocation)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 2),
-                        child: SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              Colors.white70,
-                            ),
-                          ),
-                        ),
-                      )
-                    else
-                      const Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        color: Colors.white70,
-                        size: 20,
-                      ),
-                  ],
-                ),
-                Text(
-                  _currentAddressFull,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFFCBA0BE),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(width: 4),
         // Notification Bell Icon with Unread Badge -> Opens NotificationsPage
         Stack(
           clipBehavior: Clip.none,
           children: [
-            IconButton(
-              icon: const Icon(
-                Icons.notifications_none_rounded,
-                color: Colors.white,
-                size: 24,
+            Tooltip(
+              message: "Notifications",
+              child: InkWell(
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const NotificationsPage(),
+                    ),
+                  );
+                  _loadUnreadNotificationCount();
+                  _checkPendingPartnerAvailablePrompt();
+                },
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: const Color(0xFFE2E8F0),
+                      width: 1,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(
+                    Icons.notifications_none_rounded,
+                    color: Color(0xFF0C1B30),
+                    size: 21,
+                  ),
+                ),
               ),
-              tooltip: "Notifications",
-              onPressed: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const NotificationsPage()),
-                );
-                _loadUnreadNotificationCount();
-                _checkPendingPartnerAvailablePrompt();
-              },
             ),
             if (_unreadNotificationCount > 0)
               Positioned(
-                right: 6,
-                top: 6,
+                right: -2,
+                top: -2,
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 5,
@@ -4208,8 +4184,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: AppColors.danger,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: AppColors.primaryDark,
-                      width: 1.2,
+                      color: Colors.white,
+                      width: 1.5,
                     ),
                   ),
                   constraints: const BoxConstraints(
@@ -4230,15 +4206,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ),
           ],
-        ),
-        IconButton(
-          icon: const Icon(
-            Icons.more_vert_rounded,
-            color: Colors.white,
-            size: 22,
-          ),
-          onPressed: _showTopMenu,
-          tooltip: "More Options",
         ),
       ],
     );

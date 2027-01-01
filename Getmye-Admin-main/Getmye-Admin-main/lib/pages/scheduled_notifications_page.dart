@@ -23,7 +23,13 @@ class _ScheduledNotificationsPageState
 
   String _targetType = 'all'; // 'all' | 'selected'
   final Set<String> _selectedUserIds = {};
+  String _scheduleMode = 'single'; // 'single' | 'range'
   DateTime _scheduledDateTime = _defaultNoonToday();
+
+  // Date Range schedule state
+  DateTime _rangeStartDate = _dateOnly(DateTime.now());
+  DateTime _rangeEndDate = _dateOnly(DateTime.now().add(const Duration(days: 6)));
+  final List<TimeOfDay> _rangeTimes = [const TimeOfDay(hour: 12, minute: 0)];
 
   List<dynamic> _customers = [];
   List<dynamic> _scheduledList = [];
@@ -31,6 +37,8 @@ class _ScheduledNotificationsPageState
   bool _isLoadingList = true;
   bool _isSubmitting = false;
   String _customerSearch = '';
+
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
   static DateTime _defaultNoonToday() {
     final now = DateTime.now();
@@ -149,6 +157,83 @@ class _ScheduledNotificationsPageState
     });
   }
 
+  Future<void> _pickRangeStartDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _rangeStartDate,
+      firstDate: _dateOnly(DateTime.now()),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _rangeStartDate = _dateOnly(picked);
+      if (_rangeEndDate.isBefore(_rangeStartDate)) {
+        _rangeEndDate = _rangeStartDate;
+      }
+    });
+  }
+
+  Future<void> _pickRangeEndDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _rangeEndDate.isBefore(_rangeStartDate)
+          ? _rangeStartDate
+          : _rangeEndDate,
+      firstDate: _rangeStartDate,
+      lastDate: _rangeStartDate.add(const Duration(days: 364)),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _rangeEndDate = _dateOnly(picked);
+    });
+  }
+
+  Future<void> _editRangeTime(int index) async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _rangeTimes[index],
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _rangeTimes[index] = picked;
+    });
+  }
+
+  Future<void> _addRangeTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: const TimeOfDay(hour: 18, minute: 0),
+    );
+    if (picked == null || !mounted) return;
+    final exists = _rangeTimes.any(
+      (t) => t.hour == picked.hour && t.minute == picked.minute,
+    );
+    if (exists) {
+      _showSnack('This time is already added', isError: true);
+      return;
+    }
+    setState(() {
+      _rangeTimes.add(picked);
+      _rangeTimes.sort((a, b) {
+        final am = a.hour * 60 + a.minute;
+        final bm = b.hour * 60 + b.minute;
+        return am.compareTo(bm);
+      });
+    });
+  }
+
+  String _formatTimeOfDay(TimeOfDay t) {
+    final now = DateTime.now();
+    final dt = DateTime(now.year, now.month, now.day, t.hour, t.minute);
+    return DateFormat('hh:mm a').format(dt);
+  }
+
+  String _toHHmm(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  int get _rangeDaysCount =>
+      _rangeEndDate.difference(_rangeStartDate).inDays + 1;
+
   Future<void> _scheduleNotification() async {
     final title = _titleController.text.trim();
     final body = _bodyController.text.trim();
@@ -168,39 +253,90 @@ class _ScheduledNotificationsPageState
 
     setState(() => _isSubmitting = true);
     try {
-      final res = await http
-          .post(
-            AdminApiConfig.scheduledNotificationsCreate,
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode({
-              'title': title,
-              'body': body,
-              'target_type': _targetType,
-              'target_user_ids':
-                  _targetType == 'selected' ? _selectedUserIds.toList() : [],
-              'scheduled_at': _scheduledDateTime.toUtc().toIso8601String(),
-            }),
-          )
-          .timeout(const Duration(seconds: 12));
+      if (_scheduleMode == 'range') {
+        if (_rangeTimes.isEmpty) {
+          _showSnack('Please add at least one schedule time', isError: true);
+          return;
+        }
+        final res = await http
+            .post(
+              AdminApiConfig.scheduledNotificationsRangeCreate,
+              headers: {'Content-Type': 'application/json'},
+              body: json.encode({
+                'title': title,
+                'body': body,
+                'target_type': _targetType,
+                'target_user_ids':
+                    _targetType == 'selected' ? _selectedUserIds.toList() : [],
+                'start_date': DateFormat('yyyy-MM-dd').format(_rangeStartDate),
+                'end_date': DateFormat('yyyy-MM-dd').format(_rangeEndDate),
+                'times': _rangeTimes.map(_toHHmm).toList(),
+                'timezone_offset_minutes':
+                    DateTime.now().timeZoneOffset.inMinutes,
+              }),
+            )
+            .timeout(const Duration(seconds: 15));
 
-      if (!mounted) return;
-      if (res.statusCode == 201 || res.statusCode == 200) {
-        _titleController.clear();
-        _bodyController.clear();
-        setState(() {
-          _selectedUserIds.clear();
-        });
-        _showSnack(
-          'Notification scheduled for ${DateFormat('dd MMM, hh:mm a').format(_scheduledDateTime)}',
-        );
-        await _fetchScheduledNotifications();
+        if (!mounted) return;
+        if (res.statusCode == 201 || res.statusCode == 200) {
+          final decoded = json.decode(res.body);
+          final createdCount = decoded is Map ? (decoded['created_count'] ?? 0) : 0;
+          final skippedCount = decoded is Map ? (decoded['skipped_past_count'] ?? 0) : 0;
+          _titleController.clear();
+          _bodyController.clear();
+          setState(() {
+            _selectedUserIds.clear();
+          });
+          final skippedNote = skippedCount > 0
+              ? ' ($skippedCount past slot(s) skipped)'
+              : '';
+          _showSnack(
+            'Scheduled $createdCount notification(s) from ${DateFormat('dd MMM').format(_rangeStartDate)} to ${DateFormat('dd MMM').format(_rangeEndDate)}$skippedNote',
+          );
+          await _fetchScheduledNotifications();
+        } else {
+          String err = 'HTTP ${res.statusCode}';
+          try {
+            final d = json.decode(res.body);
+            if (d is Map && d['error'] != null) err = d['error'].toString();
+          } catch (_) {}
+          _showSnack('Failed: $err', isError: true);
+        }
       } else {
-        String err = 'HTTP ${res.statusCode}';
-        try {
-          final d = json.decode(res.body);
-          if (d is Map && d['error'] != null) err = d['error'].toString();
-        } catch (_) {}
-        _showSnack('Failed: $err', isError: true);
+        final res = await http
+            .post(
+              AdminApiConfig.scheduledNotificationsCreate,
+              headers: {'Content-Type': 'application/json'},
+              body: json.encode({
+                'title': title,
+                'body': body,
+                'target_type': _targetType,
+                'target_user_ids':
+                    _targetType == 'selected' ? _selectedUserIds.toList() : [],
+                'scheduled_at': _scheduledDateTime.toUtc().toIso8601String(),
+              }),
+            )
+            .timeout(const Duration(seconds: 12));
+
+        if (!mounted) return;
+        if (res.statusCode == 201 || res.statusCode == 200) {
+          _titleController.clear();
+          _bodyController.clear();
+          setState(() {
+            _selectedUserIds.clear();
+          });
+          _showSnack(
+            'Notification scheduled for ${DateFormat('dd MMM, hh:mm a').format(_scheduledDateTime)}',
+          );
+          await _fetchScheduledNotifications();
+        } else {
+          String err = 'HTTP ${res.statusCode}';
+          try {
+            final d = json.decode(res.body);
+            if (d is Map && d['error'] != null) err = d['error'].toString();
+          } catch (_) {}
+          _showSnack('Failed: $err', isError: true);
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -225,6 +361,25 @@ class _ScheduledNotificationsPageState
       }
     } catch (_) {
       if (mounted) _showSnack('Delete failed', isError: true);
+    }
+  }
+
+  Future<void> _deleteBatchNotifications(String batchId) async {
+    try {
+      final res = await http
+          .delete(AdminApiConfig.scheduledNotificationsBatchDelete(batchId))
+          .timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final decoded = json.decode(res.body);
+        final count = decoded is Map ? (decoded['deleted_count'] ?? 0) : 0;
+        _showSnack('Removed $count notification(s) from date range batch');
+        await _fetchScheduledNotifications();
+      } else {
+        _showSnack('Failed to delete batch', isError: true);
+      }
+    } catch (_) {
+      if (mounted) _showSnack('Batch delete failed', isError: true);
     }
   }
 
@@ -415,9 +570,9 @@ class _ScheduledNotificationsPageState
 
           const SizedBox(height: 16),
 
-          // Schedule Time
+          // Schedule Mode
           const Text(
-            'Schedule Date & Time',
+            'Schedule Mode',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w700,
@@ -426,60 +581,220 @@ class _ScheduledNotificationsPageState
           ),
           const SizedBox(height: 8),
           Wrap(
-            spacing: 8,
+            spacing: 10,
             runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              OutlinedButton.icon(
-                onPressed: _pickDate,
-                icon: const Icon(Icons.calendar_today_rounded, size: 16),
-                label: Text(DateFormat('dd MMM yyyy').format(_scheduledDateTime)),
-              ),
-              OutlinedButton.icon(
-                onPressed: _pickTime,
-                icon: const Icon(Icons.access_time_rounded, size: 16),
-                label: Text(DateFormat('hh:mm a').format(_scheduledDateTime)),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.wb_sunny_outlined, size: 16),
-                label: const Text('Today 12:00 PM'),
-                onPressed: () {
-                  final now = DateTime.now();
-                  setState(() {
-                    _scheduledDateTime =
-                        DateTime(now.year, now.month, now.day, 12, 0);
-                  });
+              ChoiceChip(
+                label: const Text('Single Date & Time'),
+                selected: _scheduleMode == 'single',
+                selectedColor: AdminColors.primary,
+                labelStyle: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: _scheduleMode == 'single'
+                      ? Colors.white
+                      : AdminColors.textSecondary,
+                ),
+                onSelected: (v) {
+                  if (v) setState(() => _scheduleMode = 'single');
                 },
               ),
-              ActionChip(
-                avatar: const Icon(Icons.event_rounded, size: 16),
-                label: const Text('Tomorrow 12:00 PM'),
-                onPressed: () {
-                  final tmr = DateTime.now().add(const Duration(days: 1));
-                  setState(() {
-                    _scheduledDateTime =
-                        DateTime(tmr.year, tmr.month, tmr.day, 12, 0);
-                  });
-                },
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.flash_on_rounded, size: 16),
-                label: const Text('Send Now'),
-                onPressed: () {
-                  setState(() => _scheduledDateTime = DateTime.now());
+              ChoiceChip(
+                label: const Text('Start & End Date Range'),
+                selected: _scheduleMode == 'range',
+                selectedColor: AdminColors.primary,
+                labelStyle: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: _scheduleMode == 'range'
+                      ? Colors.white
+                      : AdminColors.textSecondary,
+                ),
+                onSelected: (v) {
+                  if (v) setState(() => _scheduleMode = 'range');
                 },
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            'Scheduled for: $formattedSchedule',
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: AdminColors.primaryDark,
+          const SizedBox(height: 16),
+
+          if (_scheduleMode == 'single') ...[
+            // Schedule Time (Single)
+            const Text(
+              'Schedule Date & Time',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: AdminColors.textPrimary,
+              ),
             ),
-          ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _pickDate,
+                  icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                  label: Text(DateFormat('dd MMM yyyy').format(_scheduledDateTime)),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _pickTime,
+                  icon: const Icon(Icons.access_time_rounded, size: 16),
+                  label: Text(DateFormat('hh:mm a').format(_scheduledDateTime)),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.wb_sunny_outlined, size: 16),
+                  label: const Text('Today 12:00 PM'),
+                  onPressed: () {
+                    final now = DateTime.now();
+                    setState(() {
+                      _scheduledDateTime =
+                          DateTime(now.year, now.month, now.day, 12, 0);
+                    });
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.event_rounded, size: 16),
+                  label: const Text('Tomorrow 12:00 PM'),
+                  onPressed: () {
+                    final tmr = DateTime.now().add(const Duration(days: 1));
+                    setState(() {
+                      _scheduledDateTime =
+                          DateTime(tmr.year, tmr.month, tmr.day, 12, 0);
+                    });
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.flash_on_rounded, size: 16),
+                  label: const Text('Send Now'),
+                  onPressed: () {
+                    setState(() => _scheduledDateTime = DateTime.now());
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Scheduled for: $formattedSchedule',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AdminColors.primaryDark,
+              ),
+            ),
+          ] else ...[
+            // Date Range & Times
+            const Text(
+              'Start Date & End Date',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: AdminColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _pickRangeStartDate,
+                  icon: const Icon(Icons.date_range_rounded, size: 16),
+                  label: Text(
+                    'Start: ${DateFormat('dd MMM yyyy').format(_rangeStartDate)}',
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _pickRangeEndDate,
+                  icon: const Icon(Icons.event_available_rounded, size: 16),
+                  label: Text(
+                    'End: ${DateFormat('dd MMM yyyy').format(_rangeEndDate)}',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Daily Notification Time(s)',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: AdminColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (int i = 0; i < _rangeTimes.length; i++)
+                  Container(
+                    key: ValueKey('range_time_${_rangeTimes[i].hour}_${_rangeTimes[i].minute}'),
+                    decoration: BoxDecoration(
+                      color: AdminColors.primaryLight,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AdminColors.primary.withValues(alpha: 0.4)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => _editRangeTime(i),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 7),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.access_time_rounded,
+                                    size: 16, color: AdminColors.primaryDark),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _formatTimeOfDay(_rangeTimes[i]),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                    color: AdminColors.primaryDark,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_rangeTimes.length > 1)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => setState(() => _rangeTimes.removeAt(i)),
+                            child: const Padding(
+                              padding: EdgeInsets.only(
+                                  left: 2, right: 8, top: 7, bottom: 7),
+                              child: Icon(Icons.close_rounded,
+                                  size: 16, color: AdminColors.primaryDark),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add_alarm_rounded, size: 16),
+                  label: const Text('Add Time'),
+                  onPressed: _addRangeTime,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Auto-schedule for $_rangeDaysCount day(s) × ${_rangeTimes.length} time(s)/day (up to ${_rangeDaysCount * _rangeTimes.length} notifications)',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AdminColors.primaryDark,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
 
           SizedBox(
@@ -503,7 +818,11 @@ class _ScheduledNotificationsPageState
                     )
                   : const Icon(Icons.schedule_send_rounded),
               label: Text(
-                _isSubmitting ? 'Scheduling...' : 'Schedule Notification',
+                _isSubmitting
+                    ? 'Scheduling...'
+                    : (_scheduleMode == 'range'
+                        ? 'Schedule Date Range Notifications'
+                        : 'Schedule Notification'),
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
@@ -678,6 +997,7 @@ class _ScheduledNotificationsPageState
                   ? (item['target_user_ids'] as List).length
                   : 0;
               final sentCount = item['sent_count'] ?? 0;
+              final batchId = (item['batch_id'] ?? '').toString().trim();
 
               String timeStr = '';
               try {
@@ -699,6 +1019,7 @@ class _ScheduledNotificationsPageState
               }
 
               return Container(
+                key: ValueKey(id.isNotEmpty ? id : 'sched_$idx'),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: Colors.white,
@@ -727,6 +1048,25 @@ class _ScheduledNotificationsPageState
                           ),
                         ),
                         const SizedBox(width: 8),
+                        if (batchId.isNotEmpty) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AdminColors.primaryLight,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Text(
+                              'RANGE',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                                color: AdminColors.primaryDark,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         Text(
                           targetType == 'all'
                               ? 'All Customers'
@@ -745,8 +1085,15 @@ class _ScheduledNotificationsPageState
                             color: AdminColors.textSecondary,
                           ),
                         ),
+                        if (batchId.isNotEmpty)
+                          IconButton(
+                            key: ValueKey('batch_del_$id'),
+                            icon: const Icon(Icons.delete_sweep_outlined,
+                                size: 18, color: AdminColors.warning),
+                            onPressed: () => _deleteBatchNotifications(batchId),
+                          ),
                         IconButton(
-                          tooltip: 'Delete',
+                          key: ValueKey('del_$id'),
                           icon: const Icon(Icons.delete_outline_rounded,
                               size: 18, color: AdminColors.danger),
                           onPressed: id.isEmpty

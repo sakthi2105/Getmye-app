@@ -49,6 +49,19 @@ const ScheduledNotificationSchema = new mongoose.Schema({
   error_message: {
     type: String,
     default: null
+  },
+  batch_id: {
+    type: String,
+    default: null,
+    index: true
+  },
+  range_start_date: {
+    type: String,
+    default: null
+  },
+  range_end_date: {
+    type: String,
+    default: null
   }
 }, {
   collection: 'scheduled_notifications',
